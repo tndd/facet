@@ -8,6 +8,7 @@ import AntiSleepCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case dashboard = "概要"
+    case performance = "パフォーマンス"
     case keys = "キーとジェスチャー"
     case mouse = "ウィンドウとマウス"
     case menuBar = "メニューバー"
@@ -18,21 +19,23 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .dashboard: return "gauge.with.dots.needle.33percent"
-        case .keys:      return "keyboard"
-        case .mouse:     return "computermouse.fill"
-        case .menuBar:   return "menubar.rectangle"
-        case .general:   return "gearshape.fill"
+        case .dashboard:   return "square.grid.2x2.fill"
+        case .performance: return "gauge.with.dots.needle.33percent"
+        case .keys:        return "keyboard"
+        case .mouse:       return "computermouse.fill"
+        case .menuBar:     return "menubar.rectangle"
+        case .general:     return "gearshape.fill"
         }
     }
 
     var badgeColors: (top: Color, bottom: Color) {
         switch self {
-        case .dashboard: return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
-        case .keys:      return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
-        case .mouse:     return (Color(red: 0.68, green: 0.36, blue: 0.96), Color(red: 0.52, green: 0.20, blue: 0.84))
-        case .menuBar:   return (Color(red: 0.16, green: 0.72, blue: 0.70), Color(red: 0.08, green: 0.54, blue: 0.56))
-        case .general:   return (Color(red: 0.62, green: 0.64, blue: 0.67), Color(red: 0.45, green: 0.47, blue: 0.50))
+        case .dashboard:   return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
+        case .performance: return (Color(red: 0.16, green: 0.74, blue: 0.56), Color(red: 0.08, green: 0.56, blue: 0.44))
+        case .keys:        return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
+        case .mouse:       return (Color(red: 0.68, green: 0.36, blue: 0.96), Color(red: 0.52, green: 0.20, blue: 0.84))
+        case .menuBar:     return (Color(red: 0.16, green: 0.72, blue: 0.70), Color(red: 0.08, green: 0.54, blue: 0.56))
+        case .general:     return (Color(red: 0.62, green: 0.64, blue: 0.67), Color(red: 0.45, green: 0.47, blue: 0.50))
         }
     }
 }
@@ -49,7 +52,8 @@ final class AppState: ObservableObject {
         didSet {
             updateSamplingCadence()
             updateForceTouchLiveGate()
-            if selectedTab == .dashboard && isSettingsWindowVisible {
+            if selectedTab == .performance && isSettingsWindowVisible {
+                sampleOnce()
                 refreshHeavyDashboardData(forcePowerlog: false)
             }
         }
@@ -357,7 +361,7 @@ final class AppState: ObservableObject {
         isSettingsWindowVisible = visible
         updateSamplingCadence()
         updateForceTouchLiveGate()
-        if visible && selectedTab == .dashboard {
+        if visible && selectedTab == .performance {
             sampleOnce()
             refreshHeavyDashboardData(forcePowerlog: Date().timeIntervalSince(lastPowerlogFetch) > 45)
         }
@@ -375,7 +379,7 @@ final class AppState: ObservableObject {
     }
 
     func updateSamplingCadence() {
-        let needsFast = (isSettingsWindowVisible && selectedTab == .dashboard)
+        let needsFast = (isSettingsWindowVisible && selectedTab == .performance)
             || isPopoverVisible
             || (config.menuBarMode == .expanded)
         let desired: TimeInterval = needsFast ? 2.0 : 30.0
@@ -403,7 +407,7 @@ final class AppState: ObservableObject {
         sampleOnce()
         refreshPermissionsIfNeeded()
 
-        if isSettingsWindowVisible && selectedTab == .dashboard {
+        if isSettingsWindowVisible && selectedTab == .performance {
             if Date().timeIntervalSince(lastTopMemFetch) >= 4.0 {
                 refreshTopMemoryProcesses()
             }

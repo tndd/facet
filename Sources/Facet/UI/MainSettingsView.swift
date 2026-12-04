@@ -53,11 +53,12 @@ struct MainSettingsView: View {
         } detail: {
             Group {
                 switch state.selectedTab {
-                case .dashboard: DashboardSettingsPane(state: state)
-                case .keys:      KeysTriggersPane(state: state)
-                case .mouse:     WindowMousePane(state: state)
-                case .menuBar:   MenuBarDrawerPane(state: state)
-                case .general:   GeneralPane(state: state)
+                case .dashboard:   OverviewSettingsPane(state: state)
+                case .performance: PerformanceMonitorPane(state: state)
+                case .keys:        KeysTriggersPane(state: state)
+                case .mouse:       WindowMousePane(state: state)
+                case .menuBar:     MenuBarDrawerPane(state: state)
+                case .general:     GeneralPane(state: state)
                 }
             }
             .navigationTitle(state.selectedTab.title)
@@ -67,9 +68,9 @@ struct MainSettingsView: View {
     }
 }
 
-// MARK: - 1. Overview (Dashboard & Anti-Sleep)
+// MARK: - 1. Overview (Anti-Sleep & Background Status)
 
-private struct DashboardSettingsPane: View {
+private struct OverviewSettingsPane: View {
     @ObservedObject var state: AppState
 
     var body: some View {
@@ -102,6 +103,115 @@ private struct DashboardSettingsPane: View {
                 }
             }
 
+            // Anti-Sleep Control
+            Section {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(
+                                state.antiSleepState.isActive
+                                    ? Color.green.opacity(0.16)
+                                    : Color.secondary.opacity(0.12)
+                            )
+                            .frame(width: 30, height: 30)
+                        Image(systemName: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(state.antiSleepState.isActive ? .green : .secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("スリープ防止")
+                                .font(.system(size: 13, weight: .medium))
+                            if state.antiSleepState.isActive {
+                                Text("保護中")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(antiSleepSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Toggle("", isOn: Binding(
+                        get: { state.antiSleepState.enabled },
+                        set: { state.setAntiSleepEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                .padding(.vertical, 2)
+
+                Toggle("起動時に自動でオンにする", isOn: $state.config.antiSleepOnLaunch)
+            } header: {
+                Text("スリープ防止")
+            } footer: {
+                Text(
+                    state.helperAvailable
+                        ? "オンの間はメニューバーのアイコンが緑色に変化し、画面を閉じた状態でもスリープを防止します。"
+                        : "オンの間はメニューバーのアイコンが緑色に変化し、無操作時のスリープを防止します。"
+                )
+            }
+
+            // Quiet Background Engine Status
+            Section("バックグラウンド状態") {
+                LabeledContent("入力制御") {
+                    StatusPill(
+                        label: state.tapActive ? (state.isStaging ? "プレビュー中" : "稼働中") : "権限待ち",
+                        isOK: state.tapActive
+                    )
+                }
+                LabeledContent("トラックパッド") {
+                    StatusPill(
+                        label: state.multitouchDevices > 0 ? "接続済み（\(state.multitouchDevices)台）" : "未検出",
+                        isOK: state.multitouchDevices > 0
+                    )
+                }
+                LabeledContent("収納中のアイコン") {
+                    Text("\(state.drawerHiddenIDs.count) 件")
+                        .font(.system(size: 12.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    state.toggleAntiSleep()
+                } label: {
+                    Label(
+                        state.antiSleepState.isActive ? "保護中" : "スリープ防止",
+                        systemImage: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz"
+                    )
+                }
+                .tint(state.antiSleepState.isActive ? .green : nil)
+                .help("スリープ防止を切り替え")
+            }
+        }
+    }
+
+    private var antiSleepSubtitle: String {
+        if let detail = state.antiSleepState.protection?.detail, state.antiSleepState.isActive {
+            return detail
+        }
+        return "Mac の自動スリープを一時的に無効にします"
+    }
+}
+
+// MARK: - 2. Performance & Battery Telemetry Pane
+
+private struct PerformanceMonitorPane: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        Form {
             // Section 1: Twin Performance Cards (4 Uniform Horizontal Bar + Single-Row Glow Dots)
             Section {
                 PerformanceTwinCardsView(
@@ -162,83 +272,6 @@ private struct DashboardSettingsPane: View {
             } header: {
                 Text("アプリ別エネルギー消費")
             }
-
-            // Anti-Sleep Control
-            Section {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(
-                                state.antiSleepState.isActive
-                                    ? Color.green.opacity(0.16)
-                                    : Color.secondary.opacity(0.12)
-                            )
-                            .frame(width: 30, height: 30)
-                        Image(systemName: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(state.antiSleepState.isActive ? .green : .secondary)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("スリープ防止")
-                                .font(.system(size: 13, weight: .medium))
-                            if state.antiSleepState.isActive {
-                                Text("保護中")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(Color.green.opacity(0.14), in: Capsule())
-                            }
-                        }
-                        Text(antiSleepSubtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    Toggle("", isOn: Binding(
-                        get: { state.antiSleepState.enabled },
-                        set: { state.setAntiSleepEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
-                .padding(.vertical, 2)
-
-                Toggle("起動時に自動でオンにする", isOn: $state.config.antiSleepOnLaunch)
-            } header: {
-                Text("スリープ防止")
-            } footer: {
-                Text(
-                    state.helperAvailable
-                        ? "オンの間はメニューバーのアイコンが緑色に変化し、画面を閉じた状態でもスリープを防止します。"
-                        : "オンの間はメニューバーのアイコンが緑色に変化し、無操作時のスリープを防止します。"
-                )
-            }
-
-            // Quiet Background Status
-            Section("バックグラウンド状態") {
-                LabeledContent("入力制御") {
-                    StatusPill(
-                        label: state.tapActive ? (state.isStaging ? "プレビュー中" : "稼働中") : "権限待ち",
-                        isOK: state.tapActive
-                    )
-                }
-                LabeledContent("トラックパッド") {
-                    StatusPill(
-                        label: state.multitouchDevices > 0 ? "接続済み（\(state.multitouchDevices)台）" : "未検出",
-                        isOK: state.multitouchDevices > 0
-                    )
-                }
-                LabeledContent("収納中のアイコン") {
-                    Text("\(state.drawerHiddenIDs.count) 件")
-                        .font(.system(size: 12.5).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
         }
         .formStyle(.grouped)
         .toolbar {
@@ -249,18 +282,6 @@ private struct DashboardSettingsPane: View {
                     Label("最新に更新", systemImage: "arrow.clockwise")
                 }
                 .help("バッテリー履歴とアプリ別エネルギーを再集計")
-            }
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    state.toggleAntiSleep()
-                } label: {
-                    Label(
-                        state.antiSleepState.isActive ? "保護中" : "スリープ防止",
-                        systemImage: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz"
-                    )
-                }
-                .tint(state.antiSleepState.isActive ? .green : nil)
-                .help("スリープ防止を切り替え")
             }
         }
     }
@@ -273,13 +294,6 @@ private struct DashboardSettingsPane: View {
             return "省電力コア中心で静かに稼働中"
         }
         return state.snapshot.chipName
-    }
-
-    private var antiSleepSubtitle: String {
-        if let detail = state.antiSleepState.protection?.detail, state.antiSleepState.isActive {
-            return detail
-        }
-        return "Mac の自動スリープを一時的に無効にします"
     }
 
     private func formatMemGB(_ used: UInt64, _ total: UInt64) -> String {
