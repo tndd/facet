@@ -31,13 +31,22 @@ public final class BatteryHistory {
         guard !backfill.isEmpty else { return }
         let cutoff = now.addingTimeInterval(-48 * 3600)
 
-        // Keep existing live-recorded samples preferentially when timestamps are within 90s
+        // Keep existing live-recorded samples preferentially when timestamps are within 90s,
+        // while allowing refined Powerlog sleep tags to correct historical DarkWake points.
         var merged = samples.filter { $0.date >= cutoff && $0.date <= now && $0.level.isFinite && (0...1).contains($0.level) }
         for candidate in backfill {
             guard candidate.date >= cutoff, candidate.date <= now,
                   candidate.level.isFinite, (0...1).contains(candidate.level) else { continue }
-            let nearExisting = merged.contains { abs($0.date.timeIntervalSince(candidate.date)) < 90 }
-            if !nearExisting {
+            if let existingIdx = merged.firstIndex(where: { abs($0.date.timeIntervalSince(candidate.date)) < 90 }) {
+                if candidate.isSleep && !merged[existingIdx].isSleep && !merged[existingIdx].charging {
+                    merged[existingIdx] = BatterySample(
+                        date: merged[existingIdx].date,
+                        level: merged[existingIdx].level,
+                        charging: merged[existingIdx].charging,
+                        isSleep: true
+                    )
+                }
+            } else {
                 merged.append(candidate)
             }
         }

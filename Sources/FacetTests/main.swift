@@ -136,6 +136,9 @@ do {
     let refDate = ISO8601DateFormatter().date(from: "2026-12-05T05:00:00+09:00")!
     let parsed = PowerlogReader.parsePmsetLog(samplePmset, now: refDate, hours: 24)
     check(parsed.samples.count == 3 && parsed.lastChargedPercent == 77, "pmset log fallback parses battery & last AC charge")
+
+    let liveBackfill = PowerlogReader.readBatteryBackfill()
+    check(liveBackfill.screenOnHours.allSatisfy { (0...60).contains($0.minutes) }, "Screen-On hourly minutes stay within 0...60")
 }
 
 // 6. AntiSleepCore parser & switch state machine

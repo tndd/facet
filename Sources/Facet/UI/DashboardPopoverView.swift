@@ -7,17 +7,59 @@ class FlippedNSView: NSView {
 
 final class CardSurfaceView: FlippedNSView {
     var solidBackground = false { didSet { needsDisplay = true } }
+    var isClickable = false
+    var onClick: (() -> Void)?
+
+    private var isHovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        guard isClickable else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isClickable { isHovered = true; NSCursor.pointingHand.push() }
+    }
+    override func mouseExited(with event: NSEvent) {
+        if isClickable && isHovered { isHovered = false; NSCursor.pop() }
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard isClickable else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        if inside { onClick?() }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
-        let fill = solidBackground
-            ? (dark ? NSColor(calibratedWhite: 0.13, alpha: 0.92) : NSColor.white.withAlphaComponent(0.92))
-            : (dark ? NSColor.white.withAlphaComponent(0.05) : NSColor.white.withAlphaComponent(0.68))
+        let fill: NSColor
+        if solidBackground {
+            fill = dark
+                ? NSColor(calibratedWhite: isHovered ? 0.16 : 0.13, alpha: 0.94)
+                : NSColor.white.withAlphaComponent(isHovered ? 0.98 : 0.92)
+        } else {
+            fill = dark
+                ? NSColor.white.withAlphaComponent(isHovered ? 0.08 : 0.05)
+                : NSColor.white.withAlphaComponent(isHovered ? 0.85 : 0.68)
+        }
         fill.setFill()
         path.fill()
-        let stroke = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08)
+
+        let stroke: NSColor = isHovered
+            ? NSColor.controlAccentColor.withAlphaComponent(0.45)
+            : (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08))
         stroke.setStroke()
-        path.lineWidth = 0.5
+        path.lineWidth = isHovered ? 0.9 : 0.5
         path.stroke()
     }
 }
@@ -117,129 +159,252 @@ final class ControlCenterPillButton: FlippedNSView {
     }
 }
 
-final class ArcGaugeView: FlippedNSView {
-    let label: String
-    let tint: NSColor
-    var value: Double? { didSet { needsDisplay = true } }
-    var detail: String = "" { didSet { needsDisplay = true } }
-
-    init(label: String, tint: NSColor) {
-        self.label = label
-        self.tint = tint
-        super.init(frame: .zero)
+/// Compact horizontal bar meters (NO dots) matching Facet's Natural Hardware palette.
+/// Clicking anywhere opens the Performance tab.
+final class CompactMetricsBarsView: FlippedNSView {
+    struct RowData {
+        let label: String
+        let valueText: String
+        let fraction: Double
+        let tint: NSColor
     }
-    required init?(coder: NSCoder) { fatalError() }
+
+    var rows: [RowData] = [] { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
-        let center = NSPoint(x: bounds.midX, y: 31)
-        let radius: CGFloat = 26
-        func arc(_ fraction: Double, color: NSColor) {
-            let path = NSBezierPath()
-            let segments = max(2, Int(80 * fraction))
-            for i in 0...segments {
-                let angle = (135 + 270 * fraction * Double(i) / Double(segments)) * .pi / 180
-                let p = NSPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
-                if i == 0 { path.move(to: p) } else { path.line(to: p) }
+        let padX: CGFloat = 11
+        let topPad: CGFloat = 9
+        let rowHeight: CGFloat = 25
+        let barHeight: CGFloat = 5
+        let contentW = bounds.width - padX * 2
+
+        for (i, row) in rows.enumerated() {
+            let y = topPad + CGFloat(i) * rowHeight
+
+            // Leading color dot
+            let dotRect = NSRect(x: padX, y: y + 3.5, width: 5.5, height: 5.5)
+            row.tint.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+
+            // Label
+            facetDrawText(
+                row.label,
+                NSRect(x: padX + 10, y: y, width: 88, height: 13),
+                size: 10.5,
+                color: .labelColor,
+                weight: .medium
+            )
+
+            // Value right-aligned
+            facetDrawText(
+                row.valueText,
+                NSRect(x: padX + 80, y: y, width: contentW - 80, height: 13),
+                size: 10.5,
+                color: .secondaryLabelColor,
+                weight: .semibold,
+                align: .right,
+                mono: true
+            )
+
+            // Clean horizontal bar (NO dots)
+            let barY = y + 15.5
+            let trackRect = NSRect(x: padX, y: barY, width: contentW, height: barHeight)
+            NSColor.labelColor.withAlphaComponent(0.09).setFill()
+            NSBezierPath(roundedRect: trackRect, xRadius: barHeight / 2, yRadius: barHeight / 2).fill()
+
+            let clamped = min(1.0, max(0.0, row.fraction))
+            if clamped > 0 {
+                let fillW = max(barHeight, contentW * CGFloat(clamped))
+                let fillRect = NSRect(x: padX, y: barY, width: fillW, height: barHeight)
+                row.tint.setFill()
+                NSBezierPath(roundedRect: fillRect, xRadius: barHeight / 2, yRadius: barHeight / 2).fill()
             }
-            path.lineWidth = 4.0
-            path.lineCapStyle = .round
-            color.setStroke()
-            path.stroke()
-        }
-        arc(1, color: .secondaryLabelColor.withAlphaComponent(0.14))
-        if let value, value > 0 { arc(min(1, value), color: tint) }
-        facetDrawText(value.map { String(format: "%.0f%%", $0 * 100) } ?? "—",
-                    NSRect(x: 0, y: 20, width: bounds.width, height: 24),
-                    size: 16.5, weight: .semibold, align: .center, mono: true)
-        facetDrawText(label, NSRect(x: 0, y: 55, width: bounds.width, height: 15), size: 10.5, weight: .medium, align: .center)
-        if !detail.isEmpty {
-            facetDrawText(detail, NSRect(x: 0, y: 70, width: bounds.width, height: 12),
-                        size: 8.5, color: .secondaryLabelColor, align: .center, mono: true)
         }
     }
 }
 
-final class BatteryHistoryChartView: FlippedNSView {
+/// Dual-timeline chart card: 24h Battery level bars on top + aligned 24h hourly Screen-On blue bars below.
+final class BatteryAndScreenOnChartView: FlippedNSView {
     var samples: [BatterySample] = [] { didSet { needsDisplay = true } }
+    var screenOnHours: [ScreenOnHourBucket] = [] { didSet { needsDisplay = true } }
     var available = true { didSet { needsDisplay = true } }
     var now = Date()
 
     override func draw(_ dirtyRect: NSRect) {
-        facetDrawText("バッテリー · 24時間", NSRect(x: 9, y: 8, width: bounds.width - 18, height: 15), size: 10.5, color: .secondaryLabelColor, weight: .medium)
-        let plot = NSRect(x: 9, y: 30, width: bounds.width - 35, height: bounds.height - 54)
-        let grid = NSBezierPath()
-        for index in 0...4 {
-            let y = plot.minY + plot.height * CGFloat(index) / 4
-            grid.move(to: NSPoint(x: plot.minX, y: y)); grid.line(to: NSPoint(x: plot.maxX, y: y))
-        }
-        for index in 0...8 {
-            let x = plot.minX + plot.width * CGFloat(index) / 8
-            grid.move(to: NSPoint(x: x, y: plot.minY)); grid.line(to: NSPoint(x: x, y: plot.maxY))
-        }
-        grid.lineWidth = 0.5
-        NSColor.secondaryLabelColor.withAlphaComponent(0.16).setStroke()
-        grid.stroke()
+        let padLeft: CGFloat = 10
+        let rightAxisW: CGFloat = 28
+        let plotW = bounds.width - padLeft - rightAxisW
+
+        // Align BOTH charts to the exact same 24h hour-aligned window so bars stack vertically!
+        let end = ceil(now.timeIntervalSince1970 / 3600) * 3600
+        let start = end - 86_400
+
+        // --- TOP: Battery 24h ---
+        facetDrawText(
+            "バッテリー · 24時間",
+            NSRect(x: padLeft, y: 8, width: bounds.width - 74, height: 14),
+            size: 10, color: .secondaryLabelColor, weight: .medium
+        )
+        facetDrawText(
+            "詳細 ›",
+            NSRect(x: bounds.width - 54, y: 8, width: 44, height: 14),
+            size: 9.5, color: .tertiaryLabelColor, weight: .medium, align: .right
+        )
+
+        let batPlot = NSRect(x: padLeft, y: 26, width: plotW, height: 68)
+        drawGrid(in: batPlot, hSteps: 4, vSteps: 8)
         for (index, label) in ["100", "50", "0"].enumerated() {
-            facetDrawText(label, NSRect(x: plot.maxX + 3, y: plot.minY + CGFloat(index) * plot.height / 2 - 5, width: 23, height: 11),
-                        size: 7.5, color: .tertiaryLabelColor, mono: true)
+            facetDrawText(
+                label,
+                NSRect(x: batPlot.maxX + 4, y: batPlot.minY + CGFloat(index) * batPlot.height / 2 - 5, width: 22, height: 11),
+                size: 7.5, color: .tertiaryLabelColor, mono: true
+            )
         }
-        let end = ceil(now.timeIntervalSince1970 / 900) * 900
-        let start = end - 86400
-        let formatter = DateFormatter(); formatter.dateFormat = "HH"
-        for i in 0...4 {
-            let date = Date(timeIntervalSince1970: start + Double(i) * 21600)
-            facetDrawText(formatter.string(from: date),
-                        NSRect(x: plot.minX + CGFloat(i) * plot.width / 4 - 8, y: plot.maxY + 9, width: 16, height: 12),
-                        size: 8, color: .secondaryLabelColor, align: .center, mono: true)
-        }
+
         for bucket in BatteryHistory.bucketsFilled(samples, now: now) {
-            let fraction = (bucket.start.timeIntervalSince1970 - start) / 86400
+            let fraction = (bucket.start.timeIntervalSince1970 - start) / 86_400
             guard (0..<1).contains(fraction) else { continue }
-            let x = plot.minX + plot.width * fraction
-            let width = max(0.7, plot.width / 96 - 0.65)
-            let height = plot.height * bucket.level
+            let x = batPlot.minX + batPlot.width * CGFloat(fraction)
+            let width = max(0.8, batPlot.width / 96 - 0.65)
+            let height = max(1.0, batPlot.height * CGFloat(bucket.level))
             let barColor: NSColor = bucket.charging
                 ? .systemGreen
-                : (bucket.isSleep ? NSColor.systemGreen.withAlphaComponent(0.42) : .systemGreen)
+                : (bucket.isSleep ? NSColor.systemGreen.withAlphaComponent(0.38) : .systemGreen)
             barColor.setFill()
-            NSBezierPath(roundedRect: NSRect(x: x, y: plot.maxY - height, width: width, height: height),
-                         xRadius: 0.75, yRadius: 0.75).fill()
+            NSBezierPath(
+                roundedRect: NSRect(x: x, y: batPlot.maxY - height, width: width, height: height),
+                xRadius: 0.75, yRadius: 0.75
+            ).fill()
             if bucket.charging {
                 NSColor.systemTeal.withAlphaComponent(0.11).setFill()
-                NSRect(x: x, y: plot.minY, width: width + 0.65, height: plot.height).fill()
+                NSRect(x: x, y: batPlot.minY, width: width + 0.65, height: batPlot.height).fill()
                 NSColor.systemTeal.setFill()
-                NSRect(x: x, y: plot.maxY + 3, width: width + 0.65, height: 2).fill()
+                NSRect(x: x, y: batPlot.maxY + 2, width: width + 0.65, height: 1.8).fill()
             }
         }
         if !available || samples.isEmpty {
-            facetDrawText(available ? "履歴を記録中" : "バッテリーなし",
-                        NSRect(x: plot.minX + 3, y: plot.midY - 6, width: plot.width - 6, height: 14),
-                        size: 9.5, color: .secondaryLabelColor, align: .center)
+            facetDrawText(
+                available ? "履歴を記録中" : "バッテリーなし",
+                NSRect(x: batPlot.minX + 3, y: batPlot.midY - 6, width: batPlot.width - 6, height: 14),
+                size: 9, color: .secondaryLabelColor, align: .center
+            )
         }
+
+        // Subtle separator between Battery and Screen-On
+        let sepY = batPlot.maxY + 10
+        NSColor.separatorColor.withAlphaComponent(0.25).setFill()
+        NSRect(x: padLeft, y: sepY, width: bounds.width - padLeft * 2, height: 0.5).fill()
+
+        // --- BOTTOM: Screen-On Usage (Hourly Blue Bars, 0-60 min) ---
+        let totalMins = screenOnHours
+            .filter { $0.hourStart.timeIntervalSince1970 >= start && $0.hourStart.timeIntervalSince1970 < end }
+            .reduce(0.0) { $0 + $1.minutes }
+        let totalStr = Self.formatDurationMinutes(totalMins)
+
+        facetDrawText(
+            "画面オンの使用状況",
+            NSRect(x: padLeft, y: sepY + 6, width: 130, height: 14),
+            size: 10, color: .secondaryLabelColor, weight: .medium
+        )
+        if totalMins >= 1 {
+            facetDrawText(
+                totalStr,
+                NSRect(x: padLeft + 110, y: sepY + 6, width: bounds.width - padLeft * 2 - 110, height: 14),
+                size: 9.5, color: .secondaryLabelColor, weight: .medium, align: .right, mono: true
+            )
+        }
+
+        let scrPlot = NSRect(x: padLeft, y: sepY + 24, width: plotW, height: 48)
+        drawGrid(in: scrPlot, hSteps: 2, vSteps: 8)
+        for (index, label) in ["60分", "30分", "0分"].enumerated() {
+            facetDrawText(
+                label,
+                NSRect(x: scrPlot.maxX + 3, y: scrPlot.minY + CGFloat(index) * scrPlot.height / 2 - 5, width: 24, height: 11),
+                size: 7.2, color: .tertiaryLabelColor, mono: true
+            )
+        }
+
+        let hourSlotW = scrPlot.width / 24.0
+        let barGap: CGFloat = 2.0
+        for bucket in screenOnHours {
+            let fraction = (bucket.hourStart.timeIntervalSince1970 - start) / 86_400
+            guard (0..<1).contains(fraction), bucket.minutes >= 0.5 else { continue }
+            let x = scrPlot.minX + scrPlot.width * CGFloat(fraction) + barGap * 0.5
+            let w = max(2.0, hourSlotW - barGap)
+            let h = max(2.0, scrPlot.height * CGFloat(min(1.0, bucket.minutes / 60.0)))
+            NSColor.systemBlue.setFill()
+            NSBezierPath(
+                roundedRect: NSRect(x: x, y: scrPlot.maxY - h, width: w, height: h),
+                xRadius: 1.8, yRadius: 1.8
+            ).fill()
+        }
+
+        // Shared X-axis hour ticks at bottom
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH"
+        for i in 0...4 {
+            let date = Date(timeIntervalSince1970: start + Double(i) * 21_600)
+            let label = i == 4 ? "現在" : formatter.string(from: date)
+            facetDrawText(
+                label,
+                NSRect(x: scrPlot.minX + CGFloat(i) * scrPlot.width / 4 - 11, y: scrPlot.maxY + 5, width: 22, height: 12),
+                size: 8, color: .secondaryLabelColor, align: .center, mono: true
+            )
+        }
+    }
+
+    private func drawGrid(in plot: NSRect, hSteps: Int, vSteps: Int) {
+        let grid = NSBezierPath()
+        for index in 0...hSteps {
+            let y = plot.minY + plot.height * CGFloat(index) / CGFloat(hSteps)
+            grid.move(to: NSPoint(x: plot.minX, y: y))
+            grid.line(to: NSPoint(x: plot.maxX, y: y))
+        }
+        for index in 0...vSteps {
+            let x = plot.minX + plot.width * CGFloat(index) / CGFloat(vSteps)
+            grid.move(to: NSPoint(x: x, y: plot.minY))
+            grid.line(to: NSPoint(x: x, y: plot.maxY))
+        }
+        grid.lineWidth = 0.5
+        NSColor.secondaryLabelColor.withAlphaComponent(0.15).setStroke()
+        grid.stroke()
+    }
+
+    private static func formatDurationMinutes(_ minutes: Double) -> String {
+        let total = Int(minutes.rounded())
+        let h = total / 60
+        let m = total % 60
+        if h > 0 && m > 0 { return "合計 \(h)時間\(m)分" }
+        if h > 0 { return "合計 \(h)時間" }
+        return "合計 \(m)分"
     }
 }
 
 /// Control Center–styled compact click popover:
-/// 3 arc gauges + 24h battery chart + tinted capsule quick toggles at the bottom.
+/// Compact horizontal bars (no dots) + 24h Battery & Screen-On charts (click -> Performance tab) + capsule footer toggles.
 final class DashboardPopoverView: FlippedNSView {
-    static let size = NSSize(width: 272, height: 312)
+    static let size = NSSize(width: 282, height: 396)
 
     private let effect = NSVisualEffectView()
     private let titleLabel = NSTextField(labelWithString: "Facet")
     private let settingsButton = NSButton()
-    private let gauges = [
-        ArcGaugeView(label: "CPU", tint: .facetCpuTint),
-        ArcGaugeView(label: "GPU", tint: .facetGpuTint),
-        ArcGaugeView(label: "メモリ", tint: .facetMemoryTint)
-    ]
-    private let batterySurface = CardSurfaceView()
-    private let batteryChart = BatteryHistoryChartView(frame: .zero)
+    private let metricsSurface = CardSurfaceView()
+    private let metricsBars = CompactMetricsBarsView(frame: .zero)
+    private let chartSurface = CardSurfaceView()
+    private let dualChart = BatteryAndScreenOnChartView(frame: .zero)
     private let antiSleepPill = ControlCenterPillButton()
     private let drawerPill = ControlCenterPillButton()
 
     var onSettings: (() -> Void)?
+    var onOpenPerformance: (() -> Void)?
     var onToggleAntiSleep: (() -> Void)?
     var onOpenDrawerSettings: (() -> Void)?
+
+    // Natural Hardware palette colors matching Performance pane
+    private static let cpuTint = NSColor(calibratedRed: 0.169, green: 0.702, blue: 0.753, alpha: 1.0)
+    private static let gpuTint = NSColor(calibratedRed: 0.388, green: 0.400, blue: 0.945, alpha: 1.0)
+    private static let memTint = NSColor(calibratedRed: 0.878, green: 0.569, blue: 0.271, alpha: 1.0)
+    private static let pwrTint = NSColor(calibratedRed: 0.133, green: 0.773, blue: 0.545, alpha: 1.0)
 
     init() {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
@@ -262,11 +427,17 @@ final class DashboardPopoverView: FlippedNSView {
         settingsButton.action = #selector(settingsTapped)
         addSubview(settingsButton)
 
-        gauges.forEach(addSubview)
+        metricsSurface.solidBackground = true
+        metricsSurface.isClickable = true
+        metricsSurface.onClick = { [weak self] in self?.onOpenPerformance?() }
+        metricsSurface.addSubview(metricsBars)
+        addSubview(metricsSurface)
 
-        batterySurface.solidBackground = true
-        batterySurface.addSubview(batteryChart)
-        addSubview(batterySurface)
+        chartSurface.solidBackground = true
+        chartSurface.isClickable = true
+        chartSurface.onClick = { [weak self] in self?.onOpenPerformance?() }
+        chartSurface.addSubview(dualChart)
+        addSubview(chartSurface)
 
         antiSleepPill.onClick = { [weak self] in self?.onToggleAntiSleep?() }
         addSubview(antiSleepPill)
@@ -285,28 +456,66 @@ final class DashboardPopoverView: FlippedNSView {
         effect.frame = bounds
         titleLabel.frame = NSRect(x: 13, y: 11, width: 140, height: 16)
         settingsButton.frame = NSRect(x: bounds.width - 32, y: 7, width: 24, height: 24)
-        for (i, gauge) in gauges.enumerated() {
-            gauge.frame = NSRect(x: (bounds.width - 246) / 2 + CGFloat(i) * 82, y: 35, width: 82, height: 84)
-        }
-        batterySurface.frame = NSRect(x: 10, y: 126, width: bounds.width - 20, height: 134)
-        batteryChart.frame = batterySurface.bounds
 
-        let pillY: CGFloat = 270
+        metricsSurface.frame = NSRect(x: 10, y: 34, width: bounds.width - 20, height: 114)
+        metricsBars.frame = metricsSurface.bounds
+
+        chartSurface.frame = NSRect(x: 10, y: 156, width: bounds.width - 20, height: 192)
+        dualChart.frame = chartSurface.bounds
+
+        let pillY: CGFloat = 356
         let pillH: CGFloat = 30
-        antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 146, height: pillH)
-        drawerPill.frame = NSRect(x: 162, y: pillY, width: bounds.width - 172, height: pillH)
+        antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
+        drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
     }
 
-    func update(snapshot: Snapshot, history: BatteryHistory) {
-        gauges[0].value = snapshot.cpu
-        gauges[1].value = snapshot.gpu
-        gauges[2].value = snapshot.memoryTotal > 0 ? Double(snapshot.memoryUsed) / Double(snapshot.memoryTotal) : nil
-        gauges[2].detail = snapshot.memoryTotal > 0
-            ? String(format: "%.1f / %.0f GB", Double(snapshot.memoryUsed) / 1_073_741_824, Double(snapshot.memoryTotal) / 1_073_741_824)
-            : ""
-        batteryChart.available = snapshot.battery != nil
-        batteryChart.now = snapshot.date
-        batteryChart.samples = history.samples
+    func update(snapshot: Snapshot, history: BatteryHistory, screenOnHours: [ScreenOnHourBucket]) {
+        let cpuVal = snapshot.cpu ?? 0
+        let gpuVal = snapshot.gpu ?? 0
+        let memFrac = snapshot.memoryTotal > 0 ? Double(snapshot.memoryUsed) / Double(snapshot.memoryTotal) : 0
+        let memText = snapshot.memoryTotal > 0
+            ? String(
+                format: "%.0f%% · %.1f / %.0f GB",
+                memFrac * 100,
+                Double(snapshot.memoryUsed) / 1_073_741_824,
+                Double(snapshot.memoryTotal) / 1_073_741_824
+            )
+            : "—"
+
+        let pwrRow: CompactMetricsBarsView.RowData
+        if let watts = snapshot.battery?.powerWatts {
+            let pColor: NSColor
+            if watts > 15 { pColor = .systemRed }
+            else if watts > 10 { pColor = .systemOrange }
+            else if watts > 6 { pColor = .systemBlue }
+            else { pColor = Self.pwrTint }
+            pwrRow = .init(
+                label: "消費電力",
+                valueText: String(format: "%.1f W", watts),
+                fraction: min(1.0, watts / 20.0),
+                tint: pColor
+            )
+        } else {
+            let lvl = snapshot.battery?.level ?? 0
+            pwrRow = .init(
+                label: "バッテリー",
+                valueText: snapshot.battery.map { String(format: "%.0f%%", $0.level * 100) } ?? "—",
+                fraction: lvl,
+                tint: Self.pwrTint
+            )
+        }
+
+        metricsBars.rows = [
+            .init(label: "CPU", valueText: snapshot.cpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: cpuVal, tint: Self.cpuTint),
+            .init(label: "GPU", valueText: snapshot.gpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: gpuVal, tint: Self.gpuTint),
+            .init(label: "メモリ", valueText: memText, fraction: memFrac, tint: Self.memTint),
+            pwrRow
+        ]
+
+        dualChart.available = snapshot.battery != nil
+        dualChart.now = snapshot.date
+        dualChart.samples = history.samples
+        dualChart.screenOnHours = screenOnHours
     }
 
     func updateControls(antiSleepOn: Bool, storedIconCount: Int) {

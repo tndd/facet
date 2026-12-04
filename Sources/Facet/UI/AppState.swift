@@ -65,6 +65,7 @@ final class AppState: ObservableObject {
     @Published var powerHistory: [Double] = []
     @Published var topMemoryProcesses: [TopMemoryProcess] = []
     @Published var batterySummary: BatterySummary = BatterySummary()
+    @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
     @Published var appEnergyTotalJoules: Double = 0
     @Published var energyWindowHours: Double = 12.0 {
@@ -117,6 +118,9 @@ final class AppState: ObservableObject {
     private var lastPowerlogFetch: Date = .distantPast
     private var lastTopMemFetch: Date = .distantPast
     private var cachedLastCharged: (date: Date, percent: Int)?
+    private var powerlogScreenOnMap: [Int: Double] = [:] // hourKey -> minutes
+    private var liveScreenOnMap: [Int: Double] = [:]     // hourKey -> minutes
+    private var lastScreenOnTick: Date?
     private var sampleTickCounter: Int = 0
 
     var onConfigChanged: ((AppConfig) -> Void)?
@@ -432,6 +436,7 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 self.snapshot = snap
                 self.appendPulseHistories(from: snap)
+                self.trackLiveScreenOn(now: snap.date)
                 if let b = snap.battery {
                     self.batteryHistory.record(BatterySample(date: snap.date, level: b.level, charging: b.charging, isSleep: false))
                 }
@@ -440,6 +445,44 @@ final class AppState: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Lightweight live screen-on accumulator so the current (WAL-unflushed) hour bar updates smoothly in real time.
+    private func trackLiveScreenOn(now: Date) {
+        defer { lastScreenOnTick = now }
+        guard let prev = lastScreenOnTick else { return }
+        let dt = now.timeIntervalSince(prev)
+        // Ignore sleep jumps (> 90s gap) or clock glitches
+        guard dt > 0, dt <= 90 else { return }
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
+
+        let hourKey = Int(floor(now.timeIntervalSince1970 / 3600.0))
+        let prevMins = liveScreenOnMap[hourKey] ?? 0
+        // Estimate elapsed minutes in the current hour conservatively: accumulate actual awake deltas
+        let updated = min(60.0, prevMins + dt / 60.0)
+        liveScreenOnMap[hourKey] = updated
+
+        // Prune older than 26h
+        let minKey = hourKey - 26
+        liveScreenOnMap = liveScreenOnMap.filter { $0.key >= minKey }
+        rebuildScreenOnHours(now: now)
+    }
+
+    private func rebuildScreenOnHours(now: Date) {
+        let curKey = Int(floor(now.timeIntervalSince1970 / 3600.0))
+        let minKey = curKey - 25
+        var combined: [Int: Double] = [:]
+        for (k, v) in powerlogScreenOnMap where k >= minKey && k <= curKey {
+            combined[k] = v
+        }
+        for (k, v) in liveScreenOnMap where k >= minKey && k <= curKey {
+            // Merge live awake minutes with Powerlog so the current hour grows smoothly even before WAL flush
+            let base = combined[k] ?? 0
+            combined[k] = min(60.0, max(base, base + v))
+        }
+        screenOnHours = combined
+            .sorted { $0.key < $1.key }
+            .map { ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: Double($0.key) * 3600.0), minutes: $0.value) }
     }
 
     private func appendPulseHistories(from snap: Snapshot) {
@@ -495,6 +538,13 @@ final class AppState: ObservableObject {
                         lastChargedPercent: self.cachedLastCharged?.percent,
                         now: now
                     )
+                    var map: [Int: Double] = [:]
+                    for h in backfill.screenOnHours {
+                        let k = Int(floor(h.hourStart.timeIntervalSince1970 / 3600.0))
+                        map[k] = h.minutes
+                    }
+                    self.powerlogScreenOnMap = map
+                    self.rebuildScreenOnHours(now: now)
                 }
                 self.appEnergyItems = energy.items
                 self.appEnergyTotalJoules = energy.totalJoules

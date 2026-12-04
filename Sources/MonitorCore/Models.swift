@@ -51,6 +51,16 @@ public struct BatteryBucket: Equatable, Sendable {
     }
 }
 
+public struct ScreenOnHourBucket: Equatable, Sendable {
+    public let hourStart: Date
+    public let minutes: Double // 0...60
+
+    public init(hourStart: Date, minutes: Double) {
+        self.hourStart = hourStart
+        self.minutes = minutes
+    }
+}
+
 public struct BatteryReading: Sendable {
     public let level: Double
     public let charging: Bool

@@ -477,12 +477,17 @@ private struct SemicircleMemoryArc: View {
 struct BatteryLongevitySectionView: View {
     let battery: BatteryReading?
     let samples: [BatterySample]
+    let screenOnHours: [ScreenOnHourBucket]
     let summary: BatterySummary
     let now: Date
 
     @State private var hoveredBucket: BatteryBucket?
+    @State private var hoveredScreenHour: ScreenOnHourBucket?
 
     var body: some View {
+        let alignedEnd = ceil(now.timeIntervalSince1970 / 3600) * 3600
+        let alignedStart = alignedEnd - 86_400
+
         VStack(alignment: .leading, spacing: 12) {
             // 4-Column Quiet Longevity & Drain Strip
             HStack(alignment: .top, spacing: 0) {
@@ -522,7 +527,7 @@ struct BatteryLongevitySectionView: View {
 
             Divider()
 
-            // Interactive 24h Battery Bar Chart (Powerlog Backfilled)
+            // Interactive 24h Battery Bar Chart (Powerlog Backfilled, Hour-Aligned)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
                     if let hovered = hoveredBucket {
@@ -530,7 +535,7 @@ struct BatteryLongevitySectionView: View {
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.primary)
                     } else {
-                        Text("過去24時間の残量推移")
+                        Text("バッテリー残量（過去24時間）")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -545,7 +550,7 @@ struct BatteryLongevitySectionView: View {
                 InteractiveBatteryBarCanvas(
                     buckets: BatteryHistory.bucketsFilled(samples, now: now),
                     available: battery != nil,
-                    now: now,
+                    startTs: alignedStart,
                     hoveredBucket: $hoveredBucket
                 )
 
@@ -560,6 +565,35 @@ struct BatteryLongevitySectionView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+
+            Divider()
+
+            // Aligned 24h Screen-On Usage Chart (Hourly Blue Bars, 0–60 min)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let sh = hoveredScreenHour {
+                        Text(hoveredScreenDescription(sh))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text("画面オンの使用状況")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let totalStr = totalScreenOnText(startTs: alignedStart, endTs: alignedEnd) {
+                        Text(totalStr)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                InteractiveScreenOnBarCanvas(
+                    hours: screenOnHours,
+                    startTs: alignedStart,
+                    hoveredHour: $hoveredScreenHour
+                )
             }
         }
         .padding(.vertical, 4)
@@ -680,23 +714,42 @@ struct BatteryLongevitySectionView: View {
         let stateStr = bucket.charging ? "充電中" : (bucket.isSleep ? "スリープ放置" : "使用中")
         return "\(df.string(from: bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)）"
     }
+
+    private func hoveredScreenDescription(_ hour: ScreenOnHourBucket) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        let end = hour.hourStart.addingTimeInterval(3600)
+        return "\(df.string(from: hour.hourStart))〜\(df.string(from: end)) · 画面オン \(Int(hour.minutes.rounded()))分"
+    }
+
+    private func totalScreenOnText(startTs: Double, endTs: Double) -> String? {
+        let total = screenOnHours
+            .filter { $0.hourStart.timeIntervalSince1970 >= startTs && $0.hourStart.timeIntervalSince1970 < endTs }
+            .reduce(0.0) { $0 + $1.minutes }
+        guard total >= 1 else { return nil }
+        let mins = Int(total.rounded())
+        let h = mins / 60
+        let m = mins % 60
+        if h > 0 && m > 0 { return "過去24時間合計：\(h)時間\(m)分" }
+        if h > 0 { return "過去24時間合計：\(h)時間" }
+        return "過去24時間合計：\(m)分"
+    }
 }
 
 private struct InteractiveBatteryBarCanvas: View {
     let buckets: [BatteryBucket]
     let available: Bool
-    let now: Date
+    let startTs: Double
     @Binding var hoveredBucket: BatteryBucket?
 
     var body: some View {
         GeometryReader { geo in
-            let rightAxisW: CGFloat = 28
+            let rightAxisW: CGFloat = 32
             let bottomAxisH: CGFloat = 16
             let plotW = max(1, geo.size.width - rightAxisW)
             let plotH = max(1, geo.size.height - bottomAxisH)
 
-            let end = ceil(now.timeIntervalSince1970 / 900) * 900
-            let start = end - 86_400
+            let start = startTs
 
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
@@ -733,7 +786,7 @@ private struct InteractiveBatteryBarCanvas: View {
 
                         let barColor: Color = bucket.charging
                             ? Color.green
-                            : (bucket.isSleep ? Color.green.opacity(isHovered ? 0.85 : 0.42) : Color.green.opacity(isHovered ? 1.0 : 0.92))
+                            : (bucket.isSleep ? Color.green.opacity(isHovered ? 0.85 : 0.40) : Color.green.opacity(isHovered ? 1.0 : 0.92))
 
                         let barRect = CGRect(x: x, y: plotH - h, width: barW, height: h)
                         ctx.fill(Path(roundedRect: barRect, cornerRadius: 1.0), with: .color(barColor))
@@ -756,7 +809,7 @@ private struct InteractiveBatteryBarCanvas: View {
                 }
 
                 // Y-axis
-                ForEach(Array(["100", "50", "0"].enumerated()), id: \.offset) { idx, label in
+                ForEach(Array(["100%", "50%", "0%"].enumerated()), id: \.offset) { idx, label in
                     Text(label)
                         .font(.system(size: 8.5).monospacedDigit())
                         .foregroundStyle(.tertiary)
@@ -789,7 +842,100 @@ private struct InteractiveBatteryBarCanvas: View {
                 }
             }
         }
-        .frame(height: 88)
+        .frame(height: 86)
+    }
+}
+
+private struct InteractiveScreenOnBarCanvas: View {
+    let hours: [ScreenOnHourBucket]
+    let startTs: Double
+    @Binding var hoveredHour: ScreenOnHourBucket?
+
+    var body: some View {
+        GeometryReader { geo in
+            let rightAxisW: CGFloat = 32
+            let bottomAxisH: CGFloat = 16
+            let plotW = max(1, geo.size.width - rightAxisW)
+            let plotH = max(1, geo.size.height - bottomAxisH)
+
+            ZStack(alignment: .topLeading) {
+                Canvas { ctx, _ in
+                    let gridColor = Color.primary.opacity(0.08)
+                    for idx in 0...2 {
+                        let y = plotH * CGFloat(idx) / 2
+                        var path = Path()
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: plotW, y: y))
+                        ctx.stroke(path, with: .color(gridColor), lineWidth: 0.5)
+                    }
+                    for idx in 0...8 {
+                        let x = plotW * CGFloat(idx) / 8
+                        var path = Path()
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: plotH))
+                        ctx.stroke(path, with: .color(gridColor), lineWidth: 0.5)
+                    }
+
+                    let slotW = plotW / 24.0
+                    let gap: CGFloat = 3.0
+                    for item in hours {
+                        let fraction = (item.hourStart.timeIntervalSince1970 - startTs) / 86_400
+                        guard (0..<1).contains(fraction), item.minutes >= 0.5 else { continue }
+                        let x = plotW * CGFloat(fraction) + gap * 0.5
+                        let w = max(2.5, slotW - gap)
+                        let h = max(2.5, plotH * CGFloat(min(1.0, item.minutes / 60.0)))
+                        let isHovered = (hoveredHour?.hourStart == item.hourStart)
+                        let rect = CGRect(x: x, y: plotH - h, width: w, height: h)
+                        ctx.fill(
+                            Path(roundedRect: rect, cornerRadius: 2.5),
+                            with: .color(Color.blue.opacity(isHovered ? 1.0 : 0.88))
+                        )
+                    }
+                }
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let pt):
+                        guard pt.x >= 0, pt.x <= plotW, pt.y >= 0, pt.y <= plotH else {
+                            hoveredHour = nil
+                            return
+                        }
+                        let slotIdx = min(23, max(0, Int(floor((pt.x / plotW) * 24.0))))
+                        let targetStart = startTs + Double(slotIdx) * 3600.0
+                        hoveredHour = hours.first(where: { abs($0.hourStart.timeIntervalSince1970 - targetStart) < 1800 })
+                            ?? ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: targetStart), minutes: 0)
+                    case .ended:
+                        hoveredHour = nil
+                    }
+                }
+
+                // Y-axis
+                ForEach(Array(["60分", "30分", "0分"].enumerated()), id: \.offset) { idx, label in
+                    Text(label)
+                        .font(.system(size: 8.5).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .frame(width: rightAxisW - 4, alignment: .trailing)
+                        .position(x: plotW + rightAxisW / 2, y: CGFloat(idx) * plotH / 2)
+                }
+
+                // X-axis (identical ticks to Battery chart above)
+                let formatter: DateFormatter = {
+                    let df = DateFormatter()
+                    df.dateFormat = "HH"
+                    return df
+                }()
+                ForEach(0...4, id: \.self) { idx in
+                    let dt = Date(timeIntervalSince1970: startTs + Double(idx) * 21_600)
+                    Text(idx == 4 ? "現在" : formatter.string(from: dt))
+                        .font(.system(size: 9).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .position(
+                            x: min(max(12, plotW * CGFloat(idx) / 4), plotW - 12),
+                            y: plotH + 11
+                        )
+                }
+            }
+        }
+        .frame(height: 68)
     }
 }
 

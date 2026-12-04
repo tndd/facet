@@ -10,11 +10,18 @@ public enum PowerlogReader {
         public let samples: [BatterySample]
         public let lastChargedDate: Date?
         public let lastChargedPercent: Int?
+        public let screenOnHours: [ScreenOnHourBucket]
 
-        public init(samples: [BatterySample], lastChargedDate: Date? = nil, lastChargedPercent: Int? = nil) {
+        public init(
+            samples: [BatterySample],
+            lastChargedDate: Date? = nil,
+            lastChargedPercent: Int? = nil,
+            screenOnHours: [ScreenOnHourBucket] = []
+        ) {
             self.samples = samples
             self.lastChargedDate = lastChargedDate
             self.lastChargedPercent = lastChargedPercent
+            self.screenOnHours = screenOnHours
         }
     }
 
@@ -80,15 +87,55 @@ public enum PowerlogReader {
             }
         }
 
-        // Tag sleep vs active intervals: during macOS sleep, BatteryUI samples arrive at ~35-90 min DarkWake gaps,
-        // while during active use they arrive every ~5-10 minutes.
+        // Read hourly Screen-On seconds (PLDisplayAgent_Aggregate_ScreenOn) for the past 25 hours
+        var screenOnByHour: [Int: Double] = [:]
+        let screenCutoff = now.timeIntervalSince1970 - 26 * 3600.0
+        let screenSql = """
+        SELECT timestamp, ScreenOn
+        FROM PLDisplayAgent_Aggregate_ScreenOn
+        WHERE timestamp >= ? AND timestamp <= ?
+        ORDER BY timestamp ASC;
+        """
+        var sStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, screenSql, -1, &sStmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(sStmt) }
+            sqlite3_bind_double(sStmt, 1, screenCutoff)
+            sqlite3_bind_double(sStmt, 2, now.timeIntervalSince1970 + 3600)
+            while sqlite3_step(sStmt) == SQLITE_ROW {
+                let ts = sqlite3_column_double(sStmt, 0)
+                let secs = sqlite3_column_double(sStmt, 1)
+                if ts > 0 && secs.isFinite && secs >= 0 {
+                    let hourKey = Int(floor(ts / 3600.0))
+                    let mins = min(60.0, max(0.0, secs / 60.0))
+                    screenOnByHour[hourKey] = max(screenOnByHour[hourKey] ?? 0, mins)
+                }
+            }
+        }
+
+        let currentHourKey = Int(floor(now.timeIntervalSince1970 / 3600.0))
+        let hasScreenOnData = !screenOnByHour.isEmpty
+
+        // Tag sleep vs active intervals:
+        // Use actual ScreenOn data when available (prevents brief Wi-Fi DarkWakes from falsely looking "active"),
+        // falling back to sample-gap heuristic (>= 25 min gap) for the current WAL-pending hour or if ScreenOn is unavailable.
         var samples: [BatterySample] = []
         samples.reserveCapacity(rawRows.count)
         for i in 0..<rawRows.count {
             let row = rawRows[i]
             let prevGap = i > 0 ? (row.ts - rawRows[i - 1].ts) : 0
             let nextGap = (i + 1 < rawRows.count) ? (rawRows[i + 1].ts - row.ts) : 0
-            let isSleep = !row.charging && (prevGap >= 1500 || nextGap >= 1500)
+            let hourKey = Int(floor(row.ts / 3600.0))
+
+            let isSleep: Bool
+            if row.charging {
+                isSleep = false
+            } else if hasScreenOnData && hourKey < currentHourKey {
+                let minsOn = screenOnByHour[hourKey] ?? 0
+                isSleep = (minsOn < 1.0)
+            } else {
+                isSleep = (prevGap >= 1500 || nextGap >= 1500)
+            }
+
             samples.append(BatterySample(
                 date: Date(timeIntervalSince1970: row.ts),
                 level: row.level,
@@ -96,6 +143,10 @@ public enum PowerlogReader {
                 isSleep: isSleep
             ))
         }
+
+        let screenOnBuckets = screenOnByHour
+            .sorted { $0.key < $1.key }
+            .map { ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: Double($0.key) * 3600.0), minutes: $0.value) }
 
         // Find last charged timestamp & level within past 14 days
         var lastChargedDate: Date?
@@ -125,7 +176,8 @@ public enum PowerlogReader {
         return BatteryBackfillResult(
             samples: samples,
             lastChargedDate: lastChargedDate,
-            lastChargedPercent: lastChargedPercent
+            lastChargedPercent: lastChargedPercent,
+            screenOnHours: screenOnBuckets
         )
     }
 

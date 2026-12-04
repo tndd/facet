@@ -131,6 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             self?.popover.performClose(nil)
             self?.openSettingsWindow(tab: nil)
         }
+        dashboardView.onOpenPerformance = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.openSettingsWindow(tab: .performance)
+        }
         dashboardView.onToggleAntiSleep = { [weak self] in
             self?.state.toggleAntiSleep()
         }
@@ -141,7 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func updatePopoverData() {
-        dashboardView.update(snapshot: state.snapshot, history: state.batteryHistory)
+        dashboardView.update(
+            snapshot: state.snapshot,
+            history: state.batteryHistory,
+            screenOnHours: state.screenOnHours
+        )
         dashboardView.updateControls(
             antiSleepOn: state.antiSleepState.isActive,
             storedIconCount: state.drawerHiddenIDs.count

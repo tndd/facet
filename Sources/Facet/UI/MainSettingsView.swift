@@ -324,6 +324,7 @@ private struct PerformanceMonitorPane: View {
                 BatteryLongevitySectionView(
                     battery: state.snapshot.battery,
                     samples: state.batteryHistory.samples,
+                    screenOnHours: state.screenOnHours,
                     summary: state.batterySummary,
                     now: state.snapshot.date
                 )
