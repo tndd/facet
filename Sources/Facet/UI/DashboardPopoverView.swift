@@ -192,23 +192,26 @@ final class BatteryHistoryChartView: FlippedNSView {
                         NSRect(x: plot.minX + CGFloat(i) * plot.width / 4 - 8, y: plot.maxY + 9, width: 16, height: 12),
                         size: 8, color: .secondaryLabelColor, align: .center, mono: true)
         }
-        for bucket in BatteryHistory.buckets(samples, now: now) {
+        for bucket in BatteryHistory.bucketsFilled(samples, now: now) {
             let fraction = (bucket.start.timeIntervalSince1970 - start) / 86400
             guard (0..<1).contains(fraction) else { continue }
             let x = plot.minX + plot.width * fraction
             let width = max(0.7, plot.width / 96 - 0.65)
             let height = plot.height * bucket.level
-            NSColor.systemGreen.setFill()
+            let barColor: NSColor = bucket.charging
+                ? .systemGreen
+                : (bucket.isSleep ? NSColor.systemGreen.withAlphaComponent(0.42) : .systemGreen)
+            barColor.setFill()
             NSBezierPath(roundedRect: NSRect(x: x, y: plot.maxY - height, width: width, height: height),
                          xRadius: 0.75, yRadius: 0.75).fill()
             if bucket.charging {
-                NSColor.systemGreen.withAlphaComponent(0.10).setFill()
+                NSColor.systemTeal.withAlphaComponent(0.11).setFill()
                 NSRect(x: x, y: plot.minY, width: width + 0.65, height: plot.height).fill()
-                NSColor.systemGreen.setFill()
+                NSColor.systemTeal.setFill()
                 NSRect(x: x, y: plot.maxY + 3, width: width + 0.65, height: 2).fill()
             }
         }
-        if !available || samples.count < 3 {
+        if !available || samples.isEmpty {
             facetDrawText(available ? "履歴を記録中" : "バッテリーなし",
                         NSRect(x: plot.minX + 3, y: plot.midY - 6, width: plot.width - 6, height: 14),
                         size: 9.5, color: .secondaryLabelColor, align: .center)

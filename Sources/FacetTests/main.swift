@@ -99,14 +99,43 @@ do {
     check(decoded == def, "AppConfig round-trips cleanly via JSON")
 }
 
-// 5. MonitorCore live sampling + CPU math
+// 5. MonitorCore live sampling + CPU math + Powerlog / Sleep Summary
 do {
     let c1 = CPUCounter(active: 100, idle: 300)
     let c2 = CPUCounter(active: 150, idle: 350)
     check(abs((c2.usage(since: c1) ?? 0) - 0.5) < 0.0001, "CPUCounter delta math accurate")
     let sampler = Sampler()
+    _ = sampler.sample()
     let snap = sampler.sample()
     check(snap.memoryTotal > 0 && snap.memoryUsed > 0, "Live Mach memory stats readable")
+    check(snap.memoryApp > 0 && snap.memoryWired > 0, "Memory app/wired breakdown readable")
+    check(!snap.chipName.isEmpty, "Chip name readable")
+    let procs = Sampler.topMemoryProcesses(limit: 4)
+    check(!procs.isEmpty && procs[0].bytes > 0, "Top memory processes grouped and readable")
+
+    // Sleep-filled 15-min buckets & sleep drain summary
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let mockSamples = [
+        BatterySample(date: now.addingTimeInterval(-10 * 3600), level: 0.55, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-8 * 3600),  level: 0.54, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-6 * 3600),  level: 0.53, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-4 * 3600),  level: 0.52, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-1 * 3600),  level: 0.45, charging: false, isSleep: false)
+    ]
+    let filled = BatteryHistory.bucketsFilled(mockSamples, now: now)
+    check(filled.count >= 20, "bucketsFilled interpolates smoothly across sleep DarkWake gaps")
+    let summary = BatteryHistory.summarize(mockSamples, lastChargedDate: now.addingTimeInterval(-20 * 3600), lastChargedPercent: 80, now: now)
+    check(summary.sleepDrainPercent == 3 && summary.sleepRatingLabel == "良好", "Sleep drain summary accurately calculates -3% and 良好 rating")
+
+    // pmset -g log fallback parser
+    let samplePmset = """
+    2026-12-04 20:06:24 +0900 DarkWake\tUsing BATT (Charge:53%) 15 secs
+    2026-12-04 22:08:30 +0900 Sleep\tEntering Sleep Using Batt (Charge:52%) 3654 secs
+    2026-12-04 23:00:00 +0900 Wake\tUsing AC (Charge:77%)
+    """
+    let refDate = ISO8601DateFormatter().date(from: "2026-12-05T05:00:00+09:00")!
+    let parsed = PowerlogReader.parsePmsetLog(samplePmset, now: refDate, hours: 24)
+    check(parsed.samples.count == 3 && parsed.lastChargedPercent == 77, "pmset log fallback parses battery & last AC charge")
 }
 
 // 6. AntiSleepCore parser & switch state machine

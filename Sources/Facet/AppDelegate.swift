@@ -3,7 +3,7 @@ import SwiftUI
 import FacetCore
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private let state = AppState()
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
@@ -23,10 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             self.state.forceTouchMonitor.update(config: cfg.forceTouch)
             self.applyMenuBarMode()
+            self.state.updateSamplingCadence()
         }
         state.onStatusVisualsChanged = { [weak self] in
-            self?.updateStatusItemAppearance()
-            self?.updatePopoverData()
+            guard let self else { return }
+            self.updateStatusItemAppearance()
+            if self.popover.isShown {
+                self.updatePopoverData()
+            }
         }
         state.onRequestOpenSettings = { [weak self] tab in
             self?.openSettingsWindow(tab: tab)
@@ -211,6 +215,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func popoverDidShow(_ notification: Notification) {
+        state.setPopoverVisible(true)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        state.setPopoverVisible(false)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === settingsWindow {
+            state.setSettingsWindowVisible(false)
+        }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === settingsWindow {
+            state.setSettingsWindowVisible(false)
+        }
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === settingsWindow {
+            state.setSettingsWindowVisible(true)
+        }
+    }
+
     // MARK: - Main Settings Window (Alfred & Popover target)
     func openSettingsWindow(tab: SettingsTab?) {
         if let tab { state.selectedTab = tab }
@@ -229,14 +259,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             created.titlebarAppearsTransparent = true
             created.toolbarStyle = .unified
             created.isMovableByWindowBackground = false
-            created.setContentSize(NSSize(width: 760, height: 580))
-            created.minSize = NSSize(width: 700, height: 500)
+            created.setContentSize(NSSize(width: 800, height: 640))
+            created.minSize = NSSize(width: 720, height: 540)
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.center()
             created.isReleasedWhenClosed = false
+            created.delegate = self
             settingsWindow = created
             win = created
         }
+
+        state.setSettingsWindowVisible(true)
 
         if win.isMiniaturized { win.deminiaturize(nil) }
         win.collectionBehavior.insert(.moveToActiveSpace)

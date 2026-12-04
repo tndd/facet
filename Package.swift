@@ -22,7 +22,10 @@ let package = Package(
         .target(
             name: "MonitorCore",
             dependencies: ["CMetrics"],
-            path: "Sources/MonitorCore"
+            path: "Sources/MonitorCore",
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
         ),
         .target(
             name: "AntiSleepCore",

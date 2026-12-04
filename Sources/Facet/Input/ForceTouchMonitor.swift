@@ -30,6 +30,14 @@ final class ForceTouchMonitor {
 
     /// Live telemetry callback for Settings UI: (activeFingers, stage, pressure)
     var onLiveTelemetry: ((Int, Int, Double) -> Void)?
+    /// Gate UI telemetry main-thread dispatches to when the Keys & Gestures tab is actually visible (saves energy!).
+    private var liveTelemetryActive: Bool = false
+
+    func setLiveTelemetryActive(_ active: Bool) {
+        lock.lock()
+        liveTelemetryActive = active
+        lock.unlock()
+    }
 
     init(config: ForceTouchConfig, onTrigger: @escaping (CuratedAction) -> Void) {
         self.config = config
@@ -119,9 +127,10 @@ final class ForceTouchMonitor {
         }
         let stage = currentStage
         let pressure = currentPressure
+        let emitUI = changed && liveTelemetryActive
         lock.unlock()
 
-        if changed, let cb = onLiveTelemetry {
+        if emitUI, let cb = onLiveTelemetry {
             DispatchQueue.main.async { cb(fingers, stage, pressure) }
         }
     }
@@ -141,8 +150,9 @@ final class ForceTouchMonitor {
         if stage == 0 {
             armed = true
             stage1HighPressureSince = nil
+            let emitUI = liveTelemetryActive
             lock.unlock()
-            if let cb = onLiveTelemetry {
+            if emitUI, let cb = onLiveTelemetry {
                 DispatchQueue.main.async { cb(fingers, 0, 0.0) }
             }
             return false
@@ -159,9 +169,10 @@ final class ForceTouchMonitor {
         } else {
             stage1HighPressureSince = nil
         }
+        let emitUI = liveTelemetryActive
         lock.unlock()
 
-        if let cb = onLiveTelemetry {
+        if emitUI, let cb = onLiveTelemetry {
             DispatchQueue.main.async { cb(fingers, stage, pressure) }
         }
 

@@ -23,6 +23,30 @@ public final class BatteryHistory {
         if let last = samples.last, sample.date.timeIntervalSince(last.date) < 60 { return }
         samples.append(sample)
         samples.removeAll { $0.date < sample.date.addingTimeInterval(-48 * 3600) }
+        persist()
+    }
+
+    /// Merges historical macOS Powerlog / pmset samples with Facet's own recorded samples without duplicating close timestamps.
+    public func mergeBackfill(_ backfill: [BatterySample], now: Date = Date()) {
+        guard !backfill.isEmpty else { return }
+        let cutoff = now.addingTimeInterval(-48 * 3600)
+
+        // Keep existing live-recorded samples preferentially when timestamps are within 90s
+        var merged = samples.filter { $0.date >= cutoff && $0.date <= now && $0.level.isFinite && (0...1).contains($0.level) }
+        for candidate in backfill {
+            guard candidate.date >= cutoff, candidate.date <= now,
+                  candidate.level.isFinite, (0...1).contains(candidate.level) else { continue }
+            let nearExisting = merged.contains { abs($0.date.timeIntervalSince(candidate.date)) < 90 }
+            if !nearExisting {
+                merged.append(candidate)
+            }
+        }
+        merged.sort { $0.date < $1.date }
+        samples = merged
+        persist()
+    }
+
+    private func persist() {
         guard canWrite else { return }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -33,6 +57,7 @@ public final class BatteryHistory {
         }
     }
 
+    /// Original discrete bucketing (preserved for compatibility).
     public static func buckets(_ samples: [BatterySample], now: Date, interval: TimeInterval = 900) -> [BatteryBucket] {
         guard interval > 0 else { return [] }
         let cutoff = now.addingTimeInterval(-24 * 3600)
@@ -42,8 +67,160 @@ public final class BatteryHistory {
             grouped[Int(floor(sample.date.timeIntervalSince1970 / interval))] = sample
         }
         return grouped.sorted { $0.key < $1.key }.map { key, value in
-            BatteryBucket(start: Date(timeIntervalSince1970: Double(key) * interval),
-                          level: value.level, charging: value.charging)
+            BatteryBucket(
+                start: Date(timeIntervalSince1970: Double(key) * interval),
+                level: value.level,
+                charging: value.charging,
+                isSleep: value.isSleep
+            )
         }
+    }
+
+    /// Apple System Settings–style 15-minute buckets that carry forward across macOS sleep DarkWake intervals (up to 3.5 hours)
+    /// so sleeping hours render smoothly instead of sparse 1-hour gaps, while tagging sleep slots distinctly from active slots.
+    public static func bucketsFilled(_ samples: [BatterySample], now: Date, interval: TimeInterval = 900) -> [BatteryBucket] {
+        guard interval > 0 else { return [] }
+        let sorted = samples
+            .filter { $0.level.isFinite && (0...1).contains($0.level) && $0.date <= now }
+            .sorted { $0.date < $1.date }
+        guard !sorted.isEmpty else { return [] }
+
+        let endSlot = Int(ceil(now.timeIntervalSince1970 / interval))
+        let startSlot = endSlot - Int(86_400 / interval)
+
+        // Direct bucket assignments
+        var direct: [Int: BatterySample] = [:]
+        for s in sorted where s.date.timeIntervalSince1970 >= Double(startSlot) * interval {
+            let slot = Int(floor(s.date.timeIntervalSince1970 / interval))
+            if slot >= startSlot && slot < endSlot {
+                direct[slot] = s
+            }
+        }
+
+        // Fill across consecutive recorded samples separated by <= 3.5 hours (12600s)
+        var out: [BatteryBucket] = []
+        let maxBridge: TimeInterval = 12_600
+        var sampleIdx = 0
+
+        for slot in startSlot..<endSlot {
+            let slotStart = Double(slot) * interval
+            let slotMid = slotStart + interval * 0.5
+
+            if let exact = direct[slot] {
+                out.append(BatteryBucket(
+                    start: Date(timeIntervalSince1970: slotStart),
+                    level: exact.level,
+                    charging: exact.charging,
+                    isSleep: exact.isSleep
+                ))
+                continue
+            }
+
+            // Advance sampleIdx to the last sample strictly before slotMid
+            while sampleIdx + 1 < sorted.count && sorted[sampleIdx + 1].date.timeIntervalSince1970 <= slotMid {
+                sampleIdx += 1
+            }
+
+            let prev = sorted[sampleIdx]
+            let prevTs = prev.date.timeIntervalSince1970
+            guard prevTs <= slotMid, sampleIdx + 1 < sorted.count else { continue }
+            let next = sorted[sampleIdx + 1]
+            let nextTs = next.date.timeIntervalSince1970
+            let gap = nextTs - prevTs
+
+            if gap > 0 && gap <= maxBridge {
+                let t = (slotMid - prevTs) / gap
+                let interpLevel = prev.level + (next.level - prev.level) * t
+                let isSleepBridge = (!prev.charging && !next.charging) && (gap >= 1500 || prev.isSleep || next.isSleep)
+                out.append(BatteryBucket(
+                    start: Date(timeIntervalSince1970: slotStart),
+                    level: min(1, max(0, interpLevel)),
+                    charging: prev.charging && next.charging,
+                    isSleep: isSleepBridge
+                ))
+            }
+        }
+        return out
+    }
+
+    /// Computes idle/sleep battery drain summary over the past 24 hours + attaches last charged info.
+    public static func summarize(
+        _ samples: [BatterySample],
+        lastChargedDate: Date? = nil,
+        lastChargedPercent: Int? = nil,
+        now: Date = Date()
+    ) -> BatterySummary {
+        let cutoff = now.addingTimeInterval(-24 * 3600)
+        let recent = samples
+            .filter { $0.date >= cutoff && $0.date <= now && $0.level.isFinite && (0...1).contains($0.level) }
+            .sorted { $0.date < $1.date }
+
+        // Find the longest continuous non-charging sleep stretch in the past 24 hours
+        var bestDuration: TimeInterval = 0
+        var bestDrainPct: Int = 0
+
+        var runStart: BatterySample?
+        var runLast: BatterySample?
+
+        func commitRun() {
+            guard let start = runStart, let end = runLast else { return }
+            let dur = end.date.timeIntervalSince(start.date)
+            if dur >= 1800 && dur > bestDuration { // at least 30 min of idle/sleep
+                bestDuration = dur
+                bestDrainPct = max(0, Int(((start.level - end.level) * 100.0).rounded()))
+            }
+            runStart = nil
+            runLast = nil
+        }
+
+        for i in 0..<recent.count {
+            let s = recent[i]
+            if s.charging {
+                commitRun()
+                continue
+            }
+            if s.isSleep {
+                if runStart == nil {
+                    runStart = s
+                } else if let prev = runLast, s.date.timeIntervalSince(prev.date) > 12_600 {
+                    commitRun()
+                    runStart = s
+                }
+                runLast = s
+            } else {
+                // Include the wake boundary sample as the end of the sleep run if close
+                if let prev = runLast, s.date.timeIntervalSince(prev.date) <= 4500 {
+                    runLast = s
+                }
+                commitRun()
+            }
+        }
+        commitRun()
+
+        if bestDuration >= 1800 {
+            let hours = bestDuration / 3600.0
+            let rate = Double(bestDrainPct) / hours
+            let rating: String
+            if rate <= 0.5 {
+                rating = "良好"
+            } else if rate <= 1.2 {
+                rating = "標準"
+            } else {
+                rating = "やや高め"
+            }
+            return BatterySummary(
+                lastChargedDate: lastChargedDate,
+                lastChargedPercent: lastChargedPercent,
+                sleepDrainPercent: bestDrainPct,
+                sleepDurationHours: hours,
+                sleepDrainPerHour: rate,
+                sleepRatingLabel: rating
+            )
+        }
+
+        return BatterySummary(
+            lastChargedDate: lastChargedDate,
+            lastChargedPercent: lastChargedPercent
+        )
     }
 }

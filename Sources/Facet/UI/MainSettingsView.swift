@@ -102,49 +102,65 @@ private struct DashboardSettingsPane: View {
                 }
             }
 
-            // System Telemetry Rings + 24h Battery Chart
+            // Section 1: Twin Performance Cards (4 Uniform Horizontal Bar + Single-Row Glow Dots)
             Section {
-                HStack(spacing: 4) {
-                    RingMetricView(
-                        title: "CPU",
-                        fraction: state.snapshot.cpu,
-                        valueText: formatPct(state.snapshot.cpu),
-                        tint: .blue,
-                        secondaryTint: .cyan
-                    )
-                    RingMetricView(
-                        title: "GPU",
-                        fraction: state.snapshot.gpu,
-                        valueText: formatPct(state.snapshot.gpu),
-                        tint: .purple,
-                        secondaryTint: .indigo
-                    )
-                    RingMetricView(
-                        title: "メモリ",
-                        fraction: memoryFraction,
-                        valueText: formatMemPct(state.snapshot.memoryUsed, state.snapshot.memoryTotal),
-                        detailText: formatMemGB(state.snapshot.memoryUsed, state.snapshot.memoryTotal),
-                        tint: .orange,
-                        secondaryTint: .yellow
-                    )
-                    RingMetricView(
-                        title: "バッテリー",
-                        fraction: state.snapshot.battery?.level,
-                        valueText: state.snapshot.battery.map { String(format: "%.0f%%", $0.level * 100) } ?? "—",
-                        detailText: batteryDetail,
-                        tint: .green,
-                        secondaryTint: .mint
-                    )
+                PerformanceTwinCardsView(
+                    snapshot: state.snapshot,
+                    eHistory: state.eCoreHistory,
+                    pHistory: state.pCoreHistory,
+                    gpuHistory: state.gpuHistory,
+                    powerHistory: state.powerHistory
+                )
+                .padding(.vertical, 2)
+            } header: {
+                HStack {
+                    Text("パフォーマンス")
+                    Spacer()
+                    Text(performanceHeadline)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
+            }
 
-                BatteryHistoryChartSwiftUI(
+            // Section 2: Memory (Layout A: Semicircle Pressure Arc + Quiet Top Memory Processes)
+            Section {
+                MemoryPressureCardView(
+                    snapshot: state.snapshot,
+                    topProcesses: state.topMemoryProcesses
+                )
+            } header: {
+                HStack {
+                    Text("メモリ")
+                    Spacer()
+                    if state.snapshot.memoryTotal > 0 {
+                        Text(formatMemGB(state.snapshot.memoryUsed, state.snapshot.memoryTotal))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            // Section 3: Battery Longevity & Powerlog-Backfilled 24h Chart
+            Section {
+                BatteryLongevitySectionView(
+                    battery: state.snapshot.battery,
                     samples: state.batteryHistory.samples,
-                    available: state.snapshot.battery != nil,
+                    summary: state.batterySummary,
                     now: state.snapshot.date
                 )
             } header: {
-                Text("システム状況")
+                Text("バッテリーと劣化管理")
+            }
+
+            // Section 4: Per-App Energy Consumption (Powerlog Coalition)
+            Section {
+                AppEnergyBreakdownCardView(
+                    items: state.appEnergyItems,
+                    totalJoules: state.appEnergyTotalJoules,
+                    windowHours: $state.energyWindowHours
+                )
+            } header: {
+                Text("アプリ別エネルギー消費")
             }
 
             // Anti-Sleep Control
@@ -228,6 +244,14 @@ private struct DashboardSettingsPane: View {
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 Button {
+                    state.refreshHeavyDashboardData(forcePowerlog: true)
+                } label: {
+                    Label("最新に更新", systemImage: "arrow.clockwise")
+                }
+                .help("バッテリー履歴とアプリ別エネルギーを再集計")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
                     state.toggleAntiSleep()
                 } label: {
                     Label(
@@ -241,15 +265,14 @@ private struct DashboardSettingsPane: View {
         }
     }
 
-    private var memoryFraction: Double? {
-        state.snapshot.memoryTotal > 0 ? Double(state.snapshot.memoryUsed) / Double(state.snapshot.memoryTotal) : nil
-    }
-
-    private var batteryDetail: String {
-        guard let b = state.snapshot.battery else { return "" }
-        if b.charging { return "充電中" }
-        if b.pluggedIn { return "電源接続" }
-        return "バッテリー駆動"
+    private var performanceHeadline: String {
+        if let p = state.snapshot.cpuPerformance, p > 0.30, state.snapshot.eCoreCount > 0 {
+            return "高性能コアがブースト中"
+        }
+        if state.snapshot.eCoreCount > 0 {
+            return "省電力コア中心で静かに稼働中"
+        }
+        return state.snapshot.chipName
     }
 
     private var antiSleepSubtitle: String {
@@ -259,10 +282,6 @@ private struct DashboardSettingsPane: View {
         return "Mac の自動スリープを一時的に無効にします"
     }
 
-    private func formatPct(_ v: Double?) -> String { v.map { String(format: "%.0f%%", $0 * 100) } ?? "—" }
-    private func formatMemPct(_ used: UInt64, _ total: UInt64) -> String {
-        total > 0 ? String(format: "%.0f%%", Double(used) / Double(total) * 100) : "—"
-    }
     private func formatMemGB(_ used: UInt64, _ total: UInt64) -> String {
         total > 0 ? String(format: "%.1f / %.0f GB", Double(used) / 1_073_741_824, Double(total) / 1_073_741_824) : ""
     }

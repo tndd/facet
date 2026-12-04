@@ -45,8 +45,31 @@ final class AppState: ObservableObject {
             onConfigChanged?(config)
         }
     }
-    @Published var selectedTab: SettingsTab = .dashboard
+    @Published var selectedTab: SettingsTab = .dashboard {
+        didSet {
+            updateSamplingCadence()
+            updateForceTouchLiveGate()
+            if selectedTab == .dashboard && isSettingsWindowVisible {
+                refreshHeavyDashboardData(forcePowerlog: false)
+            }
+        }
+    }
     @Published var snapshot: Snapshot = Snapshot()
+    @Published var eCoreHistory: [Double] = []
+    @Published var pCoreHistory: [Double] = []
+    @Published var gpuHistory: [Double] = []
+    @Published var powerHistory: [Double] = []
+    @Published var topMemoryProcesses: [TopMemoryProcess] = []
+    @Published var batterySummary: BatterySummary = BatterySummary()
+    @Published var appEnergyItems: [AppEnergyItem] = []
+    @Published var appEnergyTotalJoules: Double = 0
+    @Published var energyWindowHours: Double = 12.0 {
+        didSet {
+            if energyWindowHours != oldValue {
+                refreshPowerlogData(includeBatteryBackfill: false)
+            }
+        }
+    }
     @Published var antiSleepState: ProtectionSwitchState = ProtectionSwitchState(enabled: false, protection: nil)
     @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
     @Published var tapActive: Bool = false
@@ -82,8 +105,15 @@ final class AppState: ObservableObject {
     private nonisolated let systemPower = SystemPower()
     private nonisolated let protectionSwitch: ProtectionSwitch
     private var monitorTimer: Timer?
+    private var monitorInterval: TimeInterval = 0
     private var powerTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var isSettingsWindowVisible = false
+    private var isPopoverVisible = false
+    private var lastPowerlogFetch: Date = .distantPast
+    private var lastTopMemFetch: Date = .distantPast
+    private var cachedLastCharged: (date: Date, percent: Int)?
+    private var sampleTickCounter: Int = 0
 
     var onConfigChanged: ((AppConfig) -> Void)?
     var onStatusVisualsChanged: (() -> Void)?
@@ -154,14 +184,24 @@ final class AppState: ObservableObject {
         forceTouchMonitor.start()
         multitouchDevices = forceTouchMonitor.attachedDeviceCount
 
-        // Sample CPU/GPU/RAM/Battery every 2 seconds (MenuPup pattern)
+        // Initial sample + Powerlog backfill for pre-launch 24h battery history & per-app energy
         sampleOnce()
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.sampleOnce()
-                self?.refreshPermissionsIfNeeded()
+        refreshPowerlogData(includeBatteryBackfill: true)
+        updateSamplingCadence()
+
+        // Re-backfill battery history after waking from sleep so overnight sleep-drain summary updates right away
+        workspaceObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    self?.refreshPowerlogData(includeBatteryBackfill: true)
+                }
             }
-        }
+        )
 
         // In staging preview mode, skip system-wide power assertions & MenuDrawer auto-reconcile
         // so it runs cleanly side-by-side with production /Applications/Facet.app!
@@ -177,11 +217,12 @@ final class AppState: ObservableObject {
         if config.antiSleepOnLaunch {
             setAntiSleepEnabled(true)
         }
-        powerTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        powerTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.reconcileAntiSleep()
             }
         }
+        powerTimer?.tolerance = 1.5
 
         // Reconcile saved MenuDrawer hidden icons on launch, app launch/quit, and display changes
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -310,19 +351,169 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Monitoring
+    // MARK: - Monitoring & Energy-Saving Cadence
+
+    func setSettingsWindowVisible(_ visible: Bool) {
+        isSettingsWindowVisible = visible
+        updateSamplingCadence()
+        updateForceTouchLiveGate()
+        if visible && selectedTab == .dashboard {
+            sampleOnce()
+            refreshHeavyDashboardData(forcePowerlog: Date().timeIntervalSince(lastPowerlogFetch) > 45)
+        }
+    }
+
+    func setPopoverVisible(_ visible: Bool) {
+        isPopoverVisible = visible
+        updateSamplingCadence()
+        if visible {
+            sampleOnce()
+            if Date().timeIntervalSince(lastPowerlogFetch) > 120 {
+                refreshPowerlogData(includeBatteryBackfill: true)
+            }
+        }
+    }
+
+    func updateSamplingCadence() {
+        let needsFast = (isSettingsWindowVisible && selectedTab == .dashboard)
+            || isPopoverVisible
+            || (config.menuBarMode == .expanded)
+        let desired: TimeInterval = needsFast ? 2.0 : 30.0
+        guard abs(desired - monitorInterval) > 0.1 || monitorTimer == nil else { return }
+
+        monitorTimer?.invalidate()
+        monitorInterval = desired
+        let timer = Timer.scheduledTimer(withTimeInterval: desired, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.onMonitorTick()
+            }
+        }
+        // Allow macOS timer coalescing to save significant wakeups & energy
+        timer.tolerance = needsFast ? 0.35 : 5.0
+        monitorTimer = timer
+    }
+
+    private func updateForceTouchLiveGate() {
+        let active = isSettingsWindowVisible && selectedTab == .keys
+        forceTouchMonitor.setLiveTelemetryActive(active)
+    }
+
+    private func onMonitorTick() {
+        sampleTickCounter += 1
+        sampleOnce()
+        refreshPermissionsIfNeeded()
+
+        if isSettingsWindowVisible && selectedTab == .dashboard {
+            if Date().timeIntervalSince(lastTopMemFetch) >= 4.0 {
+                refreshTopMemoryProcesses()
+            }
+            if Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
+                refreshPowerlogData(includeBatteryBackfill: true)
+            }
+        }
+    }
+
+    func refreshHeavyDashboardData(forcePowerlog: Bool) {
+        refreshTopMemoryProcesses()
+        if forcePowerlog || appEnergyItems.isEmpty || Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
+            refreshPowerlogData(includeBatteryBackfill: true)
+        }
+    }
+
     private func sampleOnce() {
+        let shouldNotifyVisuals = isPopoverVisible || config.menuBarMode == .expanded
         samplerQueue.async { [weak self] in
             guard let self else { return }
             let snap = self.sampler.sample()
             DispatchQueue.main.async {
                 self.snapshot = snap
+                self.appendPulseHistories(from: snap)
                 if let b = snap.battery {
-                    self.batteryHistory.record(BatterySample(date: snap.date, level: b.level, charging: b.charging))
+                    self.batteryHistory.record(BatterySample(date: snap.date, level: b.level, charging: b.charging, isSleep: false))
                 }
-                self.onStatusVisualsChanged?()
+                if shouldNotifyVisuals {
+                    self.onStatusVisualsChanged?()
+                }
             }
         }
+    }
+
+    private func appendPulseHistories(from snap: Snapshot) {
+        let maxPts = 22
+        if let e = snap.cpuEfficiency ?? snap.cpu {
+            eCoreHistory.append(e)
+            if eCoreHistory.count > maxPts { eCoreHistory.removeFirst(eCoreHistory.count - maxPts) }
+        }
+        if let p = snap.cpuPerformance ?? snap.cpu {
+            pCoreHistory.append(p)
+            if pCoreHistory.count > maxPts { pCoreHistory.removeFirst(pCoreHistory.count - maxPts) }
+        }
+        if let g = snap.gpu {
+            gpuHistory.append(g)
+            if gpuHistory.count > maxPts { gpuHistory.removeFirst(gpuHistory.count - maxPts) }
+        }
+        if let w = snap.battery?.powerWatts {
+            powerHistory.append(w)
+            if powerHistory.count > maxPts { powerHistory.removeFirst(powerHistory.count - maxPts) }
+        }
+    }
+
+    private func refreshTopMemoryProcesses() {
+        lastTopMemFetch = Date()
+        samplerQueue.async { [weak self] in
+            let procs = Sampler.topMemoryProcesses(limit: 4)
+            DispatchQueue.main.async {
+                self?.topMemoryProcesses = procs
+            }
+        }
+    }
+
+    func refreshPowerlogData(includeBatteryBackfill: Bool) {
+        lastPowerlogFetch = Date()
+        let hours = energyWindowHours
+        samplerQueue.async { [weak self] in
+            let now = Date()
+            let backfill = includeBatteryBackfill ? PowerlogReader.readBatteryBackfill(now: now, hours: 36.0) : nil
+            let energy = PowerlogReader.readTopAppEnergy(hours: hours, limit: 8, now: now) { bundleID in
+                Self.resolveAppDisplay(forBundleID: bundleID)
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let backfill {
+                    self.batteryHistory.mergeBackfill(backfill.samples, now: now)
+                    if let d = backfill.lastChargedDate, let p = backfill.lastChargedPercent {
+                        self.cachedLastCharged = (d, p)
+                    }
+                    self.batterySummary = BatteryHistory.summarize(
+                        self.batteryHistory.samples,
+                        lastChargedDate: self.cachedLastCharged?.date,
+                        lastChargedPercent: self.cachedLastCharged?.percent,
+                        now: now
+                    )
+                }
+                self.appEnergyItems = energy.items
+                self.appEnergyTotalJoules = energy.totalJoules
+                if self.isPopoverVisible {
+                    self.onStatusVisualsChanged?()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func resolveAppDisplay(forBundleID bundleID: String) -> (name: String, path: String?) {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let bundle = Bundle(url: url)
+            let display = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            return (display, url.path)
+        }
+        // Friendly fallback names for common macOS system services
+        if bundleID.contains("Kotoeri") { return ("日本語入力（ことえり）", nil) }
+        if bundleID.contains("weather.widget") { return ("天気ウィジェット", nil) }
+        let lastSegment = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+        return (lastSegment, nil)
     }
 
     // MARK: - Anti-Sleep
