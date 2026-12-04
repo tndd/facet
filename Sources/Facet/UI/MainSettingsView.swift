@@ -7,150 +7,256 @@ struct MainSettingsView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(SettingsTab.allCases, selection: $state.selectedTab) { tab in
-                Label(tab.rawValue, systemImage: tab.symbol)
-                    .tag(tab)
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 176, ideal: 192, max: 220)
-        } detail: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch state.selectedTab {
-                    case .dashboard: DashboardSettingsPane(state: state)
-                    case .keys:      KeysTriggersPane(state: state)
-                    case .mouse:     WindowMousePane(state: state)
-                    case .menuBar:   MenuBarDrawerPane(state: state)
-                    case .general:   GeneralPane(state: state)
+            VStack(spacing: 0) {
+                // Subtle macOS System Settings-style app header
+                HStack(spacing: 10) {
+                    FacetAppIconView(size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text("Facet")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            if state.isStaging {
+                                Text("STAGING")
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.indigo, in: Capsule())
+                            }
+                        }
+                        Text(state.antiSleepState.isActive ? "スリープ防止中" : "常駐ユーティリティ")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(state.antiSleepState.isActive ? .green : .secondary)
                     }
+                    Spacer()
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+
+                List(SettingsTab.allCases, selection: $state.selectedTab) { tab in
+                    HStack(spacing: 9) {
+                        SidebarIconBadge(
+                            symbol: tab.symbol,
+                            topColor: tab.badgeColors.top,
+                            bottomColor: tab.badgeColors.bottom
+                        )
+                        Text(tab.title)
+                            .font(.system(size: 13))
+                    }
+                    .padding(.vertical, 2)
+                    .tag(tab)
+                }
+                .listStyle(.sidebar)
             }
-            .frame(minWidth: 480, minHeight: 440)
+            .navigationSplitViewColumnWidth(min: 196, ideal: 210, max: 235)
+        } detail: {
+            Group {
+                switch state.selectedTab {
+                case .dashboard: DashboardSettingsPane(state: state)
+                case .keys:      KeysTriggersPane(state: state)
+                case .mouse:     WindowMousePane(state: state)
+                case .menuBar:   MenuBarDrawerPane(state: state)
+                case .general:   GeneralPane(state: state)
+                }
+            }
+            .navigationTitle(state.selectedTab.title)
+            .frame(minWidth: 490, minHeight: 460)
         }
-        .frame(minWidth: 680, idealWidth: 740, minHeight: 480, idealHeight: 540)
+        .frame(minWidth: 700, idealWidth: 760, minHeight: 500, idealHeight: 580)
     }
 }
 
-// MARK: - 1. Dashboard & Anti-Sleep Pane
+// MARK: - 1. Overview (Dashboard & Anti-Sleep)
+
 private struct DashboardSettingsPane: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        Text("ダッシュボード ＆ スリープ防止")
-            .font(.title2.bold())
-
-        // Accessibility Permission Banner
-        if !state.accessibilityTrusted {
-            GroupBox {
-                HStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.title2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("アクセシビリティ権限が必要です")
-                            .font(.headline)
-                        Text("ウィンドウ操作・英かな・キー割当・スクロール制御・アイコン収納を有効にするには許可が必要です。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        Form {
+            if !state.accessibilityTrusted {
+                Section {
+                    InlineAlertCard(
+                        icon: "hand.raised.fill",
+                        tint: .orange,
+                        title: "アクセシビリティの許可が必要です",
+                        message: "キー割当、ウィンドウ操作、スクロール制御、アイコン収納を有効にするにはシステム設定で許可してください。",
+                        buttonTitle: "設定を開く…"
+                    ) {
+                        state.promptAccessibilityPermission()
                     }
-                    Spacer()
-                    Button("許可を開く…") { state.promptAccessibilityPermission() }
-                        .buttonStyle(.borderedProminent)
                 }
-                .padding(4)
             }
-        }
 
-        // Conflict Warning Banner (MenuDrawer / BetterTouchTool / LinearMouse running simultaneously)
-        if !state.conflictingApps.isEmpty {
-            GroupBox {
-                HStack(spacing: 12) {
-                    Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
-                        .foregroundStyle(.yellow)
-                        .font(.title2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("競合する常駐アプリが起動中です：\(state.conflictingApps.joined(separator: " / "))")
-                            .font(.headline)
-                        Text("同時起動しているとアイコン収納の押し戻しや、フォースタッチ・スクロール制御の横取りが発生します。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            if !state.conflictingApps.isEmpty {
+                Section {
+                    InlineAlertCard(
+                        icon: "exclamationmark.triangle.fill",
+                        tint: .yellow,
+                        title: "競合する常駐アプリが起動しています",
+                        message: "\(state.conflictingApps.joined(separator: "・")) と同時起動すると、アイコン収納や入力制御が干渉する場合があります。",
+                        buttonTitle: "終了する"
+                    ) {
+                        state.terminateConflictingApps()
                     }
-                    Spacer()
-                    Button("競合アプリを終了") { state.terminateConflictingApps() }
-                        .buttonStyle(.borderedProminent)
                 }
-                .padding(4)
             }
-        }
 
-        // System Metrics Cards
-        HStack(spacing: 12) {
-            MetricCard(title: "CPU", value: formatPct(state.snapshot.cpu), tint: .blue)
-            MetricCard(title: "GPU", value: formatPct(state.snapshot.gpu), tint: .purple)
-            MetricCard(
-                title: "メモリ",
-                value: formatMemPct(state.snapshot.memoryUsed, state.snapshot.memoryTotal),
-                subtitle: formatMemGB(state.snapshot.memoryUsed, state.snapshot.memoryTotal),
-                tint: .orange
-            )
-            MetricCard(
-                title: "バッテリー",
-                value: state.snapshot.battery.map { String(format: "%.0f%%", $0.level * 100) } ?? "—",
-                subtitle: state.snapshot.battery?.charging == true ? "充電中" : (state.snapshot.battery?.pluggedIn == true ? "電源接続" : ""),
-                tint: .green
-            )
-        }
-
-        // Anti-Sleep Control Card
-        GroupBox("スリープ防止（AntiSleep 統合）") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(state.antiSleepState.isActive ? Color.green : Color.secondary.opacity(0.4))
-                                .frame(width: 10, height: 10)
-                            Text(state.antiSleepState.isActive ? "スリープ防止 ON（保護中）" : "スリープ防止 OFF")
-                                .font(.headline)
-                        }
-                        Text(state.antiSleepState.protection?.detail ?? "ONにするとMac本体のスリープを防止し、メニューバーアイコンが緑色に変化します。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(state.antiSleepState.enabled ? "保護を停止" : "スリープ防止をON") {
-                        state.toggleAntiSleep()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(state.antiSleepState.isActive ? .green : .accentColor)
-                }
-
-                Divider()
-                HStack {
-                    Toggle("アプリ起動時にスリープ防止を自動でONにする", isOn: $state.config.antiSleepOnLaunch)
-                    Spacer()
-                    Label(
-                        state.helperAvailable ? "ふた閉じ保護ヘルパー利用可" : "無操作スリープ防止のみ（ヘルパー未導入）",
-                        systemImage: state.helperAvailable ? "checkmark.shield.fill" : "shield"
+            // System Telemetry Rings + 24h Battery Chart
+            Section {
+                HStack(spacing: 4) {
+                    RingMetricView(
+                        title: "CPU",
+                        fraction: state.snapshot.cpu,
+                        valueText: formatPct(state.snapshot.cpu),
+                        tint: .blue,
+                        secondaryTint: .cyan
                     )
-                    .font(.caption)
-                    .foregroundStyle(state.helperAvailable ? .green : .secondary)
+                    RingMetricView(
+                        title: "GPU",
+                        fraction: state.snapshot.gpu,
+                        valueText: formatPct(state.snapshot.gpu),
+                        tint: .purple,
+                        secondaryTint: .indigo
+                    )
+                    RingMetricView(
+                        title: "メモリ",
+                        fraction: memoryFraction,
+                        valueText: formatMemPct(state.snapshot.memoryUsed, state.snapshot.memoryTotal),
+                        detailText: formatMemGB(state.snapshot.memoryUsed, state.snapshot.memoryTotal),
+                        tint: .orange,
+                        secondaryTint: .yellow
+                    )
+                    RingMetricView(
+                        title: "バッテリー",
+                        fraction: state.snapshot.battery?.level,
+                        valueText: state.snapshot.battery.map { String(format: "%.0f%%", $0.level * 100) } ?? "—",
+                        detailText: batteryDetail,
+                        tint: .green,
+                        secondaryTint: .mint
+                    )
+                }
+                .padding(.vertical, 4)
+
+                BatteryHistoryChartSwiftUI(
+                    samples: state.batteryHistory.samples,
+                    available: state.snapshot.battery != nil,
+                    now: state.snapshot.date
+                )
+            } header: {
+                Text("システム状況")
+            }
+
+            // Anti-Sleep Control
+            Section {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(
+                                state.antiSleepState.isActive
+                                    ? Color.green.opacity(0.16)
+                                    : Color.secondary.opacity(0.12)
+                            )
+                            .frame(width: 30, height: 30)
+                        Image(systemName: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(state.antiSleepState.isActive ? .green : .secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("スリープ防止")
+                                .font(.system(size: 13, weight: .medium))
+                            if state.antiSleepState.isActive {
+                                Text("保護中")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(antiSleepSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Toggle("", isOn: Binding(
+                        get: { state.antiSleepState.enabled },
+                        set: { state.setAntiSleepEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                .padding(.vertical, 2)
+
+                Toggle("起動時に自動でオンにする", isOn: $state.config.antiSleepOnLaunch)
+            } header: {
+                Text("スリープ防止")
+            } footer: {
+                Text(
+                    state.helperAvailable
+                        ? "オンの間はメニューバーのアイコンが緑色に変化し、画面を閉じた状態でもスリープを防止します。"
+                        : "オンの間はメニューバーのアイコンが緑色に変化し、無操作時のスリープを防止します。"
+                )
+            }
+
+            // Quiet Background Status
+            Section("バックグラウンド状態") {
+                LabeledContent("入力制御") {
+                    StatusPill(
+                        label: state.tapActive ? (state.isStaging ? "プレビュー中" : "稼働中") : "権限待ち",
+                        isOK: state.tapActive
+                    )
+                }
+                LabeledContent("トラックパッド") {
+                    StatusPill(
+                        label: state.multitouchDevices > 0 ? "接続済み（\(state.multitouchDevices)台）" : "未検出",
+                        isOK: state.multitouchDevices > 0
+                    )
+                }
+                LabeledContent("収納中のアイコン") {
+                    Text("\(state.drawerHiddenIDs.count) 件")
+                        .font(.system(size: 12.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(6)
         }
-
-        // Active Engine Status Summary
-        GroupBox("常駐エンジン稼働状態") {
-            HStack(spacing: 20) {
-                StatusBadge(label: "入力フック (CGEventTap)", ok: state.tapActive)
-                StatusBadge(label: "マルチタッチ検知 (\(state.multitouchDevices)台)", ok: state.multitouchDevices > 0)
-                StatusBadge(label: "収納中アイコン (\(state.drawerHiddenIDs.count)個)", ok: true)
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    state.toggleAntiSleep()
+                } label: {
+                    Label(
+                        state.antiSleepState.isActive ? "保護中" : "スリープ防止",
+                        systemImage: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz"
+                    )
+                }
+                .tint(state.antiSleepState.isActive ? .green : nil)
+                .help("スリープ防止を切り替え")
             }
-            .padding(6)
         }
+    }
+
+    private var memoryFraction: Double? {
+        state.snapshot.memoryTotal > 0 ? Double(state.snapshot.memoryUsed) / Double(state.snapshot.memoryTotal) : nil
+    }
+
+    private var batteryDetail: String {
+        guard let b = state.snapshot.battery else { return "" }
+        if b.charging { return "充電中" }
+        if b.pluggedIn { return "電源接続" }
+        return "バッテリー駆動"
+    }
+
+    private var antiSleepSubtitle: String {
+        if let detail = state.antiSleepState.protection?.detail, state.antiSleepState.isActive {
+            return detail
+        }
+        return "Mac の自動スリープを一時的に無効にします"
     }
 
     private func formatPct(_ v: Double?) -> String { v.map { String(format: "%.0f%%", $0 * 100) } ?? "—" }
@@ -162,180 +268,336 @@ private struct DashboardSettingsPane: View {
     }
 }
 
-private struct MetricCard: View {
-    let title: String
-    let value: String
-    var subtitle: String = ""
-    let tint: Color
-
-    var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.caption).foregroundStyle(.secondary)
-                Text(value).font(.title2.monospacedDigit().bold()).foregroundStyle(tint)
-                Text(subtitle.isEmpty ? " " : subtitle).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(2)
-        }
-    }
-}
-
-private struct StatusBadge: View {
+private struct StatusPill: View {
     let label: String
-    let ok: Bool
+    let isOK: Bool
+
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(ok ? Color.green : Color.orange).frame(width: 7, height: 7)
-            Text(label).font(.caption)
+            Circle()
+                .fill(isOK ? Color.green : Color.orange)
+                .frame(width: 6.5, height: 6.5)
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
         }
     }
 }
 
-// MARK: - 2. Keys, Eikana & Force Touch Pane
+// MARK: - 2. Keys & Gestures Pane (with Sheet Rule Editor)
+
 private struct KeysTriggersPane: View {
     @ObservedObject var state: AppState
+    @State private var editingRuleID: UUID?
+    @State private var showEikanaAdvanced = false
+    @State private var showForceTouchAdvanced = false
 
     var body: some View {
-        Text("キー割当・⌘英かな・フォースタッチ")
-            .font(.title2.bold())
-
-        // Key Bindings Table (F4 / F6 / F7 / F9 / Custom)
-        GroupBox("キー割当（厳選トリガー × アクション）") {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("Fnキーを押さず、F4 / F6 / F7 / F9 などの単押しで直接発動させる（hidutil連携）", isOn: $state.config.remapTopRowWithoutFn)
-                    .font(.callout)
-
-                Divider()
+        Form {
+            // Section 1: Function Key Bindings
+            Section {
+                Toggle("Fn キーなしで F1〜F12 を直接使う", isOn: $state.config.remapTopRowWithoutFn)
 
                 ForEach($state.config.keyBindings) { $rule in
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: $rule.enabled).labelsHidden()
+                    HStack(spacing: 12) {
+                        KeycapView(label: rule.keyLabel, isEmphasized: rule.enabled, minWidth: 44)
 
-                        Button {
-                            if state.capturingRuleID == rule.id {
-                                state.cancelKeyCapture()
-                            } else {
-                                state.startKeyCapture(for: rule.id)
-                            }
-                        } label: {
-                            Text(state.capturingRuleID == rule.id ? "キーを入力…" : rule.keyLabel)
-                                .font(.system(.callout, design: .monospaced).weight(.semibold))
-                                .frame(minWidth: 74)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(state.capturingRuleID == rule.id ? .orange : nil)
+                        ActionIconBadge(action: rule.action, size: 22)
 
-                        Text("→").foregroundStyle(.secondary)
-
-                        Picker("", selection: Binding(
-                            get: { actionKindIndex(rule.action) },
-                            set: { idx in
-                                rule.action = CuratedAction.selectableCatalog[idx]
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(cleanActionTitle(rule.action))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(rule.enabled ? .primary : .secondary)
+                            if let sub = actionSubtitle(rule.action) {
+                                Text(sub)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
                             }
-                        )) {
-                            ForEach(Array(CuratedAction.selectableCatalog.enumerated()), id: \.offset) { idx, item in
-                                Text(actionCatalogLabel(item)).tag(idx)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 230)
-
-                        if case .launchApp(let path, _) = rule.action {
-                            Button(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent + " を変更…") {
-                                state.pickApplication(for: rule.id)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
 
                         Spacer()
 
-                        Button(role: .destructive) {
-                            state.removeKeyRule(rule.id)
+                        Button {
+                            editingRuleID = rule.id
                         } label: {
-                            Image(systemName: "trash")
+                            Text("編集")
+                                .font(.system(size: 11.5))
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Toggle("", isOn: $rule.enabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
                     }
                     .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        editingRuleID = rule.id
+                    }
                 }
 
-                HStack {
-                    Button("+ キー割当を追加") { state.addNewKeyRule() }
-                        .buttonStyle(.bordered)
-                    Spacer()
+                Button {
+                    let created = state.addNewKeyRule()
+                    editingRuleID = created.id
+                } label: {
+                    Label("割当を追加…", systemImage: "plus")
                 }
-                .padding(.top, 4)
+                .buttonStyle(.borderless)
+                .foregroundStyle(Color.accentColor)
+            } header: {
+                Text("キー割当")
+            } footer: {
+                Text("最上段のファンクションキー単押しでアプリ起動やシステム操作を実行できます。項目をダブルクリックまたは「編集」から変更できます。")
             }
-            .padding(6)
-        }
 
-        // ⌘英かな
-        GroupBox("⌘英かな（左右 Command 単押しで英数 / かな切替）") {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("左右 Command キーの単押しで英数／かなを切り替える", isOn: $state.config.eikana.enabled)
-                Toggle("左右の割り当てを入れ替える（左⌘=かな / 右⌘=英数）", isOn: $state.config.eikana.swapLeftRight)
-                    .disabled(!state.config.eikana.enabled)
-                HStack {
-                    Text("単押し判定の上限時間：\(state.config.eikana.maxTapDurationMs) ms")
-                        .font(.callout)
-                    Slider(value: Binding(
-                        get: { Double(state.config.eikana.maxTapDurationMs) },
-                        set: { state.config.eikana.maxTapDurationMs = Int($0) }
-                    ), in: 150...800, step: 50)
-                    .disabled(!state.config.eikana.enabled)
+            // Section 2: ⌘英かな
+            Section {
+                Toggle("左右の Command キー単押しで英数・かなを切り替え", isOn: $state.config.eikana.enabled)
+
+                EikanaKeycapVisual(
+                    swapLeftRight: state.config.eikana.swapLeftRight,
+                    enabled: state.config.eikana.enabled
+                )
+
+                DisclosureGroup("詳細設定", isExpanded: $showEikanaAdvanced) {
+                    Toggle("左右の割り当てを入れ替え", isOn: $state.config.eikana.swapLeftRight)
+                        .disabled(!state.config.eikana.enabled)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("単押し判定の上限時間")
+                            Spacer()
+                            Text("\(state.config.eikana.maxTapDurationMs) ms")
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(state.config.eikana.maxTapDurationMs) },
+                                set: { state.config.eikana.maxTapDurationMs = Int($0) }
+                            ),
+                            in: 150...800,
+                            step: 50
+                        )
+                        .disabled(!state.config.eikana.enabled)
+                    }
                 }
+            } header: {
+                Text("英数・かな切り替え")
             }
-            .padding(6)
-        }
 
-        // 3-Finger Force Touch
-        GroupBox("トラックパッド 3本指フォースタッチ") {
-            VStack(alignment: .leading, spacing: 8) {
+            // Section 3: 3-Finger Force Touch
+            Section {
                 Toggle("3本指フォースタッチを有効にする", isOn: $state.config.forceTouch.enabled)
 
-                HStack {
-                    Text("発動アクション")
-                    Spacer()
-                    Picker("", selection: $state.config.forceTouch.action) {
-                        Text("スクリーンセーバー起動").tag(CuratedAction.startScreenSaver)
-                        Text("画面をロック").tag(CuratedAction.lockScreen)
-                        Text("ライト / ダークモード切替").tag(CuratedAction.toggleAppearance)
-                        Text("スリープ防止を切替").tag(CuratedAction.toggleAntiSleep)
+                Picker("アクション", selection: $state.config.forceTouch.action) {
+                    Text("スクリーンセーバーを開始").tag(CuratedAction.startScreenSaver)
+                    Text("画面をロック").tag(CuratedAction.lockScreen)
+                    Text("外観モードを切り替え").tag(CuratedAction.toggleAppearance)
+                    Text("スリープ防止を切り替え").tag(CuratedAction.toggleAntiSleep)
+                }
+                .disabled(!state.config.forceTouch.enabled)
+
+                LiveTrackpadPadView(
+                    fingers: state.liveFingers,
+                    stage: state.liveStage,
+                    pressure: state.livePressure,
+                    requiredStage: state.config.forceTouch.requiredStage,
+                    enabled: state.config.forceTouch.enabled
+                )
+
+                DisclosureGroup("感度と詳細", isExpanded: $showForceTouchAdvanced) {
+                    Picker("押し込み段階", selection: $state.config.forceTouch.requiredStage) {
+                        Text("強めのクリック（2段目・推奨）").tag(2)
+                        Text("通常のクリック（1段目）").tag(1)
                     }
-                    .labelsHidden()
-                    .frame(width: 240)
-                }
-                .disabled(!state.config.forceTouch.enabled)
+                    .disabled(!state.config.forceTouch.enabled)
 
-                HStack {
-                    Text("必要な押し込み段階")
-                    Spacer()
-                    Picker("", selection: $state.config.forceTouch.requiredStage) {
-                        Text("2段目押し込み（フォースタッチ・推奨）").tag(2)
-                        Text("1段目クリック（通常の押し込み）").tag(1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("追加の押し込みしきい値")
+                            Spacer()
+                            Text(
+                                state.config.forceTouch.pressureThreshold < 0.01
+                                    ? "即時"
+                                    : String(format: "%.2f", state.config.forceTouch.pressureThreshold)
+                            )
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $state.config.forceTouch.pressureThreshold, in: 0.0...0.80, step: 0.05)
+                            .disabled(!state.config.forceTouch.enabled)
                     }
-                    .labelsHidden()
-                    .frame(width: 260)
                 }
-                .disabled(!state.config.forceTouch.enabled)
-
-                HStack {
-                    Text(String(format: "段階内の追加圧力しきい値：%.2f（0.00=2段目クリック即発動）", state.config.forceTouch.pressureThreshold))
-                    Slider(value: $state.config.forceTouch.pressureThreshold, in: 0.0...0.80, step: 0.05)
-                }
-                .disabled(!state.config.forceTouch.enabled)
-
-                HStack {
-                    Text("リアルタイム計測：指 \(state.liveFingers) 本 / 段階 \(state.liveStage)（0=接触, 1=クリック, 2=フォースタッチ） / 圧力 \(String(format: "%.2f", state.livePressure))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
+            } header: {
+                Text("トラックパッド")
+            } footer: {
+                Text("3本指でトラックパッドを深く押し込むとアクションが発動します。上のプレビューで認識状態をリアルタイムに確認できます。")
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(isPresented: Binding(
+            get: { editingRuleID != nil },
+            set: { if !$0 { state.cancelKeyCapture(); editingRuleID = nil } }
+        )) {
+            if let id = editingRuleID {
+                KeyRuleEditorSheet(state: state, ruleID: id) {
+                    state.cancelKeyCapture()
+                    editingRuleID = nil
                 }
             }
-            .padding(6)
         }
+    }
+
+    private func cleanActionTitle(_ action: CuratedAction) -> String {
+        switch action {
+        case .launchApp(let path, _):
+            let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            return name.isEmpty ? "アプリケーションを起動" : "\(name) を起動"
+        case .toggleAppearance:      return "外観モードを切り替え"
+        case .keyboardBacklightDown: return "キーボード輝度を下げる"
+        case .keyboardBacklightUp:   return "キーボード輝度を上げる"
+        case .startScreenSaver:      return "スクリーンセーバーを開始"
+        case .lockScreen:            return "画面をロック"
+        case .switchSpaceLeft:       return "左の操作スペースへ移動"
+        case .switchSpaceRight:      return "右の操作スペースへ移動"
+        case .displayBrightnessDown: return "ディスプレイ輝度を下げる"
+        case .displayBrightnessUp:   return "ディスプレイ輝度を上げる"
+        case .volumeDown:            return "音量を下げる"
+        case .volumeUp:              return "音量を上げる"
+        case .volumeMute:            return "消音"
+        case .eisu:                  return "英数入力"
+        case .kana:                  return "かな入力"
+        case .toggleAntiSleep:       return "スリープ防止を切り替え"
+        }
+    }
+
+    private func actionSubtitle(_ action: CuratedAction) -> String? {
+        if case .launchApp(let path, let toggleHide) = action {
+            return toggleHide ? "起動中は非表示に切り替え・\(path)" : path
+        }
+        return nil
+    }
+}
+
+// MARK: - Native Sheet: Key Rule Editor
+
+private struct KeyRuleEditorSheet: View {
+    @ObservedObject var state: AppState
+    let ruleID: UUID
+    let onDismiss: () -> Void
+
+    private var ruleIndex: Int? {
+        state.config.keyBindings.firstIndex(where: { $0.id == ruleID })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Sheet Title Bar
+            HStack {
+                Text("キー割当を編集")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
+
+            if let idx = ruleIndex {
+                let ruleBinding = $state.config.keyBindings[idx]
+                let isCapturing = state.capturingRuleID == ruleID
+
+                Form {
+                    Section("トリガーキー") {
+                        HStack {
+                            Text("割り当てるキー")
+                            Spacer()
+                            Button {
+                                if isCapturing {
+                                    state.cancelKeyCapture()
+                                } else {
+                                    state.startKeyCapture(for: ruleID)
+                                }
+                            } label: {
+                                KeycapView(
+                                    label: isCapturing ? "キーを入力…" : ruleBinding.wrappedValue.keyLabel,
+                                    isCapturing: isCapturing,
+                                    minWidth: 86
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Section("アクション") {
+                        Picker("動作", selection: Binding(
+                            get: { actionKindIndex(ruleBinding.wrappedValue.action) },
+                            set: { newIdx in
+                                ruleBinding.wrappedValue.action = CuratedAction.selectableCatalog[newIdx]
+                            }
+                        )) {
+                            ForEach(Array(CuratedAction.selectableCatalog.enumerated()), id: \.offset) { offset, item in
+                                Text(catalogLabel(item)).tag(offset)
+                            }
+                        }
+
+                        if case .launchApp(let path, let toggleHide) = ruleBinding.wrappedValue.action {
+                            HStack(spacing: 10) {
+                                ActionIconBadge(action: ruleBinding.wrappedValue.action, size: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                    Text(path)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button("選択…") {
+                                    state.pickApplication(for: ruleID)
+                                }
+                                .controlSize(.small)
+                            }
+
+                            Toggle("前面にある時は非表示に切り替え", isOn: Binding(
+                                get: { toggleHide },
+                                set: { ruleBinding.wrappedValue.action = .launchApp(path: path, toggleHide: $0) }
+                            ))
+                        }
+                    }
+                }
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+
+                Divider()
+
+                HStack {
+                    Button("削除", role: .destructive) {
+                        state.removeKeyRule(ruleID)
+                        onDismiss()
+                    }
+                    Spacer()
+                    Button("完了") {
+                        onDismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            } else {
+                Text("選択されたルールが見つかりません。")
+                    .foregroundStyle(.secondary)
+                    .padding(24)
+                Button("閉じる", action: onDismiss)
+                    .padding(.bottom, 16)
+            }
+        }
+        .frame(width: 410)
     }
 
     private func actionKindIndex(_ action: CuratedAction) -> Int {
@@ -343,208 +605,279 @@ private struct KeysTriggersPane: View {
         return CuratedAction.selectableCatalog.firstIndex(of: action) ?? 1
     }
 
-    private func actionCatalogLabel(_ action: CuratedAction) -> String {
-        if case .launchApp = action { return "任意のアプリを起動" }
+    private func catalogLabel(_ action: CuratedAction) -> String {
+        if case .launchApp = action { return "アプリケーションを起動" }
         return action.displayName
     }
 }
 
-// MARK: - 3. Window Drag/Resize & Mouse Scroll (LinearMouse) Pane
+// MARK: - 3. Window & Mouse Pane
+
 private struct WindowMousePane: View {
     @ObservedObject var state: AppState
+    @State private var showSpaceAdvanced = false
 
     var body: some View {
-        Text("ウィンドウ操作 ＆ マウススクロール制御")
-            .font(.title2.bold())
-
-        GroupBox("修飾キー + ホバー移動でウィンドウ操作（クリック不要）") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Toggle("ホバー中にウィンドウを移動", isOn: $state.config.windowControl.moveEnabled)
-                    Spacer()
-                    Picker("", selection: $state.config.windowControl.moveModifier) {
-                        ForEach(ModifierKey.allCases, id: \.self) { m in Text(m.label).tag(m) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 170)
-                    .disabled(!state.config.windowControl.moveEnabled)
+        Form {
+            // Section 1: Hover Window Move & Resize Visual Cards
+            Section {
+                HStack(spacing: 12) {
+                    WindowGestureVisualCard(
+                        mode: .move,
+                        enabled: $state.config.windowControl.moveEnabled,
+                        modifier: $state.config.windowControl.moveModifier
+                    )
+                    WindowGestureVisualCard(
+                        mode: .resize,
+                        enabled: $state.config.windowControl.resizeEnabled,
+                        modifier: $state.config.windowControl.resizeModifier
+                    )
                 }
-                HStack {
-                    Toggle("ホバー中にウィンドウを拡大縮小（掴んだ端を基準にリサイズ）", isOn: $state.config.windowControl.resizeEnabled)
-                    Spacer()
-                    Picker("", selection: $state.config.windowControl.resizeModifier) {
-                        ForEach(ModifierKey.allCases, id: \.self) { m in Text(m.label).tag(m) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 170)
-                    .disabled(!state.config.windowControl.resizeEnabled)
-                }
-                Text("修飾キーを押しながらウィンドウ上でマウスを動かすだけで操作できます（キーボードショートカット併用時は自動で抑止します）。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .padding(.vertical, 4)
+            } header: {
+                Text("ウィンドウ操作")
+            } footer: {
+                Text("修飾キーを押しながらウィンドウ上でポインタを動かすだけで操作できます。キーボードショートカット使用時は自動で一時停止します。")
             }
-            .padding(6)
-        }
 
-        GroupBox("マウス左右スクロール → 仮想デスクトップ（Spaces）切替") {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("外付けマウスの左右スクロールで仮想デスクトップを切り替える（トラックパッドは除外）", isOn: $state.config.scroll.horizontalSpaceSwitchEnabled)
-                Toggle("左右の移動方向を反転する", isOn: $state.config.scroll.horizontalSpaceInvert)
-                    .disabled(!state.config.scroll.horizontalSpaceSwitchEnabled)
-                HStack {
-                    Text("連続切り替え防止クールダウン：\(state.config.scroll.horizontalSpaceCooldownMs) ms")
-                    Slider(value: Binding(
-                        get: { Double(state.config.scroll.horizontalSpaceCooldownMs) },
-                        set: { state.config.scroll.horizontalSpaceCooldownMs = Int($0) }
-                    ), in: 120...600, step: 20)
-                    .disabled(!state.config.scroll.horizontalSpaceSwitchEnabled)
+            // Section 2: External Mouse Vertical Scroll
+            Section {
+                Toggle("縦スクロールの方向を反転", isOn: $state.config.scroll.reverseMouseVertical)
+
+                Picker("スクロール単位", selection: $state.config.scroll.scrollUnitMode) {
+                    Text("行").tag(ScrollUnitMode.byLines)
+                    Text("ピクセル").tag(ScrollUnitMode.byPixels)
+                    Text("倍率").tag(ScrollUnitMode.multiplier)
                 }
-            }
-            .padding(6)
-        }
+                .pickerStyle(.segmented)
 
-        GroupBox("外付けマウス スクロール制御（LinearMouse 統合）") {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("外付けマウスの縦スクロール方向を反転する（トラックパッドは自然なスクロールを維持）", isOn: $state.config.scroll.reverseMouseVertical)
-
-                HStack {
-                    Text("スクロール単位モード")
-                    Spacer()
-                    Picker("", selection: $state.config.scroll.scrollUnitMode) {
-                        ForEach(ScrollUnitMode.allCases, id: \.self) { mode in
-                            Text(mode.label).tag(mode)
+                VStack(alignment: .leading, spacing: 6) {
+                    switch state.config.scroll.scrollUnitMode {
+                    case .byLines:
+                        HStack {
+                            Text("スクロール量")
+                            Spacer()
+                            Text("\(Int(state.config.scroll.scrollLines)) 行")
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 340)
-                }
-
-                switch state.config.scroll.scrollUnitMode {
-                case .byLines:
-                    HStack {
-                        Text("スクロール量：\(Int(state.config.scroll.scrollLines)) 行")
-                            .frame(width: 140, alignment: .leading)
                         Slider(value: $state.config.scroll.scrollLines, in: 1...12, step: 1)
-                    }
-                case .byPixels:
-                    HStack {
-                        Text("スクロール量：\(Int(state.config.scroll.scrollPixels)) px")
-                            .frame(width: 140, alignment: .leading)
+
+                    case .byPixels:
+                        HStack {
+                            Text("スクロール量")
+                            Spacer()
+                            Text("\(Int(state.config.scroll.scrollPixels)) px")
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        }
                         Slider(value: $state.config.scroll.scrollPixels, in: 10...160, step: 2)
-                    }
-                case .multiplier:
-                    HStack {
-                        Text(String(format: "速度倍率：%.1fx", state.config.scroll.mouseScrollSpeed))
-                            .frame(width: 140, alignment: .leading)
+
+                    case .multiplier:
+                        HStack {
+                            Text("速度倍率")
+                            Spacer()
+                            Text(String(format: "%.1fx", state.config.scroll.mouseScrollSpeed))
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        }
                         Slider(value: $state.config.scroll.mouseScrollSpeed, in: 0.4...4.0, step: 0.1)
                     }
                 }
+                .animation(.easeInOut(duration: 0.18), value: state.config.scroll.scrollUnitMode)
+            } header: {
+                Text("外付けマウスのスクロール")
+            } footer: {
+                Text("トラックパッドの「ナチュラルなスクロール」はそのまま維持し、外付けマウスのホイール操作だけを独立して調整します。")
             }
-            .padding(6)
+
+            // Section 3: Horizontal Scroll -> Spaces
+            Section {
+                Toggle("横スクロールで操作スペースを切り替え", isOn: $state.config.scroll.horizontalSpaceSwitchEnabled)
+
+                Toggle("左右の移動方向を反転", isOn: $state.config.scroll.horizontalSpaceInvert)
+                    .disabled(!state.config.scroll.horizontalSpaceSwitchEnabled)
+
+                DisclosureGroup("詳細設定", isExpanded: $showSpaceAdvanced) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("連続切り替えの防止間隔")
+                            Spacer()
+                            Text("\(state.config.scroll.horizontalSpaceCooldownMs) ms")
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(state.config.scroll.horizontalSpaceCooldownMs) },
+                                set: { state.config.scroll.horizontalSpaceCooldownMs = Int($0) }
+                            ),
+                            in: 120...600,
+                            step: 20
+                        )
+                        .disabled(!state.config.scroll.horizontalSpaceSwitchEnabled)
+                    }
+                }
+            } header: {
+                Text("操作スペースの切り替え")
+            } footer: {
+                Text("外付けマウスのチルトホイールや横スクロールホイールに対応しています。トラックパッドのスワイプには干渉しません。")
+            }
         }
+        .formStyle(.grouped)
     }
 }
 
-// MARK: - 4. Menu Bar Mode & MenuDrawer Storage Pane
+// MARK: - 4. Menu Bar & Icon Drawer Pane
+
 private struct MenuBarDrawerPane: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        Text("メニューバー表示 ＆ アイコン収納（MenuDrawer 統合）")
-            .font(.title2.bold())
+        let stored = state.drawerIcons.filter { state.drawerHiddenIDs.contains($0.id) }
+        let visible = state.drawerIcons.filter { !state.drawerHiddenIDs.contains($0.id) && $0.protectedReason == nil }
+        let thirdPartyVisible = visible.filter { !$0.isMacStandard }
+        let macStandardVisible = visible.filter { $0.isMacStandard }
 
-        GroupBox("このアプリのメニューバー表示モード") {
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("表示モード", selection: $state.config.menuBarMode) {
+        Form {
+            // Section 1: Visual 3-Mode Menu Bar Picker
+            Section {
+                HStack(spacing: 12) {
                     ForEach(MenuBarMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
+                        MenuBarModePreviewCard(
+                            mode: mode,
+                            isSelected: state.config.menuBarMode == mode,
+                            antiSleepActive: state.antiSleepState.isActive
+                        ) {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                state.config.menuBarMode = mode
+                            }
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                Text("「非表示」を選んだ場合でも Alfred で「Facet」を選択するとメニュー画面が表示されます。拡張モードではアプリアイコンを表示せず状態バーのみとなり、スリープ防止ON時は緑色に変化します。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+            } header: {
+                Text("表示スタイル")
+            } footer: {
+                Text("「非表示」を選んでも Alfred から Facet を開くことでいつでも設定画面を表示できます。表示位置はメニューバー上で ⌘ ドラッグした場所が記憶されます。")
             }
-            .padding(6)
-        }
 
-        GroupBox("他アプリのメニューバーアイコン収納（ノッチ回避・画面収録権限不要）") {
-            VStack(alignment: .leading, spacing: 10) {
+            // Section 2: Drawer Control Summary
+            Section {
                 HStack {
-                    Button("一覧を更新") { state.refreshDrawerList() }
-                    Button("すべて取り出す") { state.restoreAllDrawerIcons() }
-                        .disabled(state.drawerHiddenIDs.isEmpty || state.drawerBusy)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("収納中のアイコン：\(stored.count) 件")
+                            .font(.system(size: 13, weight: .medium))
+                            .monospacedDigit()
+                        if let msg = state.drawerStatusMessage {
+                            Text(msg)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        } else if state.isStaging {
+                            Text("ステージングプレビューでは一覧表示のみ確認できます（本番の収納状態は保護されます）")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("ノッチ領域を活用して不要なメニューバーアイコンを隠します")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     if state.drawerBusy {
                         ProgressView().controlSize(.small)
                     }
+                    Button("すべて戻す") {
+                        state.restoreAllDrawerIcons()
+                    }
+                    .controlSize(.small)
+                    .disabled(state.drawerHiddenIDs.isEmpty || state.drawerBusy || state.isStaging)
                 }
+                .padding(.vertical, 2)
+            } header: {
+                Text("アイコンの収納")
+            }
 
-                if let msg = state.drawerStatusMessage {
-                    Text(msg)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            if state.drawerIcons.isEmpty {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "menubar.arrow.up.rectangle")
+                            .foregroundStyle(.secondary)
+                        Text("取得できるメニューバーアイコンがありません。アクセシビリティ権限を確認してください。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
                 }
-
-                Divider()
-
-                if state.drawerIcons.isEmpty {
-                    Text("取得できるメニューバーアイコンがありません（アクセシビリティ権限を確認してください）。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    let stored = state.drawerIcons.filter { state.drawerHiddenIDs.contains($0.id) }
-                    let visible = state.drawerIcons.filter { !state.drawerHiddenIDs.contains($0.id) && $0.protectedReason == nil }
-                    let thirdPartyVisible = visible.filter { !$0.isMacStandard }
-                    let macStandardVisible = visible.filter { $0.isMacStandard }
-
-                    if !stored.isEmpty {
-                        Text("収納中（\(stored.count)）").font(.caption.bold()).foregroundStyle(.secondary)
+            } else {
+                // Stored Icons Section
+                if !stored.isEmpty {
+                    Section("収納中（\(stored.count)）") {
                         ForEach(stored) { icon in
-                            DrawerIconRow(icon: icon, isHidden: true, disabled: state.drawerBusy) {
+                            DrawerIconRow(
+                                icon: icon,
+                                isHidden: true,
+                                disabled: state.drawerBusy || state.isStaging
+                            ) {
                                 state.toggleDrawerIcon(icon)
                             }
                         }
-                        Divider().padding(.vertical, 4)
                     }
+                }
 
-                    Text("サードパーティのアイコン（\(thirdPartyVisible.count)）")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                // Third-Party Icons Section
+                Section("他社製アプリ（\(thirdPartyVisible.count)）") {
                     if thirdPartyVisible.isEmpty {
-                        Text("収納できるサードパーティのアイコンはありません")
-                            .font(.caption)
+                        Text("収納できる他社製アプリのアイコンはありません")
+                            .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                     } else {
                         ForEach(thirdPartyVisible) { icon in
-                            DrawerIconRow(icon: icon, isHidden: false, disabled: state.drawerBusy) {
+                            DrawerIconRow(
+                                icon: icon,
+                                isHidden: false,
+                                disabled: state.drawerBusy || state.isStaging
+                            ) {
                                 state.toggleDrawerIcon(icon)
                             }
                         }
                     }
+                }
 
-                    Divider().padding(.vertical, 4)
-
-                    Text("macOS 標準のアイコン（\(macStandardVisible.count)）")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                // macOS Standard Icons Section (cleanly separated at bottom as requested)
+                Section("macOS 標準（\(macStandardVisible.count)）") {
                     if macStandardVisible.isEmpty {
                         Text("収納できる macOS 標準アイコンはありません")
-                            .font(.caption)
+                            .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                     } else {
                         ForEach(macStandardVisible) { icon in
-                            DrawerIconRow(icon: icon, isHidden: false, disabled: state.drawerBusy) {
+                            DrawerIconRow(
+                                icon: icon,
+                                isHidden: false,
+                                disabled: state.drawerBusy || state.isStaging
+                            ) {
                                 state.toggleDrawerIcon(icon)
                             }
                         }
                     }
                 }
             }
-            .padding(6)
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    state.refreshDrawerList()
+                } label: {
+                    Label("一覧を更新", systemImage: "arrow.clockwise")
+                }
+                .help("メニューバーアイコンの一覧を再読み込み")
+            }
         }
     }
 }
@@ -558,70 +891,148 @@ private struct DrawerIconRow: View {
     private var appIconImage: NSImage? {
         guard let url = NSRunningApplication(processIdentifier: icon.pid)?.bundleURL else { return nil }
         let img = NSWorkspace.shared.icon(forFile: url.path)
-        img.size = NSSize(width: 16, height: 16)
+        img.size = NSSize(width: 18, height: 18)
         return img
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: isHidden ? "checkmark.square.fill" : "square")
-                .foregroundStyle(isHidden ? Color.accentColor : Color.secondary)
+        HStack(spacing: 10) {
             if let img = appIconImage {
                 Image(nsImage: img)
                     .resizable()
-                    .frame(width: 16, height: 16)
-            }
-            Text(icon.title).font(.callout)
-            if icon.isMacStandard && isHidden {
-                Text("macOS標準")
-                    .font(.caption2)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.15), in: Capsule())
+                    .interpolation(.high)
+                    .frame(width: 18, height: 18)
+            } else {
+                Image(systemName: "app.dashed")
+                    .font(.system(size: 14))
                     .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
             }
+
+            Text(icon.title)
+                .font(.system(size: 13))
+
+            if icon.isMacStandard && isHidden {
+                Text("macOS 標準")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+            }
+
             Spacer()
-            Button(isHidden ? "取り出す" : "収納する") { onToggle() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(disabled)
+
+            Button(isHidden ? "戻す" : "収納") {
+                onToggle()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(isHidden ? Color.accentColor : nil)
+            .disabled(disabled)
         }
         .padding(.vertical, 1)
     }
 }
 
-// MARK: - 5. General Pane
+// MARK: - 5. General & About Pane
+
 private struct GeneralPane: View {
     @ObservedObject var state: AppState
+    @State private var showResetConfirm = false
+
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+    }
 
     var body: some View {
-        Text("一般設定")
-            .font(.title2.bold())
+        Form {
+            // Centered Apple About Header
+            Section {
+                VStack(spacing: 8) {
+                    FacetAppIconView(size: 64)
+                    VStack(spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Facet")
+                                .font(.system(size: 18, weight: .semibold))
+                            if state.isStaging {
+                                Text("Staging Preview")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.indigo)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.indigo.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text("バージョン \(appVersion)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("macOS の入力・ウィンドウ・メニューバーをひとつに。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
 
-        GroupBox("起動と操作") {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("Macログイン時に Facet を自動起動する", isOn: Binding(
+            Section {
+                Toggle("ログイン時に自動で開く", isOn: Binding(
                     get: { state.launchAtLogin },
                     set: { state.setLaunchAtLogin($0) }
                 ))
-                Text("Alfred から「Facet」を起動すると、常駐中であってもこの画面が前面に表示されます。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .disabled(state.isStaging)
+            } header: {
+                Text("起動")
+            } footer: {
+                Text("常駐中に Alfred や Spotlight から「Facet」を起動すると、この設定ウィンドウが前面に表示されます。")
             }
-            .padding(6)
-        }
 
-        GroupBox("メンテナンス") {
-            HStack {
-                Button("キー・マウス設定を初期値に戻す") {
-                    state.config = AppConfig()
+            Section("設定の管理") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("初期設定に戻す")
+                            .font(.system(size: 13))
+                        Text("キー割当やスクロール設定を既定値にリセットします")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("リセット…") {
+                        showResetConfirm = true
+                    }
+                    .controlSize(.small)
                 }
-                Spacer()
-                Button("Facet を終了", role: .destructive) {
-                    NSApp.terminate(nil)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(state.isStaging ? "ステージングプレビューを終了" : "Facet を終了")
+                            .font(.system(size: 13))
+                        Text(state.isStaging ? "本番の Facet には影響しません" : "収納中のメニューバーアイコンをすべて元の位置に戻して終了します")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("終了", role: .destructive) {
+                        NSApp.terminate(nil)
+                    }
+                    .controlSize(.small)
                 }
             }
-            .padding(6)
+        }
+        .formStyle(.grouped)
+        .confirmationDialog(
+            "すべての設定を初期値に戻しますか？",
+            isPresented: $showResetConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("初期設定に戻す", role: .destructive) {
+                state.config = AppConfig()
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("カスタムのキー割当やマウススクロール設定が既定値にリセットされます。")
         }
     }
 }

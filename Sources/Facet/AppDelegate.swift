@@ -17,9 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         setupPopover()
         state.onConfigChanged = { [weak self] cfg in
-            self?.state.inputEngine.update(config: cfg)
-            self?.state.forceTouchMonitor.update(config: cfg.forceTouch)
-            self?.applyMenuBarMode()
+            guard let self else { return }
+            if !self.state.isStaging {
+                self.state.inputEngine.update(config: cfg)
+            }
+            self.state.forceTouchMonitor.update(config: cfg.forceTouch)
+            self.applyMenuBarMode()
         }
         state.onStatusVisualsChanged = { [weak self] in
             self?.updateStatusItemAppearance()
@@ -76,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // That way macOS preserves the exact user-dragged `NSStatusItem Preferred Position` across hide/show and relaunches!
         if statusItem == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.autosaveName = "FacetMainStatusItem"
+            item.autosaveName = state.isStaging ? "FacetStagingStatusItem" : "FacetMainStatusItem"
             if let button = item.button {
                 button.target = self
                 button.action = #selector(statusItemClicked(_:))
@@ -159,7 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else {
             updatePopoverData()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+            NSApp.activate()
         }
     }
 
@@ -220,9 +224,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else {
             let hosting = NSHostingController(rootView: MainSettingsView(state: state))
             let created = NSWindow(contentViewController: hosting)
-            created.title = "Facet"
-            created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            created.setContentSize(NSSize(width: 740, height: 540))
+            created.title = state.isStaging ? "Facet — Staging Preview" : "Facet"
+            created.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            created.titlebarAppearsTransparent = true
+            created.toolbarStyle = .unified
+            created.isMovableByWindowBackground = false
+            created.setContentSize(NSSize(width: 760, height: 580))
+            created.minSize = NSSize(width: 700, height: 500)
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.center()
             created.isReleasedWhenClosed = false
@@ -235,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
         NSRunningApplication.current.activate(options: [.activateAllWindows])
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
 
         // Follow-up focus boost 60ms later so Alfred dismissing its panel never steals focus back!
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {

@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Combine
 import ServiceManagement
@@ -6,20 +7,32 @@ import MonitorCore
 import AntiSleepCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case dashboard = "ダッシュボード"
-    case keys = "キー＆トリガー"
-    case mouse = "ウィンドウ＆マウス"
-    case menuBar = "メニューバー＆収納"
+    case dashboard = "概要"
+    case keys = "キーとジェスチャー"
+    case mouse = "ウィンドウとマウス"
+    case menuBar = "メニューバー"
     case general = "一般"
 
     var id: String { rawValue }
+    var title: String { rawValue }
+
     var symbol: String {
         switch self {
         case .dashboard: return "gauge.with.dots.needle.33percent"
-        case .keys: return "keyboard"
-        case .mouse: return "computermouse"
-        case .menuBar: return "menubar.rectangle"
-        case .general: return "gearshape"
+        case .keys:      return "keyboard"
+        case .mouse:     return "computermouse.fill"
+        case .menuBar:   return "menubar.rectangle"
+        case .general:   return "gearshape.fill"
+        }
+    }
+
+    var badgeColors: (top: Color, bottom: Color) {
+        switch self {
+        case .dashboard: return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
+        case .keys:      return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
+        case .mouse:     return (Color(red: 0.68, green: 0.36, blue: 0.96), Color(red: 0.52, green: 0.20, blue: 0.84))
+        case .menuBar:   return (Color(red: 0.16, green: 0.72, blue: 0.70), Color(red: 0.08, green: 0.54, blue: 0.56))
+        case .general:   return (Color(red: 0.62, green: 0.64, blue: 0.67), Color(red: 0.45, green: 0.47, blue: 0.50))
         }
     }
 }
@@ -28,7 +41,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     @Published var config: AppConfig {
         didSet {
-            ConfigStore.save(config)
+            ConfigStore.save(config, to: configDefaults)
             onConfigChanged?(config)
         }
     }
@@ -52,6 +65,11 @@ final class AppState: ObservableObject {
     @Published var capturingRuleID: UUID?
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
+    /// True when launched as the isolated staging preview bundle (`dev.tndd.Facet.staging` or `--staging`).
+    /// Prevents clobbering a running production `/Applications/Facet.app` (`hidutil`, `CGEventTap`, `MenuDrawer`, power assertions).
+    let isStaging: Bool
+    private let configDefaults: UserDefaults
+
     let batteryHistory: BatteryHistory
     let storageEngine: StorageEngine
     let actions = SystemActions()
@@ -72,7 +90,26 @@ final class AppState: ObservableObject {
     var onRequestOpenSettings: ((SettingsTab?) -> Void)?
 
     init() {
-        let loaded = ConfigStore.load()
+        let staging = (Bundle.main.bundleIdentifier?.hasSuffix(".staging") == true)
+            || CommandLine.arguments.contains("--staging")
+        self.isStaging = staging
+
+        let defaults: UserDefaults
+        if staging, let stagingSuite = UserDefaults(suiteName: "dev.tndd.Facet.staging") {
+            defaults = stagingSuite
+        } else {
+            defaults = .standard
+        }
+        self.configDefaults = defaults
+
+        // On first staging launch, seed from production config (read-only) so the user previews their real bindings
+        let loaded: AppConfig
+        if staging, defaults.data(forKey: "facet.appConfig.v1") == nil,
+           let prodSuite = UserDefaults(suiteName: "dev.tndd.Facet") {
+            loaded = ConfigStore.load(from: prodSuite)
+        } else {
+            loaded = ConfigStore.load(from: defaults)
+        }
         self.config = loaded
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -86,7 +123,9 @@ final class AppState: ObservableObject {
         self.inputEngine = InputEngine(config: loaded, actions: self.actions)
         let actionsRef = self.actions
         self.forceTouchMonitor = ForceTouchMonitor(config: loaded.forceTouch) { action in
-            actionsRef.perform(action)
+            if !staging {
+                actionsRef.perform(action)
+            }
         }
 
         self.actions.onToggleAntiSleep = { [weak self] in
@@ -122,6 +161,16 @@ final class AppState: ObservableObject {
                 self?.sampleOnce()
                 self?.refreshPermissionsIfNeeded()
             }
+        }
+
+        // In staging preview mode, skip system-wide power assertions & MenuDrawer auto-reconcile
+        // so it runs cleanly side-by-side with production /Applications/Facet.app!
+        if isStaging {
+            refreshConflicts()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.refreshDrawerList()
+            }
+            return
         }
 
         // Reconcile AntiSleep protection every 2 seconds (AntiSleep pattern)
@@ -180,6 +229,9 @@ final class AppState: ObservableObject {
         }
         workspaceObservers.removeAll()
         forceTouchMonitor.stop()
+        if isStaging {
+            return
+        }
         inputEngine.stop()
         try? await storageEngine.restoreAll(keepSelection: true)
         await withCheckedContinuation { cont in
@@ -220,6 +272,11 @@ final class AppState: ObservableObject {
 
     func refreshPermissionsAndEngines() {
         accessibilityTrusted = AXIsProcessTrusted()
+        if isStaging {
+            tapActive = accessibilityTrusted
+            helperAvailable = PowerHelper.availablePath() != nil
+            return
+        }
         if accessibilityTrusted {
             tapActive = inputEngine.start()
         } else {
@@ -232,6 +289,10 @@ final class AppState: ObservableObject {
         let trusted = AXIsProcessTrusted()
         if trusted != accessibilityTrusted {
             accessibilityTrusted = trusted
+            if isStaging {
+                tapActive = trusted
+                return
+            }
             if trusted {
                 tapActive = inputEngine.start()
             } else {
@@ -270,6 +331,19 @@ final class AppState: ObservableObject {
     }
 
     func setAntiSleepEnabled(_ enabled: Bool) {
+        if isStaging {
+            // Visual simulation only in staging preview so production power assertions are never touched
+            let mockProtection = enabled
+                ? ProtectionStatus(
+                    idleProtected: true,
+                    lidProtected: helperAvailable,
+                    detail: "プレビュー表示中（本番のスリープ設定には影響しません）"
+                )
+                : nil
+            self.antiSleepState = ProtectionSwitchState(enabled: enabled, protection: mockProtection)
+            self.onStatusVisualsChanged?()
+            return
+        }
         powerQueue.async { [weak self] in
             guard let self else { return }
             let state = self.protectionSwitch.setEnabled(enabled)
@@ -329,9 +403,25 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var localCaptureMonitor: Any?
+
     // MARK: - Key Bindings Helpers
     func startKeyCapture(for ruleID: UUID) {
+        cancelKeyCapture()
         capturingRuleID = ruleID
+        if isStaging {
+            localCaptureMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                let code = event.keyCode
+                if let idx = self.config.keyBindings.firstIndex(where: { $0.id == ruleID }) {
+                    self.config.keyBindings[idx].keyCode = code
+                    self.config.keyBindings[idx].keyLabel = AppConfig.keyName(for: code)
+                }
+                self.cancelKeyCapture()
+                return nil
+            }
+            return
+        }
         inputEngine.beginKeyCapture { [weak self] code in
             guard let self else { return }
             if let idx = self.config.keyBindings.firstIndex(where: { $0.id == ruleID }) {
@@ -344,6 +434,10 @@ final class AppState: ObservableObject {
 
     func cancelKeyCapture() {
         capturingRuleID = nil
+        if let mon = localCaptureMonitor {
+            NSEvent.removeMonitor(mon)
+            localCaptureMonitor = nil
+        }
         inputEngine.cancelKeyCapture()
     }
 
@@ -363,9 +457,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    func addNewKeyRule() {
+    @discardableResult
+    func addNewKeyRule() -> KeyBindingRule {
         let newRule = KeyBindingRule(keyCode: 96, keyLabel: "F5", action: .toggleAppearance)
         config.keyBindings.append(newRule)
+        return newRule
     }
 
     func removeKeyRule(_ id: UUID) {
