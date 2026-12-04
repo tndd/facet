@@ -1,0 +1,259 @@
+import Foundation
+
+public enum MenuBarMode: String, Codable, CaseIterable, Sendable {
+    case hidden
+    case singleIcon
+    case expanded
+
+    public var label: String {
+        switch self {
+        case .hidden: return "非表示（Alfred起動）"
+        case .singleIcon: return "単一アイコン"
+        case .expanded: return "拡張モード（状態表示のみ）"
+        }
+    }
+}
+
+public enum ModifierKey: String, Codable, CaseIterable, Sendable {
+    case control
+    case option
+    case command
+    case shift
+
+    public var label: String {
+        switch self {
+        case .control: return "Control (⌃)"
+        case .option: return "Option / Alt (⌥)"
+        case .command: return "Command (⌘)"
+        case .shift: return "Shift (⇧)"
+        }
+    }
+}
+
+public enum ScrollUnitMode: String, Codable, CaseIterable, Sendable {
+    case byLines
+    case byPixels
+    case multiplier
+
+    public var label: String {
+        switch self {
+        case .byLines: return "行単位（By lines）"
+        case .byPixels: return "ピクセル単位（By pixels）"
+        case .multiplier: return "倍率（OS標準）"
+        }
+    }
+}
+
+public enum CuratedAction: Codable, Equatable, Hashable, Sendable {
+    case keyboardBacklightDown
+    case keyboardBacklightUp
+    case toggleAppearance
+    case launchApp(path: String, toggleHide: Bool)
+    case startScreenSaver
+    case lockScreen
+    case switchSpaceLeft
+    case switchSpaceRight
+    case displayBrightnessDown
+    case displayBrightnessUp
+    case volumeDown
+    case volumeUp
+    case volumeMute
+    case eisu
+    case kana
+    case toggleAntiSleep
+
+    public var displayName: String {
+        switch self {
+        case .keyboardBacklightDown: return "キーボードバックライトを暗く"
+        case .keyboardBacklightUp: return "キーボードバックライトを明るく"
+        case .toggleAppearance: return "ライト / ダークモード切替"
+        case .launchApp(let path, _):
+            let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            return name.isEmpty ? "任意のアプリを起動" : "アプリ起動：\(name)"
+        case .startScreenSaver: return "スクリーンセーバー起動"
+        case .lockScreen: return "画面をロック"
+        case .switchSpaceLeft: return "左の仮想デスクトップへ移動"
+        case .switchSpaceRight: return "右の仮想デスクトップへ移動"
+        case .displayBrightnessDown: return "画面の輝度を暗く"
+        case .displayBrightnessUp: return "画面の輝度を明るく"
+        case .volumeDown: return "音量を下げる"
+        case .volumeUp: return "音量を上げる"
+        case .volumeMute: return "消音（ミュート）"
+        case .eisu: return "英数入力 (EISUU)"
+        case .kana: return "かな入力 (KANA)"
+        case .toggleAntiSleep: return "スリープ防止を切替"
+        }
+    }
+
+    public static var selectableCatalog: [CuratedAction] {
+        [
+            .launchApp(path: "/System/Applications/Utilities/Terminal.app", toggleHide: false),
+            .toggleAppearance,
+            .keyboardBacklightDown,
+            .keyboardBacklightUp,
+            .startScreenSaver,
+            .lockScreen,
+            .switchSpaceLeft,
+            .switchSpaceRight,
+            .displayBrightnessDown,
+            .displayBrightnessUp,
+            .volumeDown,
+            .volumeUp,
+            .volumeMute,
+            .toggleAntiSleep
+        ]
+    }
+}
+
+public struct KeyBindingRule: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var keyCode: UInt16
+    public var keyLabel: String
+    public var action: CuratedAction
+    public var enabled: Bool
+
+    public init(id: UUID = UUID(), keyCode: UInt16, keyLabel: String, action: CuratedAction, enabled: Bool = true) {
+        self.id = id
+        self.keyCode = keyCode
+        self.keyLabel = keyLabel
+        self.action = action
+        self.enabled = enabled
+    }
+}
+
+public struct WindowControlConfig: Codable, Equatable, Sendable {
+    public var moveEnabled: Bool = true
+    public var moveModifier: ModifierKey = .control
+    public var resizeEnabled: Bool = true
+    public var resizeModifier: ModifierKey = .option
+    public var excludedBundleIDs: [String] = []
+    public init() {}
+}
+
+public struct EikanaConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool = true
+    public var maxTapDurationMs: Int = 400
+    public var swapLeftRight: Bool = false
+    public var excludedBundleIDs: [String] = []
+    public init() {}
+}
+
+public struct ScrollConfig: Codable, Equatable, Sendable {
+    public var reverseMouseVertical: Bool = true
+    public var reverseMouseHorizontal: Bool = false
+    /// Default LinearMouse mode: scroll by discrete lines
+    public var scrollUnitMode: ScrollUnitMode = .byLines
+    public var scrollLines: Double = 3.0
+    public var scrollPixels: Double = 36.0
+    public var mouseScrollSpeed: Double = 1.5
+    public var horizontalSpaceSwitchEnabled: Bool = true
+    public var horizontalSpaceInvert: Bool = false
+    public var horizontalSpaceCooldownMs: Int = 280
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reverseMouseVertical = try c.decodeIfPresent(Bool.self, forKey: .reverseMouseVertical) ?? true
+        reverseMouseHorizontal = try c.decodeIfPresent(Bool.self, forKey: .reverseMouseHorizontal) ?? false
+        scrollUnitMode = try c.decodeIfPresent(ScrollUnitMode.self, forKey: .scrollUnitMode) ?? .byLines
+        scrollLines = try c.decodeIfPresent(Double.self, forKey: .scrollLines) ?? 3.0
+        scrollPixels = try c.decodeIfPresent(Double.self, forKey: .scrollPixels) ?? 36.0
+        mouseScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .mouseScrollSpeed) ?? 1.5
+        horizontalSpaceSwitchEnabled = try c.decodeIfPresent(Bool.self, forKey: .horizontalSpaceSwitchEnabled) ?? true
+        horizontalSpaceInvert = try c.decodeIfPresent(Bool.self, forKey: .horizontalSpaceInvert) ?? false
+        horizontalSpaceCooldownMs = try c.decodeIfPresent(Int.self, forKey: .horizontalSpaceCooldownMs) ?? 280
+    }
+}
+
+public struct ForceTouchConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool = true
+    public var fingerCount: Int = 3
+    /// Hardware Force Touch stage required: 2 = deep Force Click (default), 1 = normal click
+    public var requiredStage: Int = 2
+    /// Additional pressure within the required stage (0.0 = fire immediately on Stage 2 click!)
+    public var pressureThreshold: Double = 0.0
+    public var cooldownMs: Int = 1200
+    public var action: CuratedAction = .startScreenSaver
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        fingerCount = try c.decodeIfPresent(Int.self, forKey: .fingerCount) ?? 3
+        requiredStage = try c.decodeIfPresent(Int.self, forKey: .requiredStage) ?? 2
+        let rawThreshold = try c.decodeIfPresent(Double.self, forKey: .pressureThreshold) ?? 0.0
+        // Migrate old >0.20 thresholds down cleanly so Stage 2 click triggers reliably right away
+        pressureThreshold = rawThreshold > 0.85 ? 0.0 : max(0.0, rawThreshold)
+        cooldownMs = try c.decodeIfPresent(Int.self, forKey: .cooldownMs) ?? 1200
+        action = try c.decodeIfPresent(CuratedAction.self, forKey: .action) ?? .startScreenSaver
+    }
+}
+
+public struct AppConfig: Codable, Equatable, Sendable {
+    public var menuBarMode: MenuBarMode = .singleIcon
+    public var remapTopRowWithoutFn: Bool = true
+    public var antiSleepOnLaunch: Bool = false
+    public var windowControl: WindowControlConfig = WindowControlConfig()
+    public var eikana: EikanaConfig = EikanaConfig()
+    public var scroll: ScrollConfig = ScrollConfig()
+    public var forceTouch: ForceTouchConfig = ForceTouchConfig()
+    public var keyBindings: [KeyBindingRule] = AppConfig.defaultKeyBindings()
+
+    public init() {}
+
+    public static func defaultKeyBindings() -> [KeyBindingRule] {
+        [
+            KeyBindingRule(keyCode: 118, keyLabel: "F4", action: .launchApp(path: "/System/Applications/Utilities/Terminal.app", toggleHide: false)),
+            KeyBindingRule(keyCode: 97,  keyLabel: "F6", action: .toggleAppearance),
+            KeyBindingRule(keyCode: 98,  keyLabel: "F7", action: .keyboardBacklightDown),
+            KeyBindingRule(keyCode: 101, keyLabel: "F9", action: .keyboardBacklightUp)
+        ]
+    }
+
+    public static func keyName(for keyCode: UInt16) -> String {
+        switch keyCode {
+        case 122: return "F1"
+        case 120: return "F2"
+        case 99:  return "F3"
+        case 118: return "F4"
+        case 96:  return "F5"
+        case 97:  return "F6"
+        case 98:  return "F7"
+        case 100: return "F8"
+        case 101: return "F9"
+        case 109: return "F10"
+        case 103: return "F11"
+        case 111: return "F12"
+        case 53:  return "Esc"
+        case 48:  return "Tab"
+        case 49:  return "Space"
+        case 36:  return "Return"
+        case 51:  return "Delete"
+        case 123: return "←"
+        case 124: return "→"
+        case 125: return "↓"
+        case 126: return "↑"
+        default:  return "Key(\(keyCode))"
+        }
+    }
+}
+
+public enum ConfigStore {
+    private static let key = "facet.appConfig.v1"
+
+    public static func load(from defaults: UserDefaults = .standard) -> AppConfig {
+        guard let data = defaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode(AppConfig.self, from: data) else {
+            return AppConfig()
+        }
+        return decoded
+    }
+
+    public static func save(_ config: AppConfig, to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(config) {
+            defaults.set(data, forKey: key)
+        }
+    }
+}

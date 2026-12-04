@@ -1,0 +1,247 @@
+import AppKit
+import SwiftUI
+import FacetCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private let state = AppState()
+    private var statusItem: NSStatusItem?
+    private let popover = NSPopover()
+    private let dashboardView = DashboardPopoverView()
+    private var settingsWindow: NSWindow?
+    private var appearanceObservation: NSKeyValueObservation?
+    private var isTerminating = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+
+        setupPopover()
+        state.onConfigChanged = { [weak self] cfg in
+            self?.state.inputEngine.update(config: cfg)
+            self?.state.forceTouchMonitor.update(config: cfg.forceTouch)
+            self?.applyMenuBarMode()
+        }
+        state.onStatusVisualsChanged = { [weak self] in
+            self?.updateStatusItemAppearance()
+            self?.updatePopoverData()
+        }
+        state.onRequestOpenSettings = { [weak self] tab in
+            self?.openSettingsWindow(tab: tab)
+        }
+
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in self?.updateStatusItemAppearance() }
+        }
+
+        // Explicitly register Apple Event handler for Reopen (`rapp`) so Alfred ALWAYS wakes the menu window
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleReopenAppleEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEReopenApplication)
+        )
+
+        applyMenuBarMode()
+        state.startServices()
+
+        // Open menu window on direct launch (e.g. from Alfred or Finder) unless launched with --background
+        if !CommandLine.arguments.contains("--background") {
+            openSettingsWindow(tab: .dashboard)
+        }
+    }
+
+    @objc private func handleReopenAppleEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        openSettingsWindow(tab: nil)
+    }
+
+    /// Invoked when the user selects Facet in Alfred (or double-clicks the .app bundle) while already running.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettingsWindow(tab: nil)
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isTerminating else { return .terminateLater }
+        isTerminating = true
+        Task {
+            await state.shutdownServices()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    // MARK: - Menu Bar 3 Modes (Hidden / Single Icon / Expanded)
+    private func applyMenuBarMode() {
+        // Keep the same NSStatusItem alive and toggle `isVisible` instead of calling `removeStatusItem`.
+        // That way macOS preserves the exact user-dragged `NSStatusItem Preferred Position` across hide/show and relaunches!
+        if statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.autosaveName = "FacetMainStatusItem"
+            if let button = item.button {
+                button.target = self
+                button.action = #selector(statusItemClicked(_:))
+                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            }
+            statusItem = item
+        }
+
+        guard let item = statusItem else { return }
+        switch state.config.menuBarMode {
+        case .hidden:
+            popover.performClose(nil)
+            item.isVisible = false
+        case .singleIcon, .expanded:
+            updateStatusItemAppearance()
+            item.isVisible = true
+        }
+    }
+
+    private func updateStatusItemAppearance() {
+        guard let button = statusItem?.button else { return }
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let antiSleepActive = state.antiSleepState.isActive
+
+        switch state.config.menuBarMode {
+        case .hidden:
+            break
+        case .singleIcon:
+            button.image = MenuBarRenderer.diamondIcon(antiSleepActive: antiSleepActive, darkMenuBar: dark, forTemplate: true)
+        case .expanded:
+            button.image = MenuBarRenderer.expandedImage(snapshot: state.snapshot, antiSleepActive: antiSleepActive, dark: dark)
+        }
+    }
+
+    // MARK: - Click Popover (MenuPup-style)
+    private func setupPopover() {
+        let controller = NSViewController()
+        controller.view = dashboardView
+        popover.contentViewController = controller
+        popover.contentSize = DashboardPopoverView.size
+        popover.behavior = .transient
+        popover.delegate = self
+
+        dashboardView.onSettings = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.openSettingsWindow(tab: nil)
+        }
+        dashboardView.onToggleAntiSleep = { [weak self] in
+            self?.state.toggleAntiSleep()
+        }
+        dashboardView.onOpenDrawerSettings = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.openSettingsWindow(tab: .menuBar)
+        }
+    }
+
+    private func updatePopoverData() {
+        dashboardView.update(snapshot: state.snapshot, history: state.batteryHistory)
+        dashboardView.updateControls(
+            antiSleepOn: state.antiSleepState.isActive,
+            storedIconCount: state.drawerHiddenIDs.count
+        )
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            togglePopover(relativeTo: sender)
+            return
+        }
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            showContextMenu(anchor: sender)
+        } else {
+            togglePopover(relativeTo: sender)
+        }
+    }
+
+    private func togglePopover(relativeTo button: NSStatusBarButton) {
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            updatePopoverData()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func showContextMenu(anchor: NSStatusBarButton) {
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "メニュー・設定を開く…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let sleepTitle = state.antiSleepState.isActive ? "スリープ防止をOFFにする" : "スリープ防止をONにする"
+        let sleepItem = NSMenuItem(title: sleepTitle, action: #selector(menuToggleAntiSleep), keyEquivalent: "")
+        sleepItem.target = self
+        menu.addItem(sleepItem)
+
+        menu.addItem(.separator())
+
+        let modeMenu = NSMenu()
+        for mode in MenuBarMode.allCases {
+            let mi = NSMenuItem(title: mode.label, action: #selector(menuSelectBarMode(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = mode.rawValue
+            mi.state = (state.config.menuBarMode == mode) ? .on : .off
+            modeMenu.addItem(mi)
+        }
+        let modeRoot = NSMenuItem(title: "アイコン表示モード", action: nil, keyEquivalent: "")
+        modeRoot.submenu = modeMenu
+        menu.addItem(modeRoot)
+
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Facet を終了", action: #selector(menuQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem?.menu = menu
+        anchor.performClick(nil)
+        statusItem?.menu = nil
+    }
+
+    @objc private func menuOpenSettings() { openSettingsWindow(tab: nil) }
+    @objc private func menuToggleAntiSleep() { state.toggleAntiSleep() }
+    @objc private func menuQuit() { NSApp.terminate(nil) }
+    @objc private func menuSelectBarMode(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let mode = MenuBarMode(rawValue: raw) {
+            state.config.menuBarMode = mode
+        }
+    }
+
+    // MARK: - Main Settings Window (Alfred & Popover target)
+    func openSettingsWindow(tab: SettingsTab?) {
+        if let tab { state.selectedTab = tab }
+        state.refreshPermissionsAndEngines()
+        state.refreshConflicts()
+        state.refreshDrawerList()
+
+        let win: NSWindow
+        if let existing = settingsWindow {
+            win = existing
+        } else {
+            let hosting = NSHostingController(rootView: MainSettingsView(state: state))
+            let created = NSWindow(contentViewController: hosting)
+            created.title = "Facet"
+            created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            created.setContentSize(NSSize(width: 740, height: 540))
+            created.collectionBehavior.insert(.moveToActiveSpace)
+            created.center()
+            created.isReleasedWhenClosed = false
+            settingsWindow = created
+            win = created
+        }
+
+        if win.isMiniaturized { win.deminiaturize(nil) }
+        win.collectionBehavior.insert(.moveToActiveSpace)
+        win.orderFrontRegardless()
+        win.makeKeyAndOrderFront(nil)
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        NSApp.activate(ignoringOtherApps: true)
+
+        // Follow-up focus boost 60ms later so Alfred dismissing its panel never steals focus back!
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            win.orderFrontRegardless()
+            win.makeKeyAndOrderFront(nil)
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+        }
+    }
+}

@@ -1,0 +1,140 @@
+import Foundation
+import CoreGraphics
+import FacetCore
+import MonitorCore
+import AntiSleepCore
+
+var passed = 0
+var failed = 0
+
+func check(_ cond: Bool, _ msg: String) {
+    if cond {
+        passed += 1
+    } else {
+        failed += 1
+        fputs("FAIL: \(msg)\n", stderr)
+    }
+}
+
+// 1. EikanaStateMachine tests
+do {
+    let sm = EikanaStateMachine()
+    // Left Cmd quick tap -> eisu
+    check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 1.0, maxTapDuration: 0.4) == nil, "Left Cmd press returns nil")
+    check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 1.12, maxTapDuration: 0.4) == .eisu, "Left Cmd quick release -> eisu")
+
+    // Right Cmd quick tap -> kana
+    check(sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 2.0, maxTapDuration: 0.4) == nil, "Right Cmd press returns nil")
+    check(sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: false, otherModifiersPresent: false, now: 2.10, maxTapDuration: 0.4) == .kana, "Right Cmd quick release -> kana")
+
+    // Left Cmd + other key cancels tap
+    _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 3.0, maxTapDuration: 0.4)
+    sm.cancelCurrentTap()
+    check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 3.1, maxTapDuration: 0.4) == nil, "Cmd+Key cancels tap")
+
+    // Long hold (> 400ms) cancels tap
+    _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 4.0, maxTapDuration: 0.4)
+    check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 4.6, maxTapDuration: 0.4) == nil, "Long hold cancels tap")
+
+    // Swapped Left/Right
+    _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 5.0, maxTapDuration: 0.4, swapLeftRight: true)
+    check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 5.05, maxTapDuration: 0.4, swapLeftRight: true) == .kana, "Swapped Left Cmd -> kana")
+}
+
+// 2. WindowResizeGeometry tests
+do {
+    let win = CGRect(x: 100, y: 100, width: 600, height: 400)
+    check(ResizeAnchor.detect(cursor: CGPoint(x: 120, y: 120), in: win) == ResizeAnchor(horizontal: .left, vertical: .top), "Top-left zone detected")
+    check(ResizeAnchor.detect(cursor: CGPoint(x: 680, y: 480), in: win) == ResizeAnchor(horizontal: .right, vertical: .bottom), "Bottom-right zone detected")
+    check(ResizeAnchor.detect(cursor: CGPoint(x: 400, y: 300), in: win) == ResizeAnchor(horizontal: .right, vertical: .bottom), "Center zone defaults to bottom-right")
+
+    let resizedTL = WindowResizeGeometry.resizedFrame(initial: win, anchor: ResizeAnchor(horizontal: .left, vertical: .top), delta: CGSize(width: 50, height: 40))
+    check(resizedTL == CGRect(x: 150, y: 140, width: 550, height: 360), "Top-left drag shrinks preserving bottom-right")
+
+    let clamped = WindowResizeGeometry.resizedFrame(initial: win, anchor: ResizeAnchor(horizontal: .left, vertical: .top), delta: CGSize(width: 900, height: 900))
+    check(clamped.width == 180 && clamped.height == 120 && clamped.maxX == win.maxX && clamped.maxY == win.maxY, "Min size clamp keeps opposite edge fixed")
+}
+
+// 3. ScrollProcessor tests (LinearMouse 3 modes + Horizontal Spaces)
+do {
+    let sp = ScrollProcessor()
+    var cfg = ScrollConfig()
+    check(cfg.scrollUnitMode == .byLines && cfg.scrollLines == 3.0, "Default scroll mode is By Lines (3 lines)")
+
+    // Trackpad events pass through unmodified
+    let tp = sp.process(isContinuousTrackpad: true, deltaY: -5, deltaX: 12, now: 1.0, config: cfg)
+    check(!tp.consumeEvent && tp.trigger == .none && tp.verticalDelta == -5 && tp.horizontalDelta == 12, "Trackpad passes through untouched")
+
+    // Default By Lines mode: external mouse vertical inverted to -3 lines
+    let mvLines = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.1, config: cfg)
+    check(!mvLines.consumeEvent && mvLines.unitMode == .byLines && mvLines.verticalDelta == -3.0, "By Lines mode produces -3 lines")
+
+    // By Pixels mode
+    cfg.scrollUnitMode = .byPixels
+    cfg.scrollPixels = 40.0
+    let mvPx = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.2, config: cfg)
+    check(!mvPx.consumeEvent && mvPx.unitMode == .byPixels && mvPx.verticalDelta == -40.0, "By Pixels mode produces -40 px")
+
+    // Multiplier mode
+    cfg.scrollUnitMode = .multiplier
+    cfg.mouseScrollSpeed = 2.0
+    let mvMul = sp.process(isContinuousTrackpad: false, deltaY: 2, deltaX: 0, now: 1.3, config: cfg)
+    check(!mvMul.consumeEvent && mvMul.unitMode == .multiplier && mvMul.verticalDelta == -4.0, "Multiplier mode scales delta")
+
+    // External mouse horizontal triggers Space switch & debounces subsequent ticks
+    let h1 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: -1, now: 2.0, config: cfg)
+    check(h1.consumeEvent && h1.trigger == .switchSpaceRight, "Horizontal tilt triggers Space Right")
+    let h2 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: -1, now: 2.1, config: cfg)
+    check(h2.consumeEvent && h2.trigger == .none, "Horizontal tilt debounced inside cooldown")
+    let h3 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: 1, now: 2.5, config: cfg)
+    check(h3.consumeEvent && h3.trigger == .switchSpaceLeft, "Horizontal tilt fires again after cooldown")
+}
+
+// 4. AppConfig Codable & Defaults tests
+do {
+    let def = AppConfig()
+    check(def.keyBindings.count == 4, "Default 4 key bindings (F4, F6, F7, F9)")
+    let encoded = try JSONEncoder().encode(def)
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: encoded)
+    check(decoded == def, "AppConfig round-trips cleanly via JSON")
+}
+
+// 5. MonitorCore live sampling + CPU math
+do {
+    let c1 = CPUCounter(active: 100, idle: 300)
+    let c2 = CPUCounter(active: 150, idle: 350)
+    check(abs((c2.usage(since: c1) ?? 0) - 0.5) < 0.0001, "CPUCounter delta math accurate")
+    let sampler = Sampler()
+    let snap = sampler.sample()
+    check(snap.memoryTotal > 0 && snap.memoryUsed > 0, "Live Mach memory stats readable")
+}
+
+// 6. AntiSleepCore parser & switch state machine
+do {
+    check(SleepSettingParser.parse(" SleepDisabled        1\n") == true, "Parses SleepDisabled 1")
+    check(SleepSettingParser.parse(" SleepDisabled        0\n") == false, "Parses SleepDisabled 0")
+
+    final class MockBackend: PowerBackend {
+        var idle = false
+        var sleepDisabled = false
+        var recovery = false
+        func acquireIdleAssertion() -> Bool { idle = true; return true }
+        func releaseIdleAssertion() -> Bool { idle = false; return true }
+        func conflictingAppIsRunning() -> Bool { false }
+        func readSleepDisabled() -> Bool? { sleepDisabled }
+        func armRecovery(restoring original: Bool) -> Bool { recovery = true; return true }
+        func disarmRecovery() -> Bool { recovery = false; return true }
+        func setSleepDisabled(_ disabled: Bool) -> Bool { sleepDisabled = disabled; return true }
+        func lidIsClosed() -> Bool? { false }
+        func turnDisplaysOff() -> Bool { true }
+    }
+    let backend = MockBackend()
+    let sw = ProtectionSwitch { ProtectionSession(backend: backend) }
+    let sOn = sw.setEnabled(true)
+    check(sOn.confirmedFull && backend.sleepDisabled && backend.idle, "ProtectionSwitch ON activates idle & lid protection")
+    let sOff = sw.setEnabled(false)
+    check(!sOff.enabled && !backend.sleepDisabled && !backend.idle && !backend.recovery, "ProtectionSwitch OFF restores clean state")
+}
+
+print("FacetTests finished: \(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)

@@ -1,0 +1,204 @@
+import AppKit
+import CMultitouch
+import FacetCore
+
+/// 3-Finger Force Touch detector:
+/// 1. Tracks exact touching finger count from MultitouchSupport.framework with a 200ms finger-jitter grace window
+///    (so minor finger lift/shift during a hard 3-finger press never breaks detection).
+/// 2. Listens to hardware Force Touch `NSEvent.EventType.pressure` (both via CGEventTap type=34 and AppKit monitors).
+/// 3. Fires IMMEDIATELY the instant `stage >= 2` (physical 2nd haptic Force Click) is reached!
+///    Also supports Stage 1 high-pressure fallback when an app doesn't promote 3-finger presses to Stage 2
+///    (e.g. if user presses hard into Stage 1 with `pressure >= 0.92` for ≥ 120ms while 3 fingers are down, or Stage 1 mode).
+/// 4. NEVER triggers on light touch (`stage == 0`).
+final class ForceTouchMonitor {
+    private let lock = NSLock()
+    private var config: ForceTouchConfig
+    private var onTrigger: (CuratedAction) -> Void
+
+    private var activeFingers: Int = 0
+    private var lastTargetFingerCountTime: TimeInterval = -100
+    private var currentStage: Int = 0
+    private var currentPressure: Double = 0.0
+    private var stage1HighPressureSince: TimeInterval?
+    private var armed = true
+    private var lastTriggerTime: TimeInterval = -100
+
+    private var wakeObserver: NSObjectProtocol?
+    private var globalPressureMonitor: Any?
+    private var localPressureMonitor: Any?
+    private(set) var attachedDeviceCount: Int32 = 0
+
+    /// Live telemetry callback for Settings UI: (activeFingers, stage, pressure)
+    var onLiveTelemetry: ((Int, Int, Double) -> Void)?
+
+    init(config: ForceTouchConfig, onTrigger: @escaping (CuratedAction) -> Void) {
+        self.config = config
+        self.onTrigger = onTrigger
+    }
+
+    func update(config: ForceTouchConfig) {
+        lock.lock()
+        let wasEnabled = self.config.enabled
+        self.config = config
+        lock.unlock()
+        if config.enabled && !wasEnabled {
+            start()
+        } else if !config.enabled && wasEnabled {
+            stop()
+        }
+    }
+
+    func start() {
+        lock.lock()
+        let enabled = config.enabled
+        lock.unlock()
+        guard enabled else { return }
+
+        let ptr = Unmanaged.passUnretained(self).toOpaque()
+        attachedDeviceCount = facet_multitouch_start({ frame, userInfo in
+            guard let userInfo else { return }
+            let monitor = Unmanaged<ForceTouchMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+            monitor.handleTouchFrame(frame)
+        }, ptr)
+
+        if globalPressureMonitor == nil {
+            globalPressureMonitor = NSEvent.addGlobalMonitorForEvents(matching: .pressure) { [weak self] event in
+                _ = self?.handlePressureEvent(stage: event.stage, pressure: Double(event.pressure))
+            }
+        }
+        if localPressureMonitor == nil {
+            localPressureMonitor = NSEvent.addLocalMonitorForEvents(matching: .pressure) { [weak self] event in
+                _ = self?.handlePressureEvent(stage: event.stage, pressure: Double(event.pressure))
+                return event
+            }
+        }
+
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    self.start()
+                }
+            }
+        }
+    }
+
+    func stop() {
+        facet_multitouch_stop()
+        attachedDeviceCount = 0
+        if let globalPressureMonitor {
+            NSEvent.removeMonitor(globalPressureMonitor)
+            self.globalPressureMonitor = nil
+        }
+        if let localPressureMonitor {
+            NSEvent.removeMonitor(localPressureMonitor)
+            self.localPressureMonitor = nil
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    private func handleTouchFrame(_ frame: FacetTouchFrame) {
+        let fingers = Int(frame.activeFingers)
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let changed = (fingers != activeFingers)
+        activeFingers = fingers
+        if fingers == config.fingerCount {
+            lastTargetFingerCountTime = now
+        }
+        if fingers == 0 {
+            currentStage = 0
+            currentPressure = 0.0
+            stage1HighPressureSince = nil
+            armed = true
+        }
+        let stage = currentStage
+        let pressure = currentPressure
+        lock.unlock()
+
+        if changed, let cb = onLiveTelemetry {
+            DispatchQueue.main.async { cb(fingers, stage, pressure) }
+        }
+    }
+
+    @discardableResult
+    func handlePressureEvent(stage: Int, pressure: Double) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let cfg = config
+        currentStage = stage
+        currentPressure = pressure
+        let fingers = activeFingers
+        let recentMatch = (fingers == cfg.fingerCount) || (fingers >= max(2, cfg.fingerCount - 1) && (now - lastTargetFingerCountTime) <= 0.22)
+        let wasArmed = armed
+        let lastTime = lastTriggerTime
+
+        if stage == 0 {
+            armed = true
+            stage1HighPressureSince = nil
+            lock.unlock()
+            if let cb = onLiveTelemetry {
+                DispatchQueue.main.async { cb(fingers, 0, 0.0) }
+            }
+            return false
+        }
+
+        // Track sustained max-pressure in Stage 1 (covers apps/surfaces where macOS doesn't promote 3-finger click to Stage 2!)
+        var sustainedStage1DeepPress = false
+        if stage == 1 && pressure >= 0.90 && recentMatch {
+            if let since = stage1HighPressureSince {
+                if now - since >= 0.14 { sustainedStage1DeepPress = true }
+            } else {
+                stage1HighPressureSince = now
+            }
+        } else {
+            stage1HighPressureSince = nil
+        }
+        lock.unlock()
+
+        if let cb = onLiveTelemetry {
+            DispatchQueue.main.async { cb(fingers, stage, pressure) }
+        }
+
+        guard cfg.enabled, recentMatch else { return false }
+
+        let requiredStage = max(1, min(2, cfg.requiredStage))
+        let threshold = max(0.0, min(0.85, cfg.pressureThreshold))
+
+        let triggered: Bool
+        if requiredStage == 2 {
+            // Fire IMMEDIATELY on Stage 2 transition (pressure resets to 0.0 at Stage 2 entry!)
+            // OR if macOS caps a 3-finger hard press at Stage 1 with sustained pressure >= 0.90!
+            triggered = (stage >= 2 && pressure >= threshold) || sustainedStage1DeepPress
+        } else {
+            triggered = (stage >= 1 && pressure >= max(0.15, threshold))
+        }
+        guard triggered else { return false }
+
+        let cooldown = Double(max(300, cfg.cooldownMs)) / 1000.0
+        guard wasArmed, now - lastTime >= cooldown else { return false }
+
+        lock.lock()
+        guard armed else {
+            lock.unlock()
+            return false
+        }
+        armed = false
+        lastTriggerTime = now
+        stage1HighPressureSince = nil
+        lock.unlock()
+
+        let action = cfg.action
+        DispatchQueue.main.async { [weak self] in
+            // Tactile haptic confirmation just like BetterTouchTool!
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+            self?.onTrigger(action)
+        }
+        return true
+    }
+}
