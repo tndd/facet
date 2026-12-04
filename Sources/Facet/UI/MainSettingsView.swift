@@ -159,41 +159,101 @@ private struct OverviewSettingsPane: View {
                 )
             }
 
-            // Quiet Background Engine Status
-            Section("バックグラウンド状態") {
-                LabeledContent("入力制御") {
-                    StatusPill(
-                        label: state.tapActive ? (state.isStaging ? "プレビュー中" : "稼働中") : "権限待ち",
-                        isOK: state.tapActive
-                    )
+            // Quick Controls (Daily Toggles)
+            Section("クイック操作") {
+                HStack(spacing: 12) {
+                    quickIconBadge(symbol: "arrow.up.arrow.down", tint: .blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("外付けマウスの縦スクロールを反転")
+                            .font(.system(size: 13))
+                        Text("トラックパッドのナチュラルな方向は維持します")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $state.config.scroll.reverseMouseVertical)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
-                LabeledContent("トラックパッド") {
-                    StatusPill(
-                        label: state.multitouchDevices > 0 ? "接続済み（\(state.multitouchDevices)台）" : "未検出",
-                        isOK: state.multitouchDevices > 0
-                    )
+                .padding(.vertical, 1)
+
+                HStack(spacing: 12) {
+                    quickIconBadge(symbol: "hand.tap.fill", tint: .indigo)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("3本指フォースタッチ")
+                            .font(.system(size: 13))
+                        Text(state.config.forceTouch.action.displayName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $state.config.forceTouch.enabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
-                LabeledContent("収納中のアイコン") {
-                    Text("\(state.drawerHiddenIDs.count) 件")
-                        .font(.system(size: 12.5).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                .padding(.vertical, 1)
+
+                HStack(spacing: 12) {
+                    quickIconBadge(symbol: "menubar.rectangle", tint: .teal)
+                    Text("メニューバー表示")
+                        .font(.system(size: 13))
+                    Spacer()
+                    Picker("", selection: $state.config.menuBarMode) {
+                        Text("非表示").tag(MenuBarMode.hidden)
+                        Text("アイコン").tag(MenuBarMode.singleIcon)
+                        Text("状態表示").tag(MenuBarMode.expanded)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 210)
                 }
+                .padding(.vertical, 1)
+            }
+
+            // Compact Status Strip + Quit Button in 1 clean row
+            Section {
+                HStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        StatusPill(
+                            label: state.tapActive ? (state.isStaging ? "プレビュー中" : "入力稼働中") : "権限待ち",
+                            isOK: state.tapActive
+                        )
+                        StatusPill(
+                            label: state.multitouchDevices > 0 ? "トラックパッド接続" : "トラックパッド未検出",
+                            isOK: state.multitouchDevices > 0
+                        )
+                        if !state.drawerHiddenIDs.isEmpty {
+                            Text("収納 \(state.drawerHiddenIDs.count)件")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button(state.isStaging ? "プレビューを終了" : "Facet を終了", role: .destructive) {
+                        NSApp.terminate(nil)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 2)
             }
         }
         .formStyle(.grouped)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    state.toggleAntiSleep()
-                } label: {
-                    Label(
-                        state.antiSleepState.isActive ? "保護中" : "スリープ防止",
-                        systemImage: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz"
-                    )
-                }
-                .tint(state.antiSleepState.isActive ? .green : nil)
-                .help("スリープ防止を切り替え")
-            }
+    }
+
+    private func quickIconBadge(symbol: String, tint: Color) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(tint.opacity(0.14))
+                .frame(width: 26, height: 26)
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
         }
     }
 
@@ -223,12 +283,21 @@ private struct PerformanceMonitorPane: View {
                 )
                 .padding(.vertical, 2)
             } header: {
-                HStack {
+                HStack(spacing: 8) {
                     Text("パフォーマンス")
                     Spacer()
                     Text(performanceHeadline)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                    Button {
+                        state.refreshHeavyDashboardData(forcePowerlog: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("バッテリー履歴とアプリ別エネルギーを再集計")
                 }
             }
 
@@ -274,16 +343,6 @@ private struct PerformanceMonitorPane: View {
             }
         }
         .formStyle(.grouped)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    state.refreshHeavyDashboardData(forcePowerlog: true)
-                } label: {
-                    Label("最新に更新", systemImage: "arrow.clockwise")
-                }
-                .help("バッテリー履歴とアプリ別エネルギーを再集計")
-            }
-        }
     }
 
     private var performanceHeadline: String {
@@ -824,6 +883,14 @@ private struct MenuBarDrawerPane: View {
                     if state.drawerBusy {
                         ProgressView().controlSize(.small)
                     }
+                    Button {
+                        state.refreshDrawerList()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("一覧を再読み込み")
                     Button("すべて戻す") {
                         state.restoreAllDrawerIcons()
                     }
@@ -902,16 +969,6 @@ private struct MenuBarDrawerPane: View {
             }
         }
         .formStyle(.grouped)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    state.refreshDrawerList()
-                } label: {
-                    Label("一覧を更新", systemImage: "arrow.clockwise")
-                }
-                .help("メニューバーアイコンの一覧を再読み込み")
-            }
-        }
     }
 }
 
