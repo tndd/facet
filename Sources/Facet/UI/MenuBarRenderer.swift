@@ -88,7 +88,8 @@ enum MenuBarRenderer {
     static func expandedImage(snapshot: Snapshot, antiSleepActive: Bool, dark: Bool) -> NSImage {
         let values = percentages(snapshot)
         let image = NSImage(size: metricsSize, flipped: false) { _ in
-            let baseForeground: NSColor = dark ? .white : .black
+            // Always render crisp white foreground (matching Dark Mode) in Expanded Mode so it stays legible over dark wallpapers in Light Mode too
+            let baseForeground: NSColor = .white
             let textColor: NSColor = antiSleepActive ? .facetAntiSleepActive : baseForeground
             let labelColor: NSColor = antiSleepActive
                 ? NSColor.facetAntiSleepActive.withAlphaComponent(0.92)
