@@ -258,8 +258,14 @@ public final class Sampler {
         }
 
         var watts: Double?
-        if let mv = (props["Voltage"] as? NSNumber)?.doubleValue,
-           let ampNum = props["InstantAmperage"] as? NSNumber {
+        // Prefer Apple Silicon `PowerTelemetryData["SystemLoad"]` (mW): gives true system consumption
+        // even when plugged into AC or held at a charge limit (e.g. AlDente) where battery current is 0 mA.
+        if let telemetry = props["PowerTelemetryData"] as? [String: Any],
+           let sysLoadMw = (telemetry["SystemLoad"] as? NSNumber)?.doubleValue,
+           sysLoadMw.isFinite, sysLoadMw >= 50.0, sysLoadMw < 200_000.0 {
+            watts = sysLoadMw / 1000.0
+        } else if let mv = (props["Voltage"] as? NSNumber)?.doubleValue,
+                  let ampNum = props["InstantAmperage"] as? NSNumber {
             let signedMa = Int64(bitPattern: ampNum.uint64Value)
             let w = abs(mv * Double(signedMa)) / 1_000_000.0
             if w.isFinite && w >= 0.05 && w < 200.0 {

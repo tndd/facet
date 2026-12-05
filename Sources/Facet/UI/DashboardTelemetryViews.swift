@@ -650,7 +650,7 @@ struct BatteryLongevitySectionView: View {
     private var powerStateDetail: String {
         guard let b = battery else { return "デスクトップ" }
         if let w = b.powerWatts {
-            return b.charging ? String(format: "+%.1f W 給電", w) : String(format: "現在 %.1f W", w)
+            return String(format: "消費 %.1f W", w)
         }
         return b.pluggedIn ? "ACアダプタ" : "バッテリー駆動"
     }

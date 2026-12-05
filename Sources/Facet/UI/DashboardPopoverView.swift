@@ -482,28 +482,22 @@ final class DashboardPopoverView: FlippedNSView {
             )
             : "—"
 
-        let pwrRow: CompactMetricsBarsView.RowData
-        if let watts = snapshot.battery?.powerWatts {
-            let pColor: NSColor
+        let pwrWatts = snapshot.battery?.powerWatts
+        let pColor: NSColor
+        if let watts = pwrWatts {
             if watts > 15 { pColor = .systemRed }
             else if watts > 10 { pColor = .systemOrange }
             else if watts > 6 { pColor = .systemBlue }
             else { pColor = Self.pwrTint }
-            pwrRow = .init(
-                label: "消費電力",
-                valueText: String(format: "%.1f W", watts),
-                fraction: min(1.0, watts / 20.0),
-                tint: pColor
-            )
         } else {
-            let lvl = snapshot.battery?.level ?? 0
-            pwrRow = .init(
-                label: "バッテリー",
-                valueText: snapshot.battery.map { String(format: "%.0f%%", $0.level * 100) } ?? "—",
-                fraction: lvl,
-                tint: Self.pwrTint
-            )
+            pColor = Self.pwrTint
         }
+        let pwrRow = CompactMetricsBarsView.RowData(
+            label: "消費電力",
+            valueText: pwrWatts.map { String(format: "%.1f W", $0) } ?? "—",
+            fraction: pwrWatts.map { min(1.0, $0 / 20.0) } ?? 0,
+            tint: pColor
+        )
 
         metricsBars.rows = [
             .init(label: "CPU", valueText: snapshot.cpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: cpuVal, tint: Self.cpuTint),
