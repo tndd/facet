@@ -383,7 +383,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
 /// Control Center–styled compact click popover:
 /// Compact horizontal bars (no dots) + 24h Battery & Screen-On charts (click -> Performance tab) + capsule footer toggles.
 final class DashboardPopoverView: FlippedNSView {
-    static let size = NSSize(width: 282, height: 396)
+    static let size = NSSize(width: 282, height: 371)
 
     private let effect = NSVisualEffectView()
     private let titleLabel = NSTextField(labelWithString: "Facet")
@@ -404,7 +404,6 @@ final class DashboardPopoverView: FlippedNSView {
     private static let cpuTint = NSColor(calibratedRed: 0.169, green: 0.702, blue: 0.753, alpha: 1.0)
     private static let gpuTint = NSColor(calibratedRed: 0.388, green: 0.400, blue: 0.945, alpha: 1.0)
     private static let memTint = NSColor(calibratedRed: 0.878, green: 0.569, blue: 0.271, alpha: 1.0)
-    private static let pwrTint = NSColor(calibratedRed: 0.133, green: 0.773, blue: 0.545, alpha: 1.0)
 
     init() {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
@@ -457,13 +456,13 @@ final class DashboardPopoverView: FlippedNSView {
         titleLabel.frame = NSRect(x: 13, y: 11, width: 140, height: 16)
         settingsButton.frame = NSRect(x: bounds.width - 32, y: 7, width: 24, height: 24)
 
-        metricsSurface.frame = NSRect(x: 10, y: 34, width: bounds.width - 20, height: 114)
+        metricsSurface.frame = NSRect(x: 10, y: 34, width: bounds.width - 20, height: 89)
         metricsBars.frame = metricsSurface.bounds
 
-        chartSurface.frame = NSRect(x: 10, y: 156, width: bounds.width - 20, height: 192)
+        chartSurface.frame = NSRect(x: 10, y: 131, width: bounds.width - 20, height: 192)
         dualChart.frame = chartSurface.bounds
 
-        let pillY: CGFloat = 356
+        let pillY: CGFloat = 331
         let pillH: CGFloat = 30
         antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
         drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
@@ -482,28 +481,10 @@ final class DashboardPopoverView: FlippedNSView {
             )
             : "—"
 
-        let pwrWatts = snapshot.battery?.powerWatts
-        let pColor: NSColor
-        if let watts = pwrWatts {
-            if watts > 15 { pColor = .systemRed }
-            else if watts > 10 { pColor = .systemOrange }
-            else if watts > 6 { pColor = .systemBlue }
-            else { pColor = Self.pwrTint }
-        } else {
-            pColor = Self.pwrTint
-        }
-        let pwrRow = CompactMetricsBarsView.RowData(
-            label: "消費電力",
-            valueText: pwrWatts.map { String(format: "%.1f W", $0) } ?? "—",
-            fraction: pwrWatts.map { min(1.0, $0 / 20.0) } ?? 0,
-            tint: pColor
-        )
-
         metricsBars.rows = [
             .init(label: "CPU", valueText: snapshot.cpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: cpuVal, tint: Self.cpuTint),
             .init(label: "GPU", valueText: snapshot.gpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: gpuVal, tint: Self.gpuTint),
-            .init(label: "メモリ", valueText: memText, fraction: memFrac, tint: Self.memTint),
-            pwrRow
+            .init(label: "メモリ", valueText: memText, fraction: memFrac, tint: Self.memTint)
         ]
 
         dualChart.available = snapshot.battery != nil
