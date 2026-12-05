@@ -75,9 +75,11 @@ final class SystemActions {
             let setTheme = unsafeBitCast(setSym, to: SLSSetAppearanceFn.self)
             let currentlyDark = getTheme()
             setTheme(!currentlyDark)
-            return
+            if getTheme() != currentlyDark {
+                return
+            }
         }
-        // Fallback via AppleScript if SkyLight symbol unavailable
+        // Fallback via AppleScript if SkyLight symbol unavailable or did not flip
         DispatchQueue.global(qos: .userInitiated).async {
             _ = ShellCommand.run("/usr/bin/osascript", [
                 "-e", "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode"

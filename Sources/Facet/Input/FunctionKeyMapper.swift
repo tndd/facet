@@ -14,18 +14,18 @@ final class FunctionKeyMapper {
     }
 
     private static let table: [TopRowEntry] = [
-        TopRowEntry(virtualKeyCode: 122, hidFKey: 0x70000003A, mediaUsages: [0xC00000070]),                   // F1 (Brightness -)
-        TopRowEntry(virtualKeyCode: 120, hidFKey: 0x70000003B, mediaUsages: [0xC0000006F]),                   // F2 (Brightness +)
-        TopRowEntry(virtualKeyCode: 99,  hidFKey: 0x70000003C, mediaUsages: [0xFF0100000010]),                // F3 (Mission Control)
-        TopRowEntry(virtualKeyCode: 118, hidFKey: 0x70000003D, mediaUsages: [0xFF0100000021, 0xC00000221]),   // F4 (Spotlight)
-        TopRowEntry(virtualKeyCode: 96,  hidFKey: 0x70000003E, mediaUsages: [0xC000000CF]),                   // F5 (Dictation)
-        TopRowEntry(virtualKeyCode: 97,  hidFKey: 0x70000003F, mediaUsages: [0xFF010000009B]),                // F6 (Do Not Disturb)
-        TopRowEntry(virtualKeyCode: 98,  hidFKey: 0x700000040, mediaUsages: [0xC000000B4]),                   // F7 (Rewind)
-        TopRowEntry(virtualKeyCode: 100, hidFKey: 0x700000041, mediaUsages: [0xC000000CD]),                   // F8 (Play/Pause)
-        TopRowEntry(virtualKeyCode: 101, hidFKey: 0x700000042, mediaUsages: [0xC000000B3]),                   // F9 (Fast Forward)
-        TopRowEntry(virtualKeyCode: 109, hidFKey: 0x700000043, mediaUsages: [0xC000000E2]),                   // F10 (Mute)
-        TopRowEntry(virtualKeyCode: 103, hidFKey: 0x700000044, mediaUsages: [0xC000000EA]),                   // F11 (Vol -)
-        TopRowEntry(virtualKeyCode: 111, hidFKey: 0x700000045, mediaUsages: [0xC000000E9])                    // F12 (Vol +)
+        TopRowEntry(virtualKeyCode: 122, hidFKey: 0x70000003A, mediaUsages: [0xFF00000005, 0xC00000070]),      // F1 (Brightness -)
+        TopRowEntry(virtualKeyCode: 120, hidFKey: 0x70000003B, mediaUsages: [0xFF00000004, 0xC0000006F]),      // F2 (Brightness +)
+        TopRowEntry(virtualKeyCode: 99,  hidFKey: 0x70000003C, mediaUsages: [0xFF0100000010]),                 // F3 (Mission Control)
+        TopRowEntry(virtualKeyCode: 118, hidFKey: 0x70000003D, mediaUsages: [0xFF0100000021, 0xC00000221]),    // F4 (Spotlight)
+        TopRowEntry(virtualKeyCode: 96,  hidFKey: 0x70000003E, mediaUsages: [0xC000000CF]),                    // F5 (Dictation)
+        TopRowEntry(virtualKeyCode: 97,  hidFKey: 0x70000003F, mediaUsages: [0x10000009B, 0xC0000009B, 0xFF010000009B]), // F6 (Do Not Disturb / Focus)
+        TopRowEntry(virtualKeyCode: 98,  hidFKey: 0x700000040, mediaUsages: [0xC000000B4]),                    // F7 (Rewind)
+        TopRowEntry(virtualKeyCode: 100, hidFKey: 0x700000041, mediaUsages: [0xC000000CD]),                    // F8 (Play/Pause)
+        TopRowEntry(virtualKeyCode: 101, hidFKey: 0x700000042, mediaUsages: [0xC000000B3]),                    // F9 (Fast Forward)
+        TopRowEntry(virtualKeyCode: 109, hidFKey: 0x700000043, mediaUsages: [0xC000000E2]),                    // F10 (Mute)
+        TopRowEntry(virtualKeyCode: 103, hidFKey: 0x700000044, mediaUsages: [0xC000000EA]),                    // F11 (Vol -)
+        TopRowEntry(virtualKeyCode: 111, hidFKey: 0x700000045, mediaUsages: [0xC000000E9])                     // F12 (Vol +)
     ]
 
     private static let kbdBacklightDownHID: UInt64 = 0xFF00000009
