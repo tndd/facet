@@ -176,8 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         } else {
             updatePopoverData()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSRunningApplication.current.activate(options: [.activateAllWindows])
-            NSApp.activate()
+            // Make ONLY the popover window key — do NOT call activateAllWindows,
+            // otherwise a background settingsWindow would unexpectedly jump to the front!
+            popover.contentViewController?.view.window?.makeKey()
         }
     }
 

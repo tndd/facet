@@ -7,11 +7,23 @@ class FlippedNSView: NSView {
 
 final class CardSurfaceView: FlippedNSView {
     var solidBackground = false { didSet { needsDisplay = true } }
-    var isClickable = false
+    var isClickable = false { didSet { window?.invalidateCursorRects(for: self) } }
     var onClick: (() -> Void)?
 
     private var isHovered = false { didSet { needsDisplay = true } }
+    private var isPressed = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        isClickable
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isClickable {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -28,15 +40,30 @@ final class CardSurfaceView: FlippedNSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        if isClickable { isHovered = true; NSCursor.pointingHand.push() }
+        if isClickable { isHovered = true }
     }
     override func mouseExited(with event: NSEvent) {
-        if isClickable && isHovered { isHovered = false; NSCursor.pop() }
+        isHovered = false
+        isPressed = false
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard isClickable else {
+            super.mouseDown(with: event)
+            return
+        }
+        isPressed = true
     }
     override func mouseUp(with event: NSEvent) {
-        guard isClickable else { return }
+        guard isClickable else {
+            super.mouseUp(with: event)
+            return
+        }
+        let wasPressed = isPressed
+        isPressed = false
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
-        if inside { onClick?() }
+        if wasPressed && inside {
+            onClick?()
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -75,6 +102,8 @@ final class ControlCenterPillButton: FlippedNSView {
     private var isHovered = false { didSet { needsDisplay = true } }
     private var isPressed = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -171,6 +200,9 @@ final class CompactMetricsBarsView: FlippedNSView {
 
     var rows: [RowData] = [] { didSet { needsDisplay = true } }
 
+    /// Pass clicks straight through to the parent clickable CardSurfaceView.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     override func draw(_ dirtyRect: NSRect) {
         let padX: CGFloat = 11
         let topPad: CGFloat = 9
@@ -229,6 +261,9 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
     var screenOnHours: [ScreenOnHourBucket] = [] { didSet { needsDisplay = true } }
     var available = true { didSet { needsDisplay = true } }
     var now = Date()
+
+    /// Pass clicks straight through to the parent clickable CardSurfaceView.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
         let padLeft: CGFloat = 10
