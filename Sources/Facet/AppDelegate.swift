@@ -10,10 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let dashboardView = DashboardPopoverView()
     private var settingsWindow: NSWindow?
     private var appearanceObservation: NSKeyValueObservation?
+    private var localShortcutMonitor: Any?
     private var isTerminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        setupMainMenuAndShortcuts()
 
         setupPopover()
         state.onConfigChanged = { [weak self] cfg in
@@ -212,6 +214,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         statusItem?.menu = menu
         anchor.performClick(nil)
         statusItem?.menu = nil
+    }
+
+    // MARK: - Window-Scoped Shortcuts (Cmd+W to close, Cmd+Q to quit — ONLY when menu window is open)
+    private func setupMainMenuAndShortcuts() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Facet")
+        let quitItem = NSMenuItem(title: "Facet を終了", action: #selector(handleQuitShortcut(_:)), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "ファイル")
+        let closeItem = NSMenuItem(title: "ウィンドウを閉じる", action: #selector(handleCloseWindowShortcut(_:)), keyEquivalent: "w")
+        closeItem.target = self
+        fileMenu.addItem(closeItem)
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        NSApp.mainMenu = mainMenu
+
+        // Local monitor guarantees Cmd+W / Cmd+Q work reliably in .accessory (LSUIElement) windows
+        // and works identically in both EISUU and KANA input modes, strictly gated to when settingsWindow is open.
+        localShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            guard self.state.capturingRuleID == nil else { return event }
+            guard let win = self.settingsWindow, win.isVisible else { return event }
+            let isInSettingsWindow = (event.window === win) || (event.window?.sheetParent === win)
+            guard isInSettingsWindow else { return event }
+
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            guard mods == .command else { return event }
+
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if key == "w" || event.keyCode == 13 {
+                if let sheet = event.window, sheet.sheetParent === win {
+                    win.endSheet(sheet)
+                } else {
+                    win.performClose(nil)
+                }
+                return nil
+            }
+            if key == "q" || event.keyCode == 12 {
+                NSApp.terminate(nil)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private var isSettingsWindowFocused: Bool {
+        guard let win = settingsWindow, win.isVisible else { return false }
+        return NSApp.keyWindow === win || NSApp.keyWindow?.sheetParent === win
+    }
+
+    @objc private func handleCloseWindowShortcut(_ sender: Any?) {
+        guard isSettingsWindowFocused, let win = settingsWindow else { return }
+        if let keyWin = NSApp.keyWindow, keyWin.sheetParent === win {
+            win.endSheet(keyWin)
+        } else {
+            win.performClose(nil)
+        }
+    }
+
+    @objc private func handleQuitShortcut(_ sender: Any?) {
+        guard isSettingsWindowFocused else { return }
+        NSApp.terminate(nil)
     }
 
     @objc private func menuOpenSettings() { openSettingsWindow(tab: nil) }
