@@ -69,6 +69,13 @@ do {
     let mvLines = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.1, config: cfg)
     check(!mvLines.consumeEvent && mvLines.unitMode == .byLines && mvLines.verticalDelta == -3.0, "By Lines mode produces -3 lines")
 
+    // Gecko (Zen Browser / Firefox) automatically adapts By Lines -> crisp By Pixels (~24 px/line)
+    check(ScrollProcessor.isGeckoBundleID("app.zen-browser.zen"), "Zen Browser detected as Gecko")
+    check(ScrollProcessor.isGeckoBundleID("org.mozilla.firefox"), "Firefox detected as Gecko")
+    check(!ScrollProcessor.isGeckoBundleID("com.apple.Safari"), "Safari not detected as Gecko")
+    let mvGecko = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.15, config: cfg, targetIsGecko: true)
+    check(!mvGecko.consumeEvent && mvGecko.unitMode == .byPixels && mvGecko.verticalDelta == -72.0, "Gecko adapts 3 lines -> -72 px continuous")
+
     // By Pixels mode
     cfg.scrollUnitMode = .byPixels
     cfg.scrollPixels = 40.0

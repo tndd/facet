@@ -28,6 +28,8 @@ final class InputEngine {
     private var runLoopSource: CFRunLoopSource?
     private var bypassForDrawer = false
     private var captureHandler: ((UInt16) -> Void)?
+    private var frontmostIsGecko = false
+    private var appActivationObserver: NSObjectProtocol?
 
     // Hover move/resize state (modifier + mouse move without clicking)
     private var currentHoverIntent: HoverIntent = .none
@@ -113,6 +115,20 @@ final class InputEngine {
 
         guard let tap else { return false }
         eventTap = tap
+
+        // Track frontmost app via notification (O(1) bool read in CGEventTap, zero per-scroll IPC)
+        updateFrontmostGeckoFlag(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        if appActivationObserver == nil {
+            appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self?.updateFrontmostGeckoFlag(app?.bundleIdentifier)
+            }
+        }
+
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         runLoopSource = source
         if let source {
@@ -131,6 +147,10 @@ final class InputEngine {
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             runLoopSource = nil
+        }
+        if let obs = appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appActivationObserver = nil
         }
         windowController.endDrag()
         currentHoverIntent = .none
@@ -397,6 +417,13 @@ final class InputEngine {
         )
     }
 
+    private func updateFrontmostGeckoFlag(_ bundleID: String?) {
+        let isGecko = ScrollProcessor.isGeckoBundleID(bundleID)
+        lock.lock()
+        frontmostIsGecko = isGecko
+        lock.unlock()
+    }
+
     // MARK: - 4. LinearMouse Scroll Modes (By Lines / By Pixels / Multiplier) & Horizontal Spaces
     private func handleScrollWheel(event: CGEvent, config: AppConfig, now: TimeInterval) -> Unmanaged<CGEvent>? {
         let scrollPhase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
@@ -404,6 +431,10 @@ final class InputEngine {
         // LinearMouse method: Trackpad/Magic Mouse gesture scrolls ALWAYS carry non-zero scrollPhase or momentumPhase.
         // External mice (including smooth/continuous thumb wheels like Logitech MX Master) carry phase == 0 & momentum == 0!
         let isTrackpad = (scrollPhase != 0 || momentumPhase != 0)
+
+        lock.lock()
+        let isGecko = frontmostIsGecko
+        lock.unlock()
 
         let intY = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
         let fixedY = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
@@ -420,7 +451,8 @@ final class InputEngine {
             deltaY: deltaY,
             deltaX: deltaX,
             now: now,
-            config: config.scroll
+            config: config.scroll,
+            targetIsGecko: isGecko
         )
 
         switch result.trigger {

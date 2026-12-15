@@ -21,12 +21,26 @@ public final class ScrollProcessor {
 
     public init() {}
 
+    /// Identifies Firefox / Gecko-based browsers (Zen Browser, Firefox, Waterfox, Floorp, LibreWolf, etc.)
+    /// whose macOS Cocoa scroll handler (`nsChildView.mm`) ignores `PointDelta` and crawls under discrete `.byLines` events.
+    public static func isGeckoBundleID(_ bundleID: String?) -> Bool {
+        guard let id = bundleID?.lowercased(), !id.isEmpty else { return false }
+        return id.hasPrefix("app.zen-browser.")
+            || id.hasPrefix("org.mozilla.firefox")
+            || id.hasPrefix("org.mozilla.nightly")
+            || id.hasPrefix("org.mozilla.librewolf")
+            || id.hasPrefix("net.waterfox.")
+            || id.hasPrefix("com.floorp.")
+            || id == "org.torproject.torbrowser"
+    }
+
     public func process(
         isContinuousTrackpad: Bool,
         deltaY: Double,
         deltaX: Double,
         now: TimeInterval,
-        config: ScrollConfig
+        config: ScrollConfig,
+        targetIsGecko: Bool = false
     ) -> ProcessedScroll {
         if isContinuousTrackpad {
             return ProcessedScroll(
@@ -71,25 +85,38 @@ public final class ScrollProcessor {
             return 0.0
         }
 
+        let outMode: ScrollUnitMode
         let outY: Double
         let outX: Double
         switch config.scrollUnitMode {
         case .byLines:
             let lines = max(1.0, min(15.0, config.scrollLines))
-            outY = unitDirection(deltaY) * signY * lines
-            outX = unitDirection(deltaX) * signX * lines
+            if targetIsGecko {
+                // Convert discrete lines into precise pixels (~24 px/line) so Gecko/Zen Browser uses its
+                // smooth high-precision `scrollingDeltaY` path at the exact same speed as Chromium/Safari.
+                let px = lines * 24.0
+                outMode = .byPixels
+                outY = unitDirection(deltaY) * signY * px
+                outX = unitDirection(deltaX) * signX * px
+            } else {
+                outMode = .byLines
+                outY = unitDirection(deltaY) * signY * lines
+                outX = unitDirection(deltaX) * signX * lines
+            }
         case .byPixels:
             let pixels = max(6.0, min(200.0, config.scrollPixels))
+            outMode = .byPixels
             outY = unitDirection(deltaY) * signY * pixels
             outX = unitDirection(deltaX) * signX * pixels
         case .multiplier:
             let speed = max(0.2, min(6.0, config.mouseScrollSpeed))
+            outMode = .multiplier
             outY = deltaY * signY * speed
             outX = deltaX * signX * speed
         }
 
         return ProcessedScroll(
-            unitMode: config.scrollUnitMode,
+            unitMode: outMode,
             verticalDelta: outY,
             horizontalDelta: outX,
             trigger: .none,
