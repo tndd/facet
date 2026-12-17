@@ -356,7 +356,7 @@ struct MenuBarModePreviewCard: View {
     private var subtitle: String {
         switch mode {
         case .hidden: return "Alfred から開く"
-        case .singleIcon: return "ひし形シンボル"
+        case .singleIcon: return "コンソールアイコン"
         case .expanded: return "CPU・GPU・RAM"
         }
     }
@@ -451,9 +451,8 @@ struct MenuBarModePreviewCard: View {
         case .hidden:
             EmptyView()
         case .singleIcon:
-            FacetFourDiamondShape()
-                .fill(activeColor)
-                .frame(width: 13, height: 10)
+            FacetConsoleMenuBarGlyph(tint: activeColor)
+                .frame(width: 13, height: 11)
         case .expanded:
             HStack(spacing: 3) {
                 miniBar(height: 7, color: .blue)
@@ -474,32 +473,28 @@ struct MenuBarModePreviewCard: View {
     }
 }
 
-/// Vector silhouette of the 4 isometric rhombuses matching MenuBarRenderer.diamondIcon
-struct FacetFourDiamondShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let cx = rect.midX
-        let cy = rect.midY
-        let rx = rect.width * 0.19
-        let ry = rect.height * 0.16
-        let ox = rect.width * 0.225
-        let oy = rect.height * 0.195
+/// Miniature M-2 Framed Console glyph matching MenuBarRenderer.diamondIcon
+struct FacetConsoleMenuBarGlyph: View {
+    let tint: Color
 
-        let centers: [(CGFloat, CGFloat)] = [
-            (cx, cy - oy),
-            (cx - ox, cy),
-            (cx + ox, cy),
-            (cx, cy + oy)
-        ]
-
-        for (dx, dy) in centers {
-            path.move(to: CGPoint(x: dx, y: dy - ry))
-            path.addLine(to: CGPoint(x: dx + rx, y: dy))
-            path.addLine(to: CGPoint(x: dx, y: dy + ry))
-            path.addLine(to: CGPoint(x: dx - rx, y: dy))
-            path.closeSubpath()
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                .strokeBorder(tint, lineWidth: 1.0)
+            VStack(alignment: .leading, spacing: 1.4) {
+                barRow(width: 5.0)
+                barRow(width: 3.2)
+                barRow(width: 6.8)
+            }
+            .padding(.horizontal, 2.2)
         }
-        return path
+    }
+
+    private func barRow(width: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(tint.opacity(0.26)).frame(width: 8.2, height: 1.2)
+            Capsule().fill(tint).frame(width: width, height: 1.2)
+        }
     }
 }
 

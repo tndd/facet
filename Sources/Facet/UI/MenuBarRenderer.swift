@@ -25,50 +25,60 @@ func facetDrawText(
 }
 
 /// Renders:
-/// - Single Icon Mode: Isometric 4-rhombus (ひし形) glyph matching the Lv.2 AppIcon silhouette
+/// - Single Icon Mode: Framed mini console with 3 uneven meter bars (M-2, matching D-2 AppIcon)
 ///   (monochrome template when idle, emerald green when Anti-Sleep is ON)
 /// - Expanded Mode: Metrics readout ONLY (NO app icon! Text tints emerald green when Anti-Sleep is ON)
 enum MenuBarRenderer {
-    // Slightly wider horizontal aspect ratio (22x18) so the 4 isometric diamonds read clearly as rhombuses, not squares
-    static let iconSize = NSSize(width: 22, height: 18)
+    static let iconSize = NSSize(width: 20, height: 18)
     static let pairWidth: CGFloat = 38
     static let metricsSize = NSSize(width: pairWidth * 3, height: 22)
 
     static func diamondIcon(antiSleepActive: Bool, darkMenuBar: Bool, forTemplate: Bool = true) -> NSImage {
-        let image = NSImage(size: iconSize, flipped: false) { rect in
-            let cx = rect.midX
-            let cy = rect.midY
-            // Isometric wide rhombus proportions (~1.42 : 1) matching Lv.2 AppIcon tiles!
-            let rx: CGFloat = 4.15
-            let ry: CGFloat = 2.80
-            let ox: CGFloat = 4.95
-            let oy: CGFloat = 3.45
-
-            let centers: [(CGFloat, CGFloat)] = [
-                (cx, cy + oy),      // Top rhombus
-                (cx - ox, cy),      // Left rhombus
-                (cx + ox, cy),      // Right rhombus
-                (cx, cy - oy)       // Bottom rhombus
-            ]
-
-            let fillColor: NSColor
+        let image = NSImage(size: iconSize, flipped: true) { _ in
+            let fg: NSColor
             if antiSleepActive {
-                fillColor = .facetAntiSleepActive
+                fg = .facetAntiSleepActive
             } else if forTemplate {
-                fillColor = .black
+                fg = .black
             } else {
-                fillColor = darkMenuBar ? .white : .black
+                fg = darkMenuBar ? .white : .black
             }
 
-            fillColor.setFill()
-            for (dx, dy) in centers {
-                let path = NSBezierPath()
-                path.move(to: NSPoint(x: dx, y: dy + ry))
-                path.line(to: NSPoint(x: dx + rx, y: dy))
-                path.line(to: NSPoint(x: dx, y: dy - ry))
-                path.line(to: NSPoint(x: dx - rx, y: dy))
-                path.close()
-                path.fill()
+            // Outer rounded console bezel (M-2)
+            let framePath = NSBezierPath(
+                roundedRect: NSRect(x: 1.5, y: 2.0, width: 17.0, height: 14.0),
+                xRadius: 3.4,
+                yRadius: 3.4
+            )
+            framePath.lineWidth = 1.35
+            fg.setStroke()
+            framePath.stroke()
+
+            // 3 uneven horizontal meter bars (CPU / GPU / Memory) with subtle guide tracks
+            let bars: [(y: CGFloat, activeW: CGFloat)] = [
+                (5.0,  7.2),
+                (8.15, 4.6),
+                (11.3, 9.8)
+            ]
+            let trackX: CGFloat = 4.2
+            let trackW: CGFloat = 11.6
+            let barH: CGFloat = 1.7
+            let barR: CGFloat = barH / 2.0
+
+            for bar in bars {
+                fg.withAlphaComponent(0.26).setFill()
+                NSBezierPath(
+                    roundedRect: NSRect(x: trackX, y: bar.y, width: trackW, height: barH),
+                    xRadius: barR,
+                    yRadius: barR
+                ).fill()
+
+                fg.setFill()
+                NSBezierPath(
+                    roundedRect: NSRect(x: trackX, y: bar.y, width: bar.activeW, height: barH),
+                    xRadius: barR,
+                    yRadius: barR
+                ).fill()
             }
             return true
         }
