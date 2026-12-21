@@ -1033,7 +1033,14 @@ private struct GeneralPane: View {
     @State private var showResetConfirm = false
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        // The build scripts stamp CFBundleVersion with "<commit count>.<short hash>"
+        // so the exact running build can be told apart; the legacy "1" carries nothing.
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+           !build.isEmpty, build != "1" {
+            return "\(short) (\(build))"
+        }
+        return short
     }
 
     var body: some View {
