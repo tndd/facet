@@ -342,6 +342,19 @@ private struct PerformanceMonitorPane: View {
             } header: {
                 Text("アプリ別エネルギー消費")
             }
+
+            // Section 5: Sleep Diagnosis (idle drain + preventers + wake history)
+            Section {
+                SleepDiagnosisCardView(
+                    summary: state.batterySummary,
+                    preventers: state.sleepPreventers,
+                    diagnosis: state.sleepDiagnosis,
+                    isRunning: state.sleepDiagnosisRunning,
+                    onRunDiagnosis: { state.runSleepDiagnosis() }
+                )
+            } header: {
+                Text("スリープ診断")
+            }
         }
         .formStyle(.grouped)
     }
@@ -1033,7 +1046,14 @@ private struct GeneralPane: View {
     @State private var showResetConfirm = false
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        // The build scripts stamp CFBundleVersion with "<commit count>.<short hash>"
+        // so the exact running build can be told apart; the legacy "1" carries nothing.
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+           !build.isEmpty, build != "1" {
+            return "\(short) (\(build))"
+        }
+        return short
     }
 
     var body: some View {

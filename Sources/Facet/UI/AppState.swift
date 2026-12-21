@@ -68,6 +68,9 @@ final class AppState: ObservableObject {
     @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
     @Published var appEnergyTotalJoules: Double = 0
+    @Published var sleepPreventers: [SleepPreventer] = []
+    @Published var sleepDiagnosis: SleepLogSummary?
+    @Published var sleepDiagnosisRunning: Bool = false
     @Published var energyWindowHours: Double = 12.0 {
         didSet {
             if energyWindowHours != oldValue {
@@ -423,8 +426,33 @@ final class AppState: ObservableObject {
 
     func refreshHeavyDashboardData(forcePowerlog: Bool) {
         refreshTopMemoryProcesses()
+        refreshSleepPreventers()
         if forcePowerlog || appEnergyItems.isEmpty || Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
             refreshPowerlogData(includeBatteryBackfill: true)
+        }
+    }
+
+    /// `pmset -g assertions` is cheap, so current sleep preventers ride the regular refresh.
+    private func refreshSleepPreventers() {
+        samplerQueue.async { [weak self] in
+            let preventers = SleepDiagnostics.readPreventers()
+            DispatchQueue.main.async {
+                self?.sleepPreventers = preventers
+            }
+        }
+    }
+
+    /// `pmset -g log` is tens of MB, so the wake-history diagnosis runs only on demand.
+    func runSleepDiagnosis() {
+        guard !sleepDiagnosisRunning else { return }
+        sleepDiagnosisRunning = true
+        samplerQueue.async { [weak self] in
+            let summary = SleepDiagnostics.readLogSummary(now: Date(), hours: 24.0)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sleepDiagnosis = summary
+                self.sleepDiagnosisRunning = false
+            }
         }
     }
 

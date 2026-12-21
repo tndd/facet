@@ -132,7 +132,26 @@ do {
     let filled = BatteryHistory.bucketsFilled(mockSamples, now: now)
     check(filled.count >= 20, "bucketsFilled interpolates smoothly across sleep DarkWake gaps")
     let summary = BatteryHistory.summarize(mockSamples, lastChargedDate: now.addingTimeInterval(-20 * 3600), lastChargedPercent: 80, now: now)
-    check(summary.sleepDrainPercent == 3 && summary.sleepRatingLabel == "良好", "Sleep drain summary accurately calculates -3% and 良好 rating")
+    check(summary.sleepDrainPercent == 10 && summary.sleepRatingLabel == "標準", "Sleep drain summary counts the drop up to the wake sample (-10%, not just sleep-tagged points)")
+
+    // Sparse sleep: a single sleep-tagged sample, then the wake observation hours later.
+    // The whole drop sits between them and must still be counted.
+    let sparseSummary = BatteryHistory.summarize([
+        BatterySample(date: now.addingTimeInterval(-9 * 3600), level: 1.00, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.90, charging: false, isSleep: false)
+    ], now: now)
+    check(sparseSummary.sleepDrainPercent == 10, "Sleep drain summary counts a sparse sleep run ending at the wake sample")
+
+    // Selection is by drain, not duration: a long mild run must not mask a shorter heavy one.
+    let maskedSummary = BatteryHistory.summarize([
+        BatterySample(date: now.addingTimeInterval(-20 * 3600), level: 0.80, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-13 * 3600), level: 0.79, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-12.5 * 3600), level: 0.79, charging: false, isSleep: false),
+        BatterySample(date: now.addingTimeInterval(-6 * 3600), level: 0.79, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-2.5 * 3600), level: 0.78, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.73, charging: false, isSleep: false)
+    ], now: now)
+    check(maskedSummary.sleepDrainPercent == 6, "Sleep drain summary picks the largest drain, not the longest run")
 
     // pmset -g log fallback parser
     let samplePmset = """
@@ -173,6 +192,60 @@ do {
     check(sOn.confirmedFull && backend.sleepDisabled && backend.idle, "ProtectionSwitch ON activates idle & lid protection")
     let sOff = sw.setEnabled(false)
     check(!sOff.enabled && !backend.sleepDisabled && !backend.idle && !backend.recovery, "ProtectionSwitch OFF restores clean state")
+}
+
+// 7. SleepDiagnostics parsers (pmset assertions & log)
+do {
+    let assertionsSample = """
+    2026-12-21 13:03:10 +0900
+    Assertion status system-wide:
+       PreventUserIdleSystemSleep     1
+    Listed by owning process:
+       pid 558(bluetoothd): [0x00073b7f0001a4a7] 00:00:09 PreventUserIdleSystemSleep named: "com.apple.BTStack"
+       pid 509(powerd): [0x000732200001a2a3] 00:40:07 PreventUserIdleSystemSleep named: "Powerd - Prevent sleep while display is on"
+       pid 566(WindowServer): [0x0006a8ea0009a677] 00:00:00 UserIsActive named: "com.apple.iohideventsystem.queue.tickle"
+    No kernel assertions.
+    """
+    let preventers = SleepDiagnostics.parseAssertions(assertionsSample)
+    check(preventers.count == 2, "assertions parser keeps only sleep-preventing assertions")
+    check(preventers.first?.processName == "bluetoothd" && preventers.first?.heldSeconds == 9, "assertions parser reads process & held duration")
+    check(preventers.last?.reason == "Powerd - Prevent sleep while display is on", "assertions parser reads named reason")
+
+    let logNow = DateFormatter()
+    logNow.locale = Locale(identifier: "en_US_POSIX")
+    logNow.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+    let refNow = logNow.date(from: "2026-12-21 12:30:00 +0900")!
+    let logSample = """
+    2026-12-20 23:30:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:71%) 3600 secs
+    2026-12-21 00:52:06 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:65%) 5 secs
+    2026-12-21 01:52:06 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:64%) 6 secs
+    2026-12-21 02:41:54 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to smc.70070000 wifibt SMC.OutboxNotEmpty bluetooth-pcie/ Using BATT (Charge:64%) 6 secs
+    2026-12-21 03:00:00 +0900 Wake Requests       [*process=powerd request=CSPNEvaluation deltaSecs=3653 wakeAt=2026-12-21 04:00:00] [process=dasd request=TimerPlugin deltaSecs=942 wakeAt=2026-12-21 03:15:00] [process=powerd request=UserWake deltaSecs=7200 wakeAt=2026-12-21 05:00:00]
+    2026-12-21 08:51:51 +0900 Wake                Wake from Deep Idle [CDNVA] : due to smc.70070000 lid SMC.OutboxNotEmpty/HID Activity Using BATT (Charge:62%)
+    2026-12-19 08:51:51 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:50%) 5 secs
+    """
+    let summary = SleepDiagnostics.parseLog(logSample, now: refNow, hours: 24.0)
+    check(summary.darkWakeCount == 3, "log parser counts DarkWakes inside the window only")
+    check(summary.darkWakeReasons.first?.label == "定期メンテナンス" && summary.darkWakeReasons.first?.count == 2, "log parser labels RTC maintenance DarkWakes")
+    check(summary.darkWakeReasons.last?.label == "Bluetooth", "log parser labels Bluetooth DarkWakes")
+    check(summary.fullWakeCount == 1, "log parser counts full wakes")
+    check(summary.wakeRequesters.count == 2 && summary.wakeRequesters.first?.process == "powerd", "log parser tallies wake requesters")
+    check(summary.intervals.count == 1, "log parser builds one sleep interval across DarkWakes")
+    if let iv = summary.intervals.first {
+        check(iv.startPercent == 71 && iv.endPercent == 62 && iv.drainPercent == 9, "sleep interval drain is start minus end charge")
+        check(abs(iv.durationHours - 9.36) < 0.01 && abs(iv.drainPerHour - 0.96) < 0.01, "sleep interval rate is drain per hour")
+    }
+
+    // A stretch that ends on AC is dropped (its end level includes charging),
+    // and stretches under 30 minutes are not listed.
+    let shortAndAC = """
+    2026-12-21 09:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 900 secs
+    2026-12-21 09:15:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to smc.70070000 lid Using BATT (Charge:62%)
+    2026-12-21 10:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 3600 secs
+    2026-12-21 11:00:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to Notification Using AC (Charge:75%)
+    """
+    let summary2 = SleepDiagnostics.parseLog(shortAndAC, now: refNow, hours: 24.0)
+    check(summary2.intervals.isEmpty, "log parser drops short stretches and stretches ending on AC")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")

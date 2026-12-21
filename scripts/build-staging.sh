@@ -48,6 +48,20 @@ cat > "$app_dir/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# Stamp the build from git so the running build can be told apart:
+# CFBundleVersion becomes "<commit count>.<short hash>" (e.g. "128.eacd4b4"),
+# with "+dirty" appended when the working tree has uncommitted changes.
+build_stamp="dev"
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    build_stamp="$(git rev-list --count HEAD).$(git rev-parse --short HEAD)"
+    if [[ -n "$(git status --porcelain)" ]]; then
+        build_stamp="${build_stamp}+dirty"
+    fi
+fi
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_stamp" "$app_dir/Contents/Info.plist"
+echo "▶ バージョン刻印: $build_stamp"
+
+
 signing_identity="${FACET_SIGNING_IDENTITY:-}"
 if [[ -z "$signing_identity" ]]; then
     signing_identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"MenuDrawer Local Signing"/ {print $2; exit}' || true)
