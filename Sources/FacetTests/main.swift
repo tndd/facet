@@ -153,6 +153,31 @@ do {
     ], now: now)
     check(maskedSummary.sleepDrainPercent == 6, "Sleep drain summary picks the largest drain, not the longest run")
 
+    // A single non-sleep point inside one night (an hour bucket with a brief
+    // screen-on, per the Powerlog tagging) must not split the night: the total
+    // drop is 100 -> 90 = 10%, not the largest fragment.
+    let blipSummary = BatteryHistory.summarize([
+        BatterySample(date: now.addingTimeInterval(-5 * 3600), level: 1.00, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-4 * 3600), level: 0.95, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-3 * 3600), level: 0.945, charging: false, isSleep: false),
+        BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.94, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.90, charging: false, isSleep: true)
+    ], now: now)
+    check(blipSummary.sleepDrainPercent == 10, "Sleep drain summary bridges a single non-sleep point inside a night")
+
+    // A real wake (several awake samples in a row) still splits the night:
+    // the summary reports the largest single stretch (3%), not the whole span (9%).
+    let realWakeSummary = BatteryHistory.summarize([
+        BatterySample(date: now.addingTimeInterval(-10 * 3600), level: 0.80, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-9 * 3600), level: 0.78, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-8 * 3600), level: 0.77, charging: false, isSleep: false),
+        BatterySample(date: now.addingTimeInterval(-7 * 3600), level: 0.74, charging: false, isSleep: false),
+        BatterySample(date: now.addingTimeInterval(-6 * 3600), level: 0.74, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.72, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.71, charging: false, isSleep: false)
+    ], now: now)
+    check(realWakeSummary.sleepDrainPercent == 3, "Sleep drain summary does not bridge a real wake")
+
     // pmset -g log fallback parser
     let samplePmset = """
     2026-12-04 20:06:24 +0900 DarkWake\tUsing BATT (Charge:53%) 15 secs
