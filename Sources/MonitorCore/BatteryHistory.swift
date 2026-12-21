@@ -164,49 +164,62 @@ public final class BatteryHistory {
             .filter { $0.date >= cutoff && $0.date <= now && $0.level.isFinite && (0...1).contains($0.level) }
             .sorted { $0.date < $1.date }
 
-        // Find the longest continuous non-charging sleep stretch in the past 24 hours
+        // Find the non-charging sleep stretch with the largest drain in the past 24 hours.
+        // A run ends at the first non-sleep sample after it (the wake boundary): battery
+        // samples are sparse during sleep, so the drop between the last sleep-tagged
+        // sample and the wake observation is usually where most of the drain sits.
+        // Counting only sleep-tagged samples discards exactly that drop. Sleep samples
+        // separated by long gaps stay in the same run for the same reason — no awake
+        // or charging sample intervened.
         var bestDuration: TimeInterval = 0
         var bestDrainPct: Int = 0
+        var bestDrainRaw: Double?
 
         var runStart: BatterySample?
-        var runLast: BatterySample?
+        var runLastSleep: BatterySample?
 
-        func commitRun() {
-            guard let start = runStart, let end = runLast else { return }
-            let dur = end.date.timeIntervalSince(start.date)
-            if dur >= 1800 && dur > bestDuration { // at least 30 min of idle/sleep
-                bestDuration = dur
-                bestDrainPct = max(0, Int(((start.level - end.level) * 100.0).rounded()))
+        func commitRun(end: BatterySample?) {
+            guard let start = runStart, let lastSleep = runLastSleep else {
+                runStart = nil
+                runLastSleep = nil
+                return
+            }
+            let endSample = end ?? lastSleep
+            let dur = endSample.date.timeIntervalSince(start.date)
+            if dur >= 1800 { // at least 30 min of idle/sleep
+                let drainRaw = (start.level - endSample.level) * 100.0
+                if bestDrainRaw == nil || drainRaw > bestDrainRaw! || (drainRaw == bestDrainRaw! && dur > bestDuration) {
+                    bestDrainRaw = drainRaw
+                    bestDuration = dur
+                    bestDrainPct = max(0, Int(drainRaw.rounded()))
+                }
             }
             runStart = nil
-            runLast = nil
+            runLastSleep = nil
         }
 
-        for i in 0..<recent.count {
-            let s = recent[i]
+        for s in recent {
             if s.charging {
-                commitRun()
+                // The first charging sample after a run is the plug-in observation:
+                // use it as the run's end while its level has not risen yet, so the
+                // drop up to plug-in is counted. Once the level has risen, fall back
+                // to the last sleep sample so charged-back level is never counted.
+                let end: BatterySample? = (runLastSleep.map { s.level <= $0.level } ?? false) ? s : nil
+                commitRun(end: end)
                 continue
             }
             if s.isSleep {
                 if runStart == nil {
                     runStart = s
-                } else if let prev = runLast, s.date.timeIntervalSince(prev.date) > 12_600 {
-                    commitRun()
-                    runStart = s
                 }
-                runLast = s
-            } else {
-                // Include the wake boundary sample as the end of the sleep run if close
-                if let prev = runLast, s.date.timeIntervalSince(prev.date) <= 4500 {
-                    runLast = s
-                }
-                commitRun()
+                runLastSleep = s
+            } else if runStart != nil {
+                commitRun(end: s)
             }
         }
-        commitRun()
+        commitRun(end: nil)
 
-        if bestDuration >= 1800 {
+        if bestDrainRaw != nil {
             let hours = bestDuration / 3600.0
             let rate = Double(bestDrainPct) / hours
             let rating: String

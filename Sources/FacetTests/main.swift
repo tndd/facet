@@ -132,7 +132,26 @@ do {
     let filled = BatteryHistory.bucketsFilled(mockSamples, now: now)
     check(filled.count >= 20, "bucketsFilled interpolates smoothly across sleep DarkWake gaps")
     let summary = BatteryHistory.summarize(mockSamples, lastChargedDate: now.addingTimeInterval(-20 * 3600), lastChargedPercent: 80, now: now)
-    check(summary.sleepDrainPercent == 3 && summary.sleepRatingLabel == "良好", "Sleep drain summary accurately calculates -3% and 良好 rating")
+    check(summary.sleepDrainPercent == 10 && summary.sleepRatingLabel == "標準", "Sleep drain summary counts the drop up to the wake sample (-10%, not just sleep-tagged points)")
+
+    // Sparse sleep: a single sleep-tagged sample, then the wake observation hours later.
+    // The whole drop sits between them and must still be counted.
+    let sparseSummary = BatteryHistory.summarize([
+        BatterySample(date: now.addingTimeInterval(-9 * 3600), level: 1.00, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.90, charging: false, isSleep: false)
+    ], now: now)
+    check(sparseSummary.sleepDrainPercent == 10, "Sleep drain summary counts a sparse sleep run ending at the wake sample")
+
+    // Selection is by drain, not duration: a long mild run must not mask a shorter heavy one.
+    let maskedSummary = BatteryHistory.summarize([
+        BatterySample(date: now.addingTimeInterval(-20 * 3600), level: 0.80, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-13 * 3600), level: 0.79, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-12.5 * 3600), level: 0.79, charging: false, isSleep: false),
+        BatterySample(date: now.addingTimeInterval(-6 * 3600), level: 0.79, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-2.5 * 3600), level: 0.78, charging: false, isSleep: true),
+        BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.73, charging: false, isSleep: false)
+    ], now: now)
+    check(maskedSummary.sleepDrainPercent == 6, "Sleep drain summary picks the largest drain, not the longest run")
 
     // pmset -g log fallback parser
     let samplePmset = """
