@@ -216,6 +216,7 @@ do {
     logNow.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
     let refNow = logNow.date(from: "2026-12-21 12:30:00 +0900")!
     let logSample = """
+    2026-12-20 23:30:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:71%) 3600 secs
     2026-12-21 00:52:06 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:65%) 5 secs
     2026-12-21 01:52:06 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:64%) 6 secs
     2026-12-21 02:41:54 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to smc.70070000 wifibt SMC.OutboxNotEmpty bluetooth-pcie/ Using BATT (Charge:64%) 6 secs
@@ -229,6 +230,22 @@ do {
     check(summary.darkWakeReasons.last?.label == "Bluetooth", "log parser labels Bluetooth DarkWakes")
     check(summary.fullWakeCount == 1, "log parser counts full wakes")
     check(summary.wakeRequesters.count == 2 && summary.wakeRequesters.first?.process == "powerd", "log parser tallies wake requesters")
+    check(summary.intervals.count == 1, "log parser builds one sleep interval across DarkWakes")
+    if let iv = summary.intervals.first {
+        check(iv.startPercent == 71 && iv.endPercent == 62 && iv.drainPercent == 9, "sleep interval drain is start minus end charge")
+        check(abs(iv.durationHours - 9.36) < 0.01 && abs(iv.drainPerHour - 0.96) < 0.01, "sleep interval rate is drain per hour")
+    }
+
+    // A stretch that ends on AC is dropped (its end level includes charging),
+    // and stretches under 30 minutes are not listed.
+    let shortAndAC = """
+    2026-12-21 09:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 900 secs
+    2026-12-21 09:15:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to smc.70070000 lid Using BATT (Charge:62%)
+    2026-12-21 10:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 3600 secs
+    2026-12-21 11:00:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to Notification Using AC (Charge:75%)
+    """
+    let summary2 = SleepDiagnostics.parseLog(shortAndAC, now: refNow, hours: 24.0)
+    check(summary2.intervals.isEmpty, "log parser drops short stretches and stretches ending on AC")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")

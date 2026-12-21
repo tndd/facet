@@ -16,6 +16,28 @@ public struct SleepPreventer: Equatable, Sendable, Identifiable {
     }
 }
 
+/// One battery sleep stretch: from entering sleep to the next full wake.
+/// DarkWakes inside the stretch do not split it.
+public struct SleepInterval: Equatable, Sendable {
+    public let start: Date
+    public let end: Date
+    public let startPercent: Int
+    public let endPercent: Int
+
+    public init(start: Date, end: Date, startPercent: Int, endPercent: Int) {
+        self.start = start
+        self.end = end
+        self.startPercent = startPercent
+        self.endPercent = endPercent
+    }
+
+    public var durationHours: Double { end.timeIntervalSince(start) / 3600.0 }
+    public var drainPercent: Int { startPercent - endPercent }
+    public var drainPerHour: Double {
+        durationHours > 0 ? Double(drainPercent) / durationHours : 0
+    }
+}
+
 /// Tallies extracted from `pmset -g log` over a window: how often the machine
 /// dark-woke, why, and who asked it to wake.
 public struct SleepLogSummary: Equatable, Sendable {
@@ -25,17 +47,21 @@ public struct SleepLogSummary: Equatable, Sendable {
     public let darkWakeReasons: [(label: String, count: Int)]
     /// (process name, count), most frequent first.
     public let wakeRequesters: [(process: String, count: Int)]
+    /// Battery sleep stretches of at least 30 minutes, oldest first.
+    public let intervals: [SleepInterval]
 
     public init(
         darkWakeCount: Int,
         fullWakeCount: Int,
         darkWakeReasons: [(label: String, count: Int)],
-        wakeRequesters: [(process: String, count: Int)]
+        wakeRequesters: [(process: String, count: Int)],
+        intervals: [SleepInterval] = []
     ) {
         self.darkWakeCount = darkWakeCount
         self.fullWakeCount = fullWakeCount
         self.darkWakeReasons = darkWakeReasons
         self.wakeRequesters = wakeRequesters
+        self.intervals = intervals
     }
 
     public static func == (lhs: SleepLogSummary, rhs: SleepLogSummary) -> Bool {
@@ -43,6 +69,7 @@ public struct SleepLogSummary: Equatable, Sendable {
             && lhs.fullWakeCount == rhs.fullWakeCount
             && lhs.darkWakeReasons.map { "\($0.label)|\($0.count)" } == rhs.darkWakeReasons.map { "\($0.label)|\($0.count)" }
             && lhs.wakeRequesters.map { "\($0.process)|\($0.count)" } == rhs.wakeRequesters.map { "\($0.process)|\($0.count)" }
+            && lhs.intervals == rhs.intervals
     }
 }
 
@@ -123,6 +150,8 @@ public enum SleepDiagnostics {
         var fullWakes = 0
         var reasonCounts: [String: Int] = [:]
         var requesterCounts: [String: Int] = [:]
+        var intervals: [SleepInterval] = []
+        var openStart: (date: Date, percent: Int)?
 
         for rawLine in output.split(separator: "\n") {
             let line = String(rawLine)
@@ -130,15 +159,40 @@ public enum SleepDiagnostics {
             guard let date = df.date(from: String(line.prefix(25))),
                   date >= cutoff, date <= now else { continue }
 
+            let onBattery = line.contains("Using Batt") || line.contains("Using BATT")
+            let isFullWakeLine: Bool
             if line.contains("DarkWake") {
                 if line.contains("DarkWake to FullWake") {
                     fullWakes += 1
+                    isFullWakeLine = true
                 } else {
                     darkWakes += 1
                     reasonCounts[darkWakeReasonLabel(line), default: 0] += 1
+                    isFullWakeLine = false
                 }
             } else if line.contains("\tWake ") || line.contains(" Wake ") {
-                if line.contains("Wake from") || line.contains("Wake:") { fullWakes += 1 }
+                isFullWakeLine = line.contains("Wake from") || line.contains("Wake:")
+                if isFullWakeLine { fullWakes += 1 }
+            } else {
+                isFullWakeLine = false
+            }
+
+            // Sleep stretches: open at the first battery "Entering Sleep",
+            // close at the next full wake on battery. Re-entries after a
+            // DarkWake keep the original start; a stretch that ends on AC is
+            // dropped because its end level includes charging.
+            if line.contains("Entering Sleep") {
+                if openStart == nil, onBattery, let pct = chargePercent(in: line) {
+                    openStart = (date, pct)
+                }
+            } else if isFullWakeLine, let open = openStart {
+                openStart = nil
+                if onBattery, let pct = chargePercent(in: line) {
+                    let interval = SleepInterval(start: open.date, end: date, startPercent: open.percent, endPercent: pct)
+                    if interval.durationHours >= 0.5 {
+                        intervals.append(interval)
+                    }
+                }
             }
 
             if line.contains("Wake Requests") {
@@ -162,8 +216,18 @@ public enum SleepDiagnostics {
             darkWakeCount: darkWakes,
             fullWakeCount: fullWakes,
             darkWakeReasons: Array(reasons.prefix(3)),
-            wakeRequesters: Array(requesters.prefix(3))
+            wakeRequesters: Array(requesters.prefix(3)),
+            intervals: intervals
         )
+    }
+
+    /// Extracts the integer after "Charge:" from a log line, if present.
+    static func chargePercent(in line: String) -> Int? {
+        guard let range = line.range(of: "Charge:") else { return nil }
+        let after = line[range.upperBound...].drop(while: { $0 == " " })
+        let digits = after.prefix(while: { $0.isNumber })
+        guard let pct = Int(digits), (0...100).contains(pct) else { return nil }
+        return pct
     }
 
     /// Turns the raw "due to ..." segment of a DarkWake line into a short label.
