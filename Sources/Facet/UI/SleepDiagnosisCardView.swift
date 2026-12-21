@@ -65,6 +65,20 @@ struct SleepDiagnosisCardView: View {
                             .joined(separator: " · ")
                     )
                 }
+                if !diagnosis.intervals.isEmpty {
+                    Divider()
+                    ForEach(Array(diagnosis.intervals.suffix(5).reversed().enumerated()), id: \.offset) { _, interval in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(intervalLabel(interval))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(intervalValue(interval))
+                                .font(.system(size: 12).monospacedDigit())
+                                .lineLimit(1)
+                        }
+                    }
+                }
             } else {
                 HStack {
                     Text("起床の履歴は未取得")
@@ -103,6 +117,26 @@ struct SleepDiagnosisCardView: View {
             return "\(seconds / 60)分"
         }
         return "\(seconds)秒"
+    }
+
+    private static let intervalDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+
+    private func intervalLabel(_ interval: SleepInterval) -> String {
+        "\(Self.intervalDateFormatter.string(from: interval.start)) から"
+    }
+
+    private func intervalValue(_ interval: SleepInterval) -> String {
+        let drain = interval.drainPercent
+        let drainText = drain >= 0 ? "-\(drain)%" : "+\(-drain)%"
+        return String(
+            format: "%.1f時間 · %@ · %.2f%%/時",
+            interval.durationHours, drainText, abs(interval.drainPerHour)
+        )
     }
 
     private func diagnosisRow(label: String, value: String) -> some View {
