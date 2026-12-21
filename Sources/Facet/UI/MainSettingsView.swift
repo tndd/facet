@@ -342,6 +342,19 @@ private struct PerformanceMonitorPane: View {
             } header: {
                 Text("アプリ別エネルギー消費")
             }
+
+            // Section 5: Sleep Diagnosis (idle drain + preventers + wake history)
+            Section {
+                SleepDiagnosisCardView(
+                    summary: state.batterySummary,
+                    preventers: state.sleepPreventers,
+                    diagnosis: state.sleepDiagnosis,
+                    isRunning: state.sleepDiagnosisRunning,
+                    onRunDiagnosis: { state.runSleepDiagnosis() }
+                )
+            } header: {
+                Text("スリープ診断")
+            }
         }
         .formStyle(.grouped)
     }
