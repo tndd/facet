@@ -177,11 +177,18 @@ public final class BatteryHistory {
 
         var runStart: BatterySample?
         var runLastSleep: BatterySample?
+        // First non-sleep sample after a run, held instead of committing at once:
+        // a single isolated non-sleep point can sit inside one night (the Powerlog
+        // sleep tag is hour-bucketed, so an hour with a brief screen-on flips its
+        // sample to non-sleep). If sleep resumes right after it, the night was
+        // never really interrupted and the run continues across it.
+        var pendingEnd: BatterySample?
 
         func commitRun(end: BatterySample?) {
             guard let start = runStart, let lastSleep = runLastSleep else {
                 runStart = nil
                 runLastSleep = nil
+                pendingEnd = nil
                 return
             }
             let endSample = end ?? lastSleep
@@ -196,10 +203,16 @@ public final class BatteryHistory {
             }
             runStart = nil
             runLastSleep = nil
+            pendingEnd = nil
         }
 
         for s in recent {
             if s.charging {
+                // A held wake point ends the run before charging is considered:
+                // the Mac woke first, then was plugged in.
+                if let pending = pendingEnd {
+                    commitRun(end: pending)
+                }
                 // The first charging sample after a run is the plug-in observation:
                 // use it as the run's end while its level has not risen yet, so the
                 // drop up to plug-in is counted. Once the level has risen, fall back
@@ -209,15 +222,38 @@ public final class BatteryHistory {
                 continue
             }
             if s.isSleep {
+                if let pending = pendingEnd, let lastSleep = runLastSleep {
+                    // Bridge a single non-sleep point when sleep resumes within
+                    // one backfill bucket (plus slack) and the level kept falling
+                    // across it. Anything else was a real wake: commit at the
+                    // held point, which is the wake boundary.
+                    let bridged = s.date.timeIntervalSince(pending.date) <= 5400
+                        && pending.level <= lastSleep.level
+                        && s.level <= pending.level
+                    if bridged {
+                        pendingEnd = nil
+                    } else {
+                        commitRun(end: pending)
+                    }
+                }
                 if runStart == nil {
                     runStart = s
                 }
                 runLastSleep = s
             } else if runStart != nil {
-                commitRun(end: s)
+                if pendingEnd == nil {
+                    pendingEnd = s
+                } else {
+                    // A second awake sample: the held point was a real wake.
+                    commitRun(end: pendingEnd)
+                }
             }
         }
-        commitRun(end: nil)
+        if let pending = pendingEnd {
+            commitRun(end: pending)
+        } else {
+            commitRun(end: nil)
+        }
 
         if bestDrainRaw != nil {
             let hours = bestDuration / 3600.0
