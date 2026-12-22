@@ -300,6 +300,32 @@ do {
     check(rates[0].isBrowser && rates[1].isBrowser && !AppPowerRateItem.isBrowserBundleID("dev.zed.Zed"), "Browser bundle ID detection identifies browsers accurately")
     check(abs((rates[0].batteryPercentPerHour(capacityWh: 50.0) ?? 0) - 0.4) < 0.001, "Battery %/hr conversion computes (W / Wh) * 100")
 
+    // Statistical active battery discharge slope & 30-day baseline
+    var slopePts: [(ts: Double, level: Double, charging: Bool)] = []
+    let slopeNow = Date(timeIntervalSince1970: 1_800_000_000)
+    // 8 historical 1-hour active sessions at ~6%/hr
+    for day in 1...8 {
+        let baseTs = slopeNow.timeIntervalSince1970 - Double(day) * 86_400.0
+        for step in 0...12 {
+            let t = baseTs + Double(step) * 300.0
+            let lvl = 80.0 - (6.0 * (Double(step) * 300.0 / 3600.0))
+            slopePts.append((ts: t, level: lvl, charging: false))
+        }
+    }
+    // Latest 1-hour active session draining fast at 12%/hr (2x baseline!)
+    let latestStart = slopeNow.timeIntervalSince1970 - 3600.0
+    for step in 0...12 {
+        let t = latestStart + Double(step) * 300.0
+        let lvl = 60.0 - (12.0 * (Double(step) * 300.0 / 3600.0))
+        slopePts.append((ts: t, level: lvl, charging: false))
+    }
+    let slopeStats = PowerlogReader.computeDrainSlopeStats(points: slopePts, now: slopeNow)
+    check(abs((slopeStats.recentRatePerHour ?? 0) - 12.0) < 0.1, "OLS drain slope accurately measures 12.0%/hr recent active discharge")
+    check(abs((slopeStats.baselineMedian ?? 0) - 6.0) < 0.2, "30-day baseline median accurately reflects 6.0%/hr normal usage")
+    check(slopeStats.rating == .high && (slopeStats.deltaPercentVsMedian ?? 0) >= 90, "2x baseline drain slope is rated .high with ~+100% delta")
+    check(slopeStats.isLiveSession, "Session ending at now is flagged as live discharging")
+    check(slopeStats.localSlope(for: Date(timeIntervalSince1970: latestStart + 900)) != nil, "Local 15-min slot slope is populated for 24h chart hover")
+
     // Live dashboard snapshot sanity check
     let liveSnap = PowerlogReader.readDashboardSnapshot(energyHours: 24.0) { ($0, nil) }
     check(liveSnap.idleReport.windowHours == 24.0, "Live dashboard snapshot returns valid idle report")

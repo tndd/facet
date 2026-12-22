@@ -403,6 +403,82 @@ public struct IdleDrainReport: Equatable, Sendable {
     }
 }
 
+/// Statistical analysis of active battery discharge slope (%/hr) compared against the user's own 30-day baseline.
+public struct BatteryDrainSlopeStats: Equatable, Sendable {
+    public enum Rating: String, Equatable, Sendable {
+        case low = "省電力"
+        case normal = "いつも並み"
+        case elevated = "やや速め"
+        case high = "いつもより速い"
+    }
+
+    /// OLS discharge slope (%/hr, positive = draining) of the latest active battery stretch (trailing ~60 min).
+    public let recentRatePerHour: Double?
+    public let recentStart: Date?
+    public let recentEnd: Date?
+    /// True when the latest active battery stretch ended within the past 30 minutes (live session).
+    public let isLiveSession: Bool
+    /// Personal 30-day statistical baseline from active discharge windows.
+    public let baselineP25: Double?
+    public let baselineMedian: Double?
+    public let baselineP75: Double?
+    public let baselineP90: Double?
+    public let baselineWindowCount: Int
+    /// Local active discharge slope (%/hr) keyed by 15-minute bucket start timestamp (Unix seconds) for hover display.
+    public let localSlopeBySlot: [Int: Double]
+
+    public init(
+        recentRatePerHour: Double? = nil,
+        recentStart: Date? = nil,
+        recentEnd: Date? = nil,
+        isLiveSession: Bool = false,
+        baselineP25: Double? = nil,
+        baselineMedian: Double? = nil,
+        baselineP75: Double? = nil,
+        baselineP90: Double? = nil,
+        baselineWindowCount: Int = 0,
+        localSlopeBySlot: [Int: Double] = [:]
+    ) {
+        self.recentRatePerHour = recentRatePerHour
+        self.recentStart = recentStart
+        self.recentEnd = recentEnd
+        self.isLiveSession = isLiveSession
+        self.baselineP25 = baselineP25
+        self.baselineMedian = baselineMedian
+        self.baselineP75 = baselineP75
+        self.baselineP90 = baselineP90
+        self.baselineWindowCount = baselineWindowCount
+        self.localSlopeBySlot = localSlopeBySlot
+    }
+
+    public var rating: Rating? {
+        guard let rate = recentRatePerHour else { return nil }
+        if let p25 = baselineP25, let p75 = baselineP75, let p90 = baselineP90, baselineWindowCount >= 6 {
+            if rate < p25 { return .low }
+            if rate <= p75 { return .normal }
+            if rate <= p90 { return .elevated }
+            return .high
+        }
+        // Fallback thresholds when fewer than 6 historical windows exist
+        if rate < 5.0 { return .low }
+        if rate <= 9.0 { return .normal }
+        if rate <= 13.0 { return .elevated }
+        return .high
+    }
+
+    /// Relative difference vs personal 30-day median (e.g. +24 means 24% faster drain than usual).
+    public var deltaPercentVsMedian: Int? {
+        guard let rate = recentRatePerHour, let med = baselineMedian, med > 0.5 else { return nil }
+        return Int((((rate - med) / med) * 100.0).rounded())
+    }
+
+    /// Looks up the local active discharge slope (%/hr) for a 15-minute bucket start date.
+    public func localSlope(for bucketStart: Date) -> Double? {
+        let slot = Int(floor(bucketStart.timeIntervalSince1970 / 900.0))
+        return localSlopeBySlot[slot]
+    }
+}
+
 public struct BatterySummary: Equatable, Sendable {
     public let lastChargedDate: Date?
     public let lastChargedPercent: Int?
