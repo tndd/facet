@@ -7,6 +7,13 @@ struct LauncherView: View {
     let isStaging: Bool
     @FocusState private var searchFocused: Bool
 
+    private var s: CGFloat { CGFloat(vm.windowScale) }
+
+    private var standardListHeight: CGFloat {
+        let rowCount = max(min(vm.maxVisibleResults, 12), 3)
+        return CGFloat(rowCount) * round(48 * s) + round(12 * s)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             searchHeader
@@ -21,11 +28,11 @@ struct LauncherView: View {
             Divider().opacity(0.45)
             footerBar
         }
-        .frame(width: 660)
+        .frame(width: round(660 * s))
         .background(VisualEffectBackdrop())
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: round(16 * s), style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: round(16 * s), style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
         )
         .onAppear {
@@ -36,28 +43,28 @@ struct LauncherView: View {
     // MARK: - Search Header
 
     private var searchHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: round(10 * s)) {
             Image(systemName: headerSymbol)
-                .font(.system(size: 18, weight: .medium))
+                .font(.system(size: round(18 * s), weight: .medium))
                 .foregroundStyle(headerAccent)
-                .frame(width: 24)
+                .frame(width: round(24 * s))
 
             TextField(placeholderText, text: $vm.query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 20, weight: .regular))
+                .font(.system(size: round(20 * s), weight: .regular))
                 .focused($searchFocused)
                 .disableAutocorrection(true)
 
             if vm.isSearchingFiles {
                 ProgressView()
                     .controlSize(.small)
-                    .scaleEffect(0.78)
+                    .scaleEffect(0.78 * s)
             } else if !vm.query.isEmpty {
                 Button {
                     vm.query = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
+                        .font(.system(size: round(14 * s)))
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
@@ -65,18 +72,18 @@ struct LauncherView: View {
 
             modePillBar
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .padding(.horizontal, round(16 * s))
+        .padding(.vertical, round(13 * s))
     }
 
     private var modePillBar: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: round(3 * s)) {
             modePill("すべて", mode: .all)
             modePill("ファイル", mode: .files)
             modePill("履歴", mode: .clipboard)
         }
-        .padding(3)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(round(3 * s))
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: round(8 * s), style: .continuous))
     }
 
     private func modePill(_ label: String, mode: LauncherSearchMode) -> some View {
@@ -86,13 +93,13 @@ struct LauncherView: View {
             searchFocused = true
         } label: {
             Text(label)
-                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .font(.system(size: round(11 * s), weight: active ? .semibold : .regular))
                 .foregroundStyle(active ? .primary : .secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.horizontal, round(8 * s))
+                .padding(.vertical, round(4 * s))
                 .background(
                     active
-                        ? RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        ? RoundedRectangle(cornerRadius: round(6 * s), style: .continuous)
                             .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
                             .shadow(color: .black.opacity(0.08), radius: 1, x: 0, y: 0.5)
                         : nil
@@ -119,7 +126,7 @@ struct LauncherView: View {
 
     private var placeholderText: String {
         switch vm.effectiveMode {
-        case .all:       return "アプリを検索…（' でファイル、cb で履歴）"
+        case .all:       return "アプリを検索…（Space でファイル、cb で履歴）"
         case .files:     return "ファイル名を入力して Spotlight 検索…"
         case .clipboard: return "クリップボード履歴を絞り込み…"
         }
@@ -134,13 +141,14 @@ struct LauncherView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 2) {
+                        LazyVStack(spacing: round(2 * s)) {
                             ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
                                 LauncherRowView(
                                     item: item,
                                     icon: vm.icon(for: item),
                                     index: idx,
-                                    isSelected: idx == vm.selectedIndex
+                                    isSelected: idx == vm.selectedIndex,
+                                    scale: s
                                 )
                                 .id(item.id)
                                 .contentShape(Rectangle())
@@ -149,8 +157,8 @@ struct LauncherView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, round(8 * s))
+                        .padding(.vertical, round(6 * s))
                     }
                     .onChange(of: vm.selectedIndex) { _, newIdx in
                         if vm.results.indices.contains(newIdx) {
@@ -158,7 +166,7 @@ struct LauncherView: View {
                         }
                     }
                 }
-                .frame(height: 320)
+                .frame(height: standardListHeight)
             }
         }
     }
@@ -173,14 +181,15 @@ struct LauncherView: View {
                 HStack(spacing: 0) {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(spacing: 2) {
+                            LazyVStack(spacing: round(2 * s)) {
                                 ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
                                     LauncherRowView(
                                         item: item,
                                         icon: vm.icon(for: item),
                                         index: idx,
                                         isSelected: idx == vm.selectedIndex,
-                                        compact: true
+                                        compact: true,
+                                        scale: s
                                     )
                                     .id(item.id)
                                     .contentShape(Rectangle())
@@ -192,7 +201,7 @@ struct LauncherView: View {
                                     }
                                 }
                             }
-                            .padding(6)
+                            .padding(round(6 * s))
                         }
                         .onChange(of: vm.selectedIndex) { _, newIdx in
                             if vm.results.indices.contains(newIdx) {
@@ -200,14 +209,14 @@ struct LauncherView: View {
                             }
                         }
                     }
-                    .frame(width: 310)
+                    .frame(width: round(310 * s))
 
                     Divider().opacity(0.45)
 
                     clipboardPreviewPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(height: 320)
+                .frame(height: round(320 * s))
             }
         }
     }
@@ -218,32 +227,32 @@ struct LauncherView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
                     Text(entry.text)
-                        .font(.system(size: 12.5, design: .monospaced))
+                        .font(.system(size: round(12.5 * s), design: .monospaced))
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                        .padding(round(12 * s))
                 }
                 Divider().opacity(0.35)
-                HStack(spacing: 8) {
+                HStack(spacing: round(8 * s)) {
                     if let app = entry.sourceAppName {
                         Label(app, systemImage: "app.dashed")
-                            .font(.system(size: 11))
+                            .font(.system(size: round(11 * s)))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
                     Text("\(entry.characterCount)文字 · \(entry.lineCount)行")
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: round(10.5 * s), design: .monospaced))
                         .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, round(12 * s))
+                .padding(.vertical, round(8 * s))
             }
         } else {
             VStack {
                 Text("項目を選択すると全文プレビューを表示します")
-                    .font(.system(size: 12))
+                    .font(.system(size: round(12 * s)))
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -253,19 +262,19 @@ struct LauncherView: View {
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: round(6 * s)) {
             Image(systemName: emptySymbol)
-                .font(.system(size: 24))
+                .font(.system(size: round(24 * s)))
                 .foregroundStyle(.tertiary)
             Text(emptyTitle)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: round(13 * s), weight: .medium))
                 .foregroundStyle(.secondary)
             Text(emptySubtitle)
-                .font(.system(size: 11))
+                .font(.system(size: round(11 * s)))
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 320)
+        .frame(height: vm.effectiveMode == .clipboard ? round(320 * s) : standardListHeight)
     }
 
     private var emptySymbol: String {
@@ -294,7 +303,7 @@ struct LauncherView: View {
 
     private var emptySubtitle: String {
         switch vm.effectiveMode {
-        case .all:       return "先頭に ' を付けるとファイル検索、cb でクリップボード履歴へ切替"
+        case .all:       return "先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ切替"
         case .files:     return "ホーム配下（~/Library 除く）を OS の Spotlight 索引から省電力検索"
         case .clipboard: return "テキストをコピー（⌘C）すると自動でここに蓄積されます"
         }
@@ -303,7 +312,7 @@ struct LauncherView: View {
     // MARK: - Footer
 
     private var footerBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: round(12 * s)) {
             keyHint("↩", vm.effectiveMode == .clipboard ? "ペースト" : "開く")
             if vm.effectiveMode == .clipboard {
                 keyHint("⌘↩", "コピーのみ")
@@ -311,6 +320,7 @@ struct LauncherView: View {
             } else {
                 keyHint("⌘↩", "Finderで表示")
             }
+            keyHint("Space", "ファイル")
             keyHint("Tab", "モード切替")
             keyHint("esc", "閉じる")
 
@@ -318,33 +328,33 @@ struct LauncherView: View {
 
             if isStaging {
                 Text("STAGING")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .font(.system(size: round(9 * s), weight: .bold, design: .rounded))
                     .foregroundStyle(.indigo)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, round(5 * s))
+                    .padding(.vertical, round(1.5 * s))
                     .background(Color.indigo.opacity(0.14), in: Capsule())
             }
 
             if vm.effectiveMode != .files && vm.lastSearchDurationUs > 0 {
                 Text(String(format: "%.2f ms", vm.lastSearchDurationUs / 1000.0))
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: round(10 * s), design: .monospaced))
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, round(14 * s))
+        .padding(.vertical, round(8 * s))
     }
 
     private func keyHint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: round(4 * s)) {
             Text(key)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .font(.system(size: round(10 * s), weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .padding(.horizontal, round(5 * s))
+                .padding(.vertical, round(1.5 * s))
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: round(4 * s), style: .continuous))
             Text(label)
-                .font(.system(size: 10.5))
+                .font(.system(size: round(10.5 * s)))
                 .foregroundStyle(.tertiary)
         }
     }
@@ -358,34 +368,35 @@ private struct LauncherRowView: View {
     let index: Int
     let isSelected: Bool
     var compact: Bool = false
+    var scale: CGFloat = 1.0
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: round(10 * scale)) {
             rowIcon
-                .frame(width: compact ? 24 : 30, height: compact ? 24 : 30)
+                .frame(width: round((compact ? 24 : 30) * scale), height: round((compact ? 24 : 30) * scale))
 
-            VStack(alignment: .leading, spacing: 1.5) {
+            VStack(alignment: .leading, spacing: round(1.5 * scale)) {
                 Text(item.title)
-                    .font(.system(size: compact ? 12.5 : 13.5, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: round((compact ? 12.5 : 13.5) * scale), weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .white : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text(item.subtitle)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: round(10.5 * scale)))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.78) : Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: round(6 * scale))
 
             if let badge = item.badgeText {
                 Text(badge)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: round(10 * scale), weight: .medium))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, round(6 * scale))
+                    .padding(.vertical, round(2 * scale))
                     .background(
                         isSelected ? Color.white.opacity(0.18) : Color.primary.opacity(0.06),
                         in: Capsule()
@@ -394,16 +405,16 @@ private struct LauncherRowView: View {
 
             if !compact && index < 9 {
                 Text("⌘\(index + 1)")
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .font(.system(size: round(10.5 * scale), weight: .medium, design: .rounded))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary.opacity(0.65))
-                    .frame(minWidth: 24, alignment: .trailing)
+                    .frame(minWidth: round(24 * scale), alignment: .trailing)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, compact ? 6 : 7)
+        .padding(.horizontal, round(10 * scale))
+        .padding(.vertical, round((compact ? 6 : 7) * scale))
         .background(
             isSelected
-                ? RoundedRectangle(cornerRadius: 9, style: .continuous)
+                ? RoundedRectangle(cornerRadius: round(9 * scale), style: .continuous)
                     .fill(Color.accentColor)
                 : nil
         )
@@ -418,18 +429,18 @@ private struct LauncherRowView: View {
                 .aspectRatio(contentMode: .fit)
         } else if case .command(let cmd) = item {
             ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: round(7 * scale), style: .continuous)
                     .fill(isSelected ? Color.white.opacity(0.22) : cmd.tint.opacity(0.18))
                 Image(systemName: cmd.symbol)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: round(14 * scale), weight: .semibold))
                     .foregroundStyle(isSelected ? .white : cmd.tint)
             }
         } else {
             ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: round(6 * scale), style: .continuous)
                     .fill(isSelected ? Color.white.opacity(0.20) : Color.teal.opacity(0.15))
                 Image(systemName: "doc.on.clipboard")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: round(12 * scale), weight: .semibold))
                     .foregroundStyle(isSelected ? .white : .teal)
             }
         }

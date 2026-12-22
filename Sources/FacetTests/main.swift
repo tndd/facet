@@ -422,6 +422,8 @@ do {
     check(qQuote.mode == .files && qQuote.term == "README" && qQuote.explicitPrefix, "Leading quote enters file mode")
     let qSpace = ParsedLauncherQuery.parse(" Package.swift")
     check(qSpace.mode == .files && qSpace.term == "Package.swift" && qSpace.explicitPrefix, "Leading space enters file mode")
+    let qSpaceOnly = ParsedLauncherQuery.parse(" ")
+    check(qSpaceOnly.mode == .files && qSpaceOnly.term == "" && qSpaceOnly.explicitPrefix, "Single leading space enters file mode immediately")
     let qF = ParsedLauncherQuery.parse("f invoice")
     check(qF.mode == .files && qF.term == "invoice" && qF.explicitPrefix, "Leading 'f ' enters file mode")
     let qCb = ParsedLauncherQuery.parse("cb token")
@@ -462,6 +464,9 @@ do {
     let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
     let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
     check(decodedLegacy.menuBarMode == .hidden && decodedLegacy.launcher == LauncherConfig(), "Legacy AppConfig JSON decodes cleanly with default LauncherConfig")
+    check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
+    check(abs(decodedLegacy.launcher.windowScale - 1.2) < 0.001, "Default windowScale is 1.2")
+    check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")

@@ -1259,7 +1259,7 @@ private struct LauncherSettingsPane: View {
             } header: {
                 Text("動作確認")
             } footer: {
-                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に ' を付けるとファイル検索、cb でクリップボード履歴へ即切替できます。")
+                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ即切替できます。")
             }
 
             Section {
@@ -1271,6 +1271,51 @@ private struct LauncherSettingsPane: View {
                     }
                 }
                 .disabled(!state.config.launcher.enabled)
+
+                if state.config.launcher.hotkey == .commandSpace {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.orange)
+                        Text("⌘ Space を使う場合は、Alfred / Spotlight 側の ⌘ Space を無効にするか、Alfred を終了してください。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Stepper(
+                    "表示件数：\(state.config.launcher.maxVisibleResults) 件",
+                    value: $state.config.launcher.maxVisibleResults,
+                    in: 3...12,
+                    step: 1
+                )
+                .disabled(!state.config.launcher.enabled)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("ウィンドウサイズ")
+                        Spacer()
+                        Text("\(Int((state.config.launcher.windowScale * 100).rounded()))%")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        if abs(state.config.launcher.windowScale - 1.2) > 0.01 {
+                            Button("標準 (120%)") {
+                                state.config.launcher.windowScale = 1.2
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $state.config.launcher.windowScale,
+                        in: 0.85...1.6,
+                        step: 0.05
+                    )
+                    .disabled(!state.config.launcher.enabled)
+                }
+
+                Toggle("開いた時に英字入力へ強制切替（閉じたら元に戻す）", isOn: $state.config.launcher.forceAsciiInputSource)
+                    .disabled(!state.config.launcher.enabled)
 
                 Toggle("システム設定の各項目も検索対象に含める", isOn: $state.config.launcher.includeSystemSettings)
                     .disabled(!state.config.launcher.enabled)

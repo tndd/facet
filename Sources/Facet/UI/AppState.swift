@@ -220,7 +220,9 @@ final class AppState: ObservableObject {
             appIndex: self.appIndexService,
             fileSearch: self.spotlightFileSearch,
             clipboardMonitor: self.clipboardMonitor,
-            frecency: self.launcherFrecency
+            frecency: self.launcherFrecency,
+            maxVisibleResults: loaded.launcher.maxVisibleResults,
+            windowScale: loaded.launcher.windowScale
         )
         self.launcherController = LauncherPanelController(
             viewModel: launcherVM,
@@ -931,6 +933,8 @@ final class AppState: ObservableObject {
     }
 
     func updateLauncherConfig(_ cfg: LauncherConfig) {
+        launcherController.viewModel.maxVisibleResults = max(3, min(12, cfg.maxVisibleResults))
+        launcherController.viewModel.windowScale = max(0.85, min(1.6, cfg.windowScale))
         appIndexService.update(includeSystemSettings: cfg.includeSystemSettings)
         clipboardMonitor.update(enabled: cfg.enabled && cfg.clipboardEnabled, maxItems: cfg.clipboardMaxItems)
         syncLauncherHotKeys()

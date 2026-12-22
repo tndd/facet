@@ -18,6 +18,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let getConfig: () -> LauncherConfig
     private let onOpenFacetSettings: () -> Void
 
+    private let inputSourceSwitcher = InputSourceSwitcher()
     private var panel: LauncherPanel?
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
@@ -69,6 +70,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         positionPanel(panel)
         installKeyMonitor()
 
+        let forceASCII = getConfig().forceAsciiInputSource
+        if forceASCII {
+            inputSourceSwitcher.switchToASCIIAndRememberCurrent()
+        }
+
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
 
@@ -76,6 +82,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, panel.isVisible else { return }
             panel.makeKeyAndOrderFront(nil)
+            if forceASCII {
+                self.inputSourceSwitcher.switchToASCIIAndRememberCurrent()
+            }
             if let textField = Self.findFirstTextField(in: panel.contentView) {
                 panel.makeFirstResponder(textField)
             }
@@ -85,6 +94,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     func hide(restoreFocus: Bool) {
         removeKeyMonitor()
         viewModel.cleanupOnClose()
+        inputSourceSwitcher.restorePreviousIfNeeded()
         panel?.orderOut(nil)
 
         if restoreFocus, let prev = previousApp, prev.bundleIdentifier != Bundle.main.bundleIdentifier {
@@ -110,8 +120,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: LauncherView(vm: viewModel, isStaging: isStaging))
         hosting.sizingOptions = [.preferredContentSize]
 
+        let scale = CGFloat(viewModel.windowScale)
+        let width = round(660 * scale)
         let created = LauncherPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 406),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: round(320 * scale)),
             styleMask: [.borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -137,8 +149,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
 
-        let width: CGFloat = 660
-        let height: CGFloat = panel.frame.height > 100 ? panel.frame.height : 420
+        let scale = CGFloat(viewModel.windowScale)
+        let width = round(660 * scale)
+        let estimatedListHeight = CGFloat(viewModel.maxVisibleResults) * round(46 * scale) + round(12 * scale)
+        let height = round(102 * scale) + (viewModel.effectiveMode == .clipboard ? round(320 * scale) : estimatedListHeight)
         let x = visible.midX - width / 2.0
         // Position comfortably in the upper third of the active display (classic Spotlight/Alfred spot)
         let topY = visible.maxY - min(180, visible.height * 0.18)

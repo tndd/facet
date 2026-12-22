@@ -104,6 +104,14 @@ final class LauncherViewModel: ObservableObject {
     @Published var isSearchingFiles: Bool = false
     @Published var effectiveMode: LauncherSearchMode = .all
     @Published var lastSearchDurationUs: Double = 0
+    @Published var maxVisibleResults: Int = 5 {
+        didSet {
+            if maxVisibleResults != oldValue {
+                recomputeResults()
+            }
+        }
+    }
+    @Published var windowScale: Double = 1.2
 
     let appIndex: AppIndexService
     let fileSearch: SpotlightFileSearch
@@ -177,12 +185,16 @@ final class LauncherViewModel: ObservableObject {
         appIndex: AppIndexService,
         fileSearch: SpotlightFileSearch,
         clipboardMonitor: ClipboardMonitor,
-        frecency: FrecencyStore
+        frecency: FrecencyStore,
+        maxVisibleResults: Int = 5,
+        windowScale: Double = 1.2
     ) {
         self.appIndex = appIndex
         self.fileSearch = fileSearch
         self.clipboardMonitor = clipboardMonitor
         self.frecency = frecency
+        self.maxVisibleResults = max(3, min(12, maxVisibleResults))
+        self.windowScale = max(0.85, min(1.6, windowScale))
     }
 
     var selectedResult: LauncherResultKind? {
@@ -280,6 +292,7 @@ final class LauncherViewModel: ObservableObject {
 
         case .files:
             let term = parsed.term
+            let fileLimit = max(maxVisibleResults, 8)
             if term.count < 2 {
                 fileSearch.cancel()
                 cachedFileHits = []
@@ -289,22 +302,23 @@ final class LauncherViewModel: ObservableObject {
                 selectedIndex = 0
             } else {
                 if term == lastFileQueryTerm {
-                    results = cachedFileHits.map { .file($0) }
+                    results = Array(cachedFileHits.prefix(maxVisibleResults).map { .file($0) })
                 } else {
-                    triggerSpotlightSearch(term: term, limit: 12, appendTo: [])
+                    triggerSpotlightSearch(term: term, limit: fileLimit, appendTo: [])
                 }
                 clampSelection()
             }
 
         case .all:
             let inMemory = matchAppsAndCommands(term: parsed.term)
-            if parsed.term.count >= 2 && inMemory.count < 3 {
+            if parsed.term.count >= 2 && inMemory.count < min(3, maxVisibleResults) {
+                let remaining = max(1, maxVisibleResults - inMemory.count)
                 // Sparse app matches -> automatically supplement with Spotlight file results
                 if parsed.term == lastFileQueryTerm && !cachedFileHits.isEmpty {
-                    results = inMemory + cachedFileHits.prefix(6).map { .file($0) }
+                    results = inMemory + cachedFileHits.prefix(remaining).map { .file($0) }
                 } else {
                     results = inMemory
-                    triggerSpotlightSearch(term: parsed.term, limit: 6, appendTo: inMemory)
+                    triggerSpotlightSearch(term: parsed.term, limit: remaining, appendTo: inMemory)
                 }
             } else {
                 fileSearch.cancel()
@@ -329,9 +343,9 @@ final class LauncherViewModel: ObservableObject {
                 self.lastFileQueryTerm = term
                 self.isSearchingFiles = false
                 if base.isEmpty {
-                    self.results = hits.map { .file($0) }
+                    self.results = Array(hits.prefix(self.maxVisibleResults).map { .file($0) })
                 } else {
-                    self.results = base + hits.map { .file($0) }
+                    self.results = Array((base + hits.map { .file($0) }).prefix(self.maxVisibleResults))
                 }
                 self.clampSelection()
             }
@@ -343,31 +357,33 @@ final class LauncherViewModel: ObservableObject {
         let apps = appIndex.snapshot()
 
         if term.isEmpty {
+            let cap = maxVisibleResults
+            let appCap = max(1, cap - 1)
             // Empty query: show top frecency apps (or popular defaults) + quick Facet actions
-            let topIDs = frecency.topIDs(limit: 6, now: now)
+            let topIDs = frecency.topIDs(limit: appCap, now: now)
             var items: [LauncherResultKind] = []
             var seen = Set<String>()
 
             if !topIDs.isEmpty {
                 let byID = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
-                for id in topIDs {
+                for id in topIDs where items.count < appCap {
                     if let app = byID[id], seen.insert(app.id).inserted {
                         items.append(.app(app))
                     }
                 }
             }
 
-            if items.count < 5 {
+            if items.count < appCap {
                 let defaultPreferred = ["Safari", "Terminal", "Finder", "System Settings", "Activity Monitor", "Notes"]
-                for name in defaultPreferred where items.count < 5 {
+                for name in defaultPreferred where items.count < appCap {
                     if let app = apps.first(where: { $0.name == name }), seen.insert(app.id).inserted {
                         items.append(.app(app))
                     }
                 }
             }
 
-            // Append 2 handy Facet commands at the bottom
-            for cmd in Self.builtInCommands.prefix(2) {
+            // Fill remaining slot(s) with handy Facet commands up to maxVisibleResults
+            for cmd in Self.builtInCommands where items.count < cap {
                 items.append(.command(cmd))
             }
             return items
@@ -401,7 +417,7 @@ final class LauncherViewModel: ObservableObject {
             return lhs.item.title.localizedCaseInsensitiveCompare(rhs.item.title) == .orderedAscending
         }
 
-        return Array(scored.prefix(8).map(\.item))
+        return Array(scored.prefix(maxVisibleResults).map(\.item))
     }
 
     private func clampSelection() {

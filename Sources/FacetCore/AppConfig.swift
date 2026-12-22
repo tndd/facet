@@ -226,6 +226,9 @@ public enum ClipboardHotkey: String, Codable, CaseIterable, Sendable {
 public struct LauncherConfig: Codable, Equatable, Sendable {
     public var enabled: Bool = true
     public var hotkey: LauncherHotkey = .optionSpace
+    public var maxVisibleResults: Int = 5
+    public var windowScale: Double = 1.2
+    public var forceAsciiInputSource: Bool = true
     public var clipboardEnabled: Bool = true
     public var clipboardHotkey: ClipboardHotkey = .optionShiftV
     public var clipboardMaxItems: Int = 50
@@ -238,6 +241,10 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         hotkey = try c.decodeIfPresent(LauncherHotkey.self, forKey: .hotkey) ?? .optionSpace
+        maxVisibleResults = max(3, min(12, try c.decodeIfPresent(Int.self, forKey: .maxVisibleResults) ?? 5))
+        let rawScale = try c.decodeIfPresent(Double.self, forKey: .windowScale) ?? 1.2
+        windowScale = max(0.85, min(1.6, rawScale))
+        forceAsciiInputSource = try c.decodeIfPresent(Bool.self, forKey: .forceAsciiInputSource) ?? true
         clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
         clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV
         clipboardMaxItems = max(10, min(200, try c.decodeIfPresent(Int.self, forKey: .clipboardMaxItems) ?? 50))

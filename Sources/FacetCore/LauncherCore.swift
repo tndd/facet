@@ -20,7 +20,7 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
     }
 
     /// Parses raw search input while respecting an explicit tab override.
-    /// - Leading `'` or leading space `" "` or `"f "` enters File Search mode (Alfred-style).
+    /// - Leading space `" "`, `"'"`, or `"f "` enters File Search mode (Alfred-style).
     /// - Leading `"cb "` or `"clip "` enters Clipboard History mode.
     public static func parse(_ raw: String, forcedMode: LauncherSearchMode? = nil) -> ParsedLauncherQuery {
         if let forcedMode, forcedMode != .all {
@@ -28,15 +28,13 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
             return ParsedLauncherQuery(mode: forcedMode, term: trimmed, explicitPrefix: false)
         }
 
-        if raw.hasPrefix("'") {
+        if raw.hasPrefix(" ") {
             let rest = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
             return ParsedLauncherQuery(mode: .files, term: rest, explicitPrefix: true)
         }
-        if raw.hasPrefix(" ") && raw.count > 1 {
+        if raw.hasPrefix("'") {
             let rest = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
-            if !rest.isEmpty {
-                return ParsedLauncherQuery(mode: .files, term: rest, explicitPrefix: true)
-            }
+            return ParsedLauncherQuery(mode: .files, term: rest, explicitPrefix: true)
         }
         let lower = raw.lowercased()
         if lower.hasPrefix("f ") {
