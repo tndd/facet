@@ -286,20 +286,8 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         let end = ceil(now.timeIntervalSince1970 / 3600) * 3600
         let start = end - 86_400
 
-        // --- HEADER ---
-        facetDrawText(
-            "バッテリー · 24時間",
-            NSRect(x: padLeft, y: 8, width: bounds.width - 74, height: 14),
-            size: 10, color: .secondaryLabelColor, weight: .medium
-        )
-        facetDrawText(
-            "詳細 ›",
-            NSRect(x: bounds.width - 54, y: 8, width: 44, height: 14),
-            size: 9.5, color: .tertiaryLabelColor, weight: .medium, align: .right
-        )
-
-        // --- INTEGRATED QUICK SUMMARY STRIP: Remaining Time (left, compact) | Drain Slope (right, wider, same height) ---
-        let summaryTop: CGFloat = 25
+        // --- TOP: INTEGRATED QUICK SUMMARY STRIP (Remaining Time | Drain Slope, exact 2-line height) ---
+        let summaryTop: CGFloat = 9
         if let q = quickSummary {
             let divX: CGFloat = 105
             let leftW: CGFloat = divX - padLeft - 6
@@ -361,12 +349,23 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         }
 
         // Subtle separator below quick summary strip
-        let topSepY: CGFloat = 58
+        let topSepY: CGFloat = 43
         NSColor.separatorColor.withAlphaComponent(0.22).setFill()
         NSRect(x: padLeft, y: topSepY, width: bounds.width - padLeft * 2, height: 0.5).fill()
 
-        // --- MIDDLE: Battery 24h ---
-        let batPlot = NSRect(x: padLeft, y: topSepY + 7, width: plotW, height: 64)
+        // --- MIDDLE: Battery 24h (title directly above green bars) ---
+        facetDrawText(
+            "バッテリー · 24時間",
+            NSRect(x: padLeft, y: topSepY + 6, width: bounds.width - 74, height: 14),
+            size: 10, color: .secondaryLabelColor, weight: .medium
+        )
+        facetDrawText(
+            "詳細 ›",
+            NSRect(x: bounds.width - 54, y: topSepY + 6, width: 44, height: 14),
+            size: 9.5, color: .tertiaryLabelColor, weight: .medium, align: .right
+        )
+
+        let batPlot = NSRect(x: padLeft, y: topSepY + 23, width: plotW, height: 64)
         drawGrid(in: batPlot, hSteps: 4, vSteps: 8)
         for (index, label) in ["100", "50", "0"].enumerated() {
             facetDrawText(
