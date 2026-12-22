@@ -310,8 +310,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                         return nil
                     } else if mods.isEmpty {
                         // Return -> save quick note & close (no sticky, no board)
-                        let parsed = ParsedLauncherQuery.parse(self.viewModel.query)
-                        let body = parsed.term.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let body = self.viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !body.isEmpty {
                             self.onSaveQuickNote(body)
                         }

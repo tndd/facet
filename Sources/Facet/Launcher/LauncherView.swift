@@ -56,6 +56,12 @@ struct LauncherView: View {
         .onAppear {
             searchFocused = true
         }
+        .onChange(of: vm.effectiveMode) { _, _ in
+            searchFocused = true
+            DispatchQueue.main.async {
+                searchFocused = true
+            }
+        }
     }
 
     // MARK: - Search Header
