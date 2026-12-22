@@ -319,41 +319,33 @@ private struct PerformanceMonitorPane: View {
                 }
             }
 
-            // Section 3: Battery Longevity & Powerlog-Backfilled 24h Chart
+            // Section 3: Battery Longevity, 24h Charts & Integrated Idle Status
             Section {
-                BatteryLongevitySectionView(
+                BatterySectionView(
                     battery: state.snapshot.battery,
                     samples: state.batteryHistory.samples,
                     screenOnHours: state.screenOnHours,
                     summary: state.batterySummary,
+                    idleReport: state.batteryIdleReport,
+                    preventers: state.sleepPreventers,
+                    sleepDiagnosis: state.sleepDiagnosis,
+                    sleepDiagnosisRunning: state.sleepDiagnosisRunning,
+                    onRunSleepDiagnosis: { state.runSleepDiagnosis() },
                     now: state.snapshot.date
                 )
             } header: {
-                Text("バッテリーと劣化管理")
+                Text("バッテリーと待機状態")
             }
 
-            // Section 4: Per-App Energy Consumption (Powerlog Coalition)
+            // Section 4: Per-App Usage & Energy Consumption (All / Idle)
             Section {
-                AppEnergyBreakdownCardView(
+                AppEnergySectionView(
                     items: state.appEnergyItems,
-                    totalJoules: state.appEnergyTotalJoules,
+                    idleReport: state.idleDrainReport,
                     windowHours: $state.energyWindowHours
                 )
             } header: {
-                Text("アプリ別エネルギー消費")
-            }
-
-            // Section 5: Sleep Diagnosis (idle drain + preventers + wake history)
-            Section {
-                SleepDiagnosisCardView(
-                    summary: state.batterySummary,
-                    preventers: state.sleepPreventers,
-                    diagnosis: state.sleepDiagnosis,
-                    isRunning: state.sleepDiagnosisRunning,
-                    onRunDiagnosis: { state.runSleepDiagnosis() }
-                )
-            } header: {
-                Text("スリープ診断")
+                Text("アプリ別の消費と使用状況")
             }
         }
         .formStyle(.grouped)
