@@ -170,17 +170,180 @@ private struct BatteryKPIStripView: View {
     }
 }
 
-// MARK: - Compact Battery Summary Card (for Performance Tab)
+// MARK: - Statistical Active Drain Slope Strip + Personal 30-Day Range Gauge
 
-/// Concise overview card shown on the Performance tab: 4 KPIs + 1-line sleep status + jump link to full Battery tab.
-struct BatteryCompactSummaryCardView: View {
-    let battery: BatteryReading?
-    let summary: BatterySummary
-    let idleReport: IdleDrainReport
-    let preventers: [SleepPreventer]
-    let onOpenBatteryDetails: () -> Void
+private struct DrainSlopeStripView: View {
+    let slopeStats: BatteryDrainSlopeStats
+    var compact: Bool = false
 
     var body: some View {
+        if let rate = slopeStats.recentRatePerHour {
+            let meta = ratingMeta(slopeStats.rating)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(slopeStats.isLiveSession ? "現在の減り勾配" : "直近の減り勾配")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "-%.1f%%/時", rate))
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                        if let label = meta.label {
+                            Text(label)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(meta.color)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(meta.color.opacity(0.14), in: Capsule())
+                        }
+                        if let delta = slopeStats.deltaPercentVsMedian, abs(delta) >= 5 {
+                            Text(delta > 0 ? "+\(delta)%" : "\(delta)%")
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .foregroundStyle(delta >= 20 ? meta.color : .secondary)
+                        }
+                    }
+
+                    if !compact, let baselineText = baselineDetailText {
+                        Text(baselineText)
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                if let p25 = slopeStats.baselineP25,
+                   let med = slopeStats.baselineMedian,
+                   let p75 = slopeStats.baselineP75,
+                   slopeStats.baselineWindowCount >= 6 {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        PersonalSlopeRangeGauge(
+                            current: rate,
+                            p25: p25,
+                            median: med,
+                            p75: p75,
+                            p90: slopeStats.baselineP90 ?? (p75 * 1.25),
+                            dotColor: meta.color
+                        )
+                        .frame(width: compact ? 84 : 112, height: 10)
+
+                        if compact {
+                            Text(String(format: "通常 %.1f〜%.1f%%/時", p25, p75))
+                                .font(.system(size: 9.5).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            .help(slopeTooltip(rate: rate))
+        }
+    }
+
+    private var baselineDetailText: String? {
+        guard let p25 = slopeStats.baselineP25,
+              let med = slopeStats.baselineMedian,
+              let p75 = slopeStats.baselineP75,
+              slopeStats.baselineWindowCount >= 6 else {
+            return "過去30日の基準データを蓄積中です"
+        }
+        return String(format: "あなたの通常範囲 %.1f〜%.1f%%/時（30日中央値 %.1f%%/時 · %d区間）", p25, p75, med, slopeStats.baselineWindowCount)
+    }
+
+    private func slopeTooltip(rate: Double) -> String {
+        var parts = [String(format: "直近のアクティブ放電勾配（最小二乗回帰）：-%.2f%%/時", rate)]
+        if let p25 = slopeStats.baselineP25,
+           let med = slopeStats.baselineMedian,
+           let p75 = slopeStats.baselineP75,
+           slopeStats.baselineWindowCount >= 6 {
+            parts.append(String(format: "過去30日の中央値：%.2f%%/時（通常レンジ %.2f〜%.2f%%/時）", med, p25, p75))
+        }
+        return parts.joined(separator: " / ")
+    }
+
+    private func ratingMeta(_ rating: BatteryDrainSlopeStats.Rating?) -> (label: String?, color: Color) {
+        switch rating {
+        case .low:      return ("省電力", .green)
+        case .normal:   return ("いつも並み", .blue)
+        case .elevated: return ("やや速め", .orange)
+        case .high:     return ("いつもより速い", .red)
+        case nil:       return (nil, .secondary)
+        }
+    }
+}
+
+/// Tiny horizontal range bar showing where current drain slope sits inside the user's personal 30-day [P25..P75] band.
+private struct PersonalSlopeRangeGauge: View {
+    let current: Double
+    let p25: Double
+    let median: Double
+    let p75: Double
+    let p90: Double
+    let dotColor: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let scaleMax = max(p90 * 1.35, current * 1.15, 10.0)
+            let xP25 = w * CGFloat(min(1, max(0, p25 / scaleMax)))
+            let xMed = w * CGFloat(min(1, max(0, median / scaleMax)))
+            let xP75 = w * CGFloat(min(1, max(0, p75 / scaleMax)))
+            let xCur = w * CGFloat(min(1, max(0, current / scaleMax)))
+
+            ZStack(alignment: .leading) {
+                // Full track
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 4)
+                    .position(x: w / 2, y: h / 2)
+
+                // Personal normal band (P25..P75)
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.blue.opacity(0.26))
+                    .frame(width: max(6, xP75 - xP25), height: 6)
+                    .position(x: (xP25 + xP75) / 2, y: h / 2)
+
+                // Median tick
+                Rectangle()
+                    .fill(Color.primary.opacity(0.35))
+                    .frame(width: 1, height: 8)
+                    .position(x: xMed, y: h / 2)
+
+                // Current slope dot
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7.5, height: 7.5)
+                    .shadow(color: dotColor.opacity(0.4), radius: 2)
+                    .position(x: min(w - 4, max(4, xCur)), y: h / 2)
+            }
+        }
+    }
+}
+
+// MARK: - Compact Battery Summary Card (for Performance Tab)
+
+/// Concise overview card shown on the Performance tab: 4 KPIs + 24h green battery chart +
+/// statistical drain slope + 1-line sleep status + jump link to full Battery tab.
+struct BatteryCompactSummaryCardView: View {
+    let battery: BatteryReading?
+    let samples: [BatterySample]
+    let summary: BatterySummary
+    let slopeStats: BatteryDrainSlopeStats
+    let idleReport: IdleDrainReport
+    let preventers: [SleepPreventer]
+    let now: Date
+    let onOpenBatteryDetails: () -> Void
+
+    @State private var hoveredBucket: BatteryBucket?
+
+    var body: some View {
+        let alignedEnd = ceil(now.timeIntervalSince1970 / 3600) * 3600
+        let alignedStart = alignedEnd - 86_400
+        let startDate = Date(timeIntervalSince1970: alignedStart)
+        let endDate = Date(timeIntervalSince1970: alignedEnd)
+        let filledBuckets = BatteryHistory.bucketsFilled(samples, now: now)
+
         VStack(alignment: .leading, spacing: 10) {
             BatteryKPIStripView(
                 battery: battery,
@@ -188,6 +351,40 @@ struct BatteryCompactSummaryCardView: View {
                 idleReport: idleReport,
                 showChargePercentInFirstColumn: true
             )
+
+            Divider()
+
+            // Green 24h Battery Bar Chart + Statistical Drain Slope
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let hovered = hoveredBucket {
+                        Text(hoveredDescription(hovered))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text("バッテリー残量（過去24時間）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let date = summary.lastChargedDate, let pct = summary.lastChargedPercent {
+                        Text(TelemetryFormatting.lastCharged(date: date, percent: pct, now: now))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                BatteryHistorySwiftChart(
+                    buckets: filledBuckets,
+                    available: battery != nil,
+                    startDate: startDate,
+                    endDate: endDate,
+                    chartHeight: 72,
+                    hoveredBucket: $hoveredBucket
+                )
+
+                DrainSlopeStripView(slopeStats: slopeStats, compact: true)
+            }
 
             Divider()
 
@@ -229,6 +426,17 @@ struct BatteryCompactSummaryCardView: View {
         .padding(.vertical, 4)
     }
 
+    private func hoveredDescription(_ bucket: BatteryBucket) -> String {
+        let stateStr = bucket.charging ? "充電中" : (bucket.isSleep ? "スリープ中" : "使用中")
+        let slopeSuffix: String
+        if !bucket.charging && !bucket.isSleep, let s = slopeStats.localSlope(for: bucket.start) {
+            slopeSuffix = String(format: " · -%.1f%%/時", s)
+        } else {
+            slopeSuffix = ""
+        }
+        return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)\(slopeSuffix)）"
+    }
+
     private var statusDotColor: Color {
         if idleReport.hasAnomaly { return .orange }
         if idleReport.stretches.isEmpty { return .secondary.opacity(0.5) }
@@ -263,6 +471,7 @@ struct BatterySectionView: View {
     let samples: [BatterySample]
     let screenOnHours: [ScreenOnHourBucket]
     let summary: BatterySummary
+    let slopeStats: BatteryDrainSlopeStats
     let idleReport: IdleDrainReport
     let preventers: [SleepPreventer]
     let sleepDiagnosis: SleepLogSummary?
@@ -316,6 +525,7 @@ struct BatterySectionView: View {
                     available: battery != nil,
                     startDate: startDate,
                     endDate: endDate,
+                    chartHeight: 88,
                     hoveredBucket: $hoveredBucket
                 )
 
@@ -329,6 +539,11 @@ struct BatterySectionView: View {
                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                if slopeStats.recentRatePerHour != nil {
+                    DrainSlopeStripView(slopeStats: slopeStats, compact: false)
+                        .padding(.top, 4)
                 }
             }
 
@@ -391,7 +606,13 @@ struct BatterySectionView: View {
 
     private func hoveredDescription(_ bucket: BatteryBucket) -> String {
         let stateStr = bucket.charging ? "充電中" : (bucket.isSleep ? "スリープ中" : "使用中")
-        return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)）"
+        let slopeSuffix: String
+        if !bucket.charging && !bucket.isSleep, let s = slopeStats.localSlope(for: bucket.start) {
+            slopeSuffix = String(format: " · -%.1f%%/時", s)
+        } else {
+            slopeSuffix = ""
+        }
+        return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)\(slopeSuffix)）"
     }
 
     private func hoveredScreenDescription(_ hour: ScreenOnHourBucket) -> String {
@@ -415,6 +636,7 @@ private struct BatteryHistorySwiftChart: View {
     let available: Bool
     let startDate: Date
     let endDate: Date
+    var chartHeight: CGFloat = 88
     @Binding var hoveredBucket: BatteryBucket?
 
     var body: some View {
@@ -515,7 +737,7 @@ private struct BatteryHistorySwiftChart: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(height: 88)
+        .frame(height: chartHeight)
     }
 }
 

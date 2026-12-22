@@ -320,13 +320,16 @@ private struct PerformanceMonitorPane: View {
                 }
             }
 
-            // Section 3: Compact Battery Overview (links to full Battery tab)
+            // Section 3: Compact Battery Overview + Green 24h Chart + Drain Slope
             Section {
                 BatteryCompactSummaryCardView(
                     battery: state.snapshot.battery,
+                    samples: state.batteryHistory.samples,
                     summary: state.batterySummary,
+                    slopeStats: state.batterySlopeStats,
                     idleReport: state.batteryIdleReport,
                     preventers: state.sleepPreventers,
+                    now: state.snapshot.date,
                     onOpenBatteryDetails: { state.selectedTab = .battery }
                 )
             } header: {
@@ -371,13 +374,14 @@ private struct BatteryAnalyticsPane: View {
 
     var body: some View {
         Form {
-            // Section 1: Detailed Battery KPIs, 24h Charts & Sleep Status
+            // Section 1: Detailed Battery KPIs, 24h Charts, Drain Slope & Sleep Status
             Section {
                 BatterySectionView(
                     battery: state.snapshot.battery,
                     samples: state.batteryHistory.samples,
                     screenOnHours: state.screenOnHours,
                     summary: state.batterySummary,
+                    slopeStats: state.batterySlopeStats,
                     idleReport: state.batteryIdleReport,
                     preventers: state.sleepPreventers,
                     sleepDiagnosis: state.sleepDiagnosis,

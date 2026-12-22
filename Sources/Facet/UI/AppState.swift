@@ -68,6 +68,7 @@ final class AppState: ObservableObject {
     @Published var powerHistory: [Double] = []
     @Published var topMemoryProcesses: [TopMemoryProcess] = []
     @Published var batterySummary: BatterySummary = BatterySummary()
+    @Published var batterySlopeStats: BatteryDrainSlopeStats = BatteryDrainSlopeStats()
     @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
     @Published var appEnergyTotalJoules: Double = 0
@@ -649,6 +650,9 @@ final class AppState: ObservableObject {
                     }
                     self.powerlogScreenOnMap = map
                     self.rebuildScreenOnHours(now: now)
+                }
+                if let slope = pl.slopeStats {
+                    self.batterySlopeStats = slope
                 }
                 self.appEnergyItems = pl.energy.items
                 self.appEnergyTotalJoules = pl.energy.totalJoules
