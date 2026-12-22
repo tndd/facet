@@ -68,6 +68,7 @@ final class AppState: ObservableObject {
     @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
     @Published var appEnergyTotalJoules: Double = 0
+    @Published var appPowerRates: [AppPowerRateItem] = []
     @Published var idleDrainReport: IdleDrainReport = IdleDrainReport()
     @Published var batteryIdleReport: IdleDrainReport = IdleDrainReport()
     @Published var sleepPreventers: [SleepPreventer] = []
@@ -647,8 +648,9 @@ final class AppState: ObservableObject {
                 }
                 self.appEnergyItems = pl.energy.items
                 self.appEnergyTotalJoules = pl.energy.totalJoules
+                self.appPowerRates = pl.powerRates
                 self.idleDrainReport = pl.idleReport
-                if hours >= 24.0 || self.batteryIdleReport.stretches.isEmpty {
+                if abs(hours - 24.0) < 0.1 || self.batteryIdleReport.stretches.isEmpty {
                     self.batteryIdleReport = pl.idleReport
                 }
                 if self.isPopoverVisible {

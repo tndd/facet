@@ -337,11 +337,13 @@ private struct PerformanceMonitorPane: View {
                 Text("バッテリーと待機状態")
             }
 
-            // Section 4: Per-App Usage & Energy Consumption (All / Idle)
+            // Section 4: Per-App Usage, Power Rate & Idle Culprits
             Section {
                 AppEnergySectionView(
                     items: state.appEnergyItems,
+                    powerRates: state.appPowerRates,
                     idleReport: state.idleDrainReport,
+                    batteryCapacityWh: state.snapshot.battery?.nominalCapacityWh,
                     windowHours: $state.energyWindowHours
                 )
             } header: {
