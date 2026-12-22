@@ -320,15 +320,13 @@ private struct PerformanceMonitorPane: View {
                 }
             }
 
-            // Section 3: Compact Battery Overview + Green 24h Chart + Drain Slope
+            // Section 3: Compact Battery Charts (Green 24h Battery + Blue 24h Screen-On)
             Section {
                 BatteryCompactSummaryCardView(
                     battery: state.snapshot.battery,
                     samples: state.batteryHistory.samples,
-                    summary: state.batterySummary,
+                    screenOnHours: state.screenOnHours,
                     slopeStats: state.batterySlopeStats,
-                    idleReport: state.batteryIdleReport,
-                    preventers: state.sleepPreventers,
                     now: state.snapshot.date,
                     onOpenBatteryDetails: { state.selectedTab = .battery }
                 )

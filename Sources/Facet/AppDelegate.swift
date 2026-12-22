@@ -154,7 +154,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         dashboardView.update(
             snapshot: state.snapshot,
             history: state.batteryHistory,
-            screenOnHours: state.screenOnHours
+            screenOnHours: state.screenOnHours,
+            slopeStats: state.batterySlopeStats
         )
         dashboardView.updateControls(
             antiSleepOn: state.antiSleepState.isActive,

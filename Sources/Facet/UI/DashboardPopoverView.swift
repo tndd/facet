@@ -415,16 +415,83 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
     }
 }
 
+/// Two-column Control Center summary card between CPU/Mem and 24h Battery charts:
+/// Left: Remaining Time (+ current % & W) | Right: Statistical Drain Slope (%/hr + personal rating).
+final class CompactBatteryQuickCardView: FlippedNSView {
+    struct SummaryData {
+        let leftTitle: String
+        let leftValue: String
+        let leftDetail: String
+        let rightTitle: String
+        let rightValue: String
+        let rightDetail: String
+        let rightTint: NSColor
+    }
+
+    var data = SummaryData(
+        leftTitle: "残り時間",
+        leftValue: "—",
+        leftDetail: "",
+        rightTitle: "消費勾配",
+        rightValue: "計測中",
+        rightDetail: "30日基準を算出中",
+        rightTint: .secondaryLabelColor
+    ) {
+        didSet { needsDisplay = true }
+    }
+
+    /// Pass clicks straight through to the parent clickable CardSurfaceView.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let padX: CGFloat = 11
+        let midX = bounds.width / 2
+
+        // Hairline center vertical divider
+        NSColor.separatorColor.withAlphaComponent(0.32).setFill()
+        NSRect(x: midX - 0.25, y: 9, width: 0.5, height: bounds.height - 18).fill()
+
+        // Left column: Remaining time
+        let leftW = midX - padX - 8
+        facetDrawText(data.leftTitle, NSRect(x: padX, y: 7, width: leftW, height: 12),
+                      size: 9.5, color: .secondaryLabelColor, weight: .medium)
+        facetDrawText(data.leftValue, NSRect(x: padX, y: 20, width: leftW, height: 16),
+                      size: 13, color: .labelColor, weight: .semibold, mono: true)
+        if !data.leftDetail.isEmpty {
+            facetDrawText(data.leftDetail, NSRect(x: padX, y: 37, width: leftW, height: 12),
+                          size: 9, color: .tertiaryLabelColor, weight: .regular, mono: true)
+        }
+
+        // Right column: Drain slope + statistical rating dot
+        let rightX = midX + 10
+        let rightW = bounds.width - rightX - padX
+        facetDrawText(data.rightTitle, NSRect(x: rightX, y: 7, width: rightW, height: 12),
+                      size: 9.5, color: .secondaryLabelColor, weight: .medium)
+        facetDrawText(data.rightValue, NSRect(x: rightX, y: 20, width: rightW, height: 16),
+                      size: 13, color: .labelColor, weight: .semibold, mono: true)
+
+        if !data.rightDetail.isEmpty {
+            let dotRect = NSRect(x: rightX, y: 40.5, width: 5, height: 5)
+            data.rightTint.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+            facetDrawText(data.rightDetail, NSRect(x: rightX + 8.5, y: 37, width: rightW - 8.5, height: 12),
+                          size: 9, color: .secondaryLabelColor, weight: .medium, mono: true)
+        }
+    }
+}
+
 /// Control Center–styled compact click popover:
-/// Compact horizontal bars (no dots) + 24h Battery & Screen-On charts (click -> Performance tab) + capsule footer toggles.
+/// Compact horizontal bars + Remaining Time / Drain Slope card + 24h Battery & Screen-On charts + capsule footer toggles.
 final class DashboardPopoverView: FlippedNSView {
-    static let size = NSSize(width: 282, height: 371)
+    static let size = NSSize(width: 282, height: 433)
 
     private let effect = NSVisualEffectView()
     private let titleLabel = NSTextField(labelWithString: "Facet")
     private let settingsButton = NSButton()
     private let metricsSurface = CardSurfaceView()
     private let metricsBars = CompactMetricsBarsView(frame: .zero)
+    private let batteryQuickSurface = CardSurfaceView()
+    private let batteryQuickCard = CompactBatteryQuickCardView(frame: .zero)
     private let chartSurface = CardSurfaceView()
     private let dualChart = BatteryAndScreenOnChartView(frame: .zero)
     private let antiSleepPill = ControlCenterPillButton()
@@ -468,6 +535,12 @@ final class DashboardPopoverView: FlippedNSView {
         metricsSurface.addSubview(metricsBars)
         addSubview(metricsSurface)
 
+        batteryQuickSurface.solidBackground = true
+        batteryQuickSurface.isClickable = true
+        batteryQuickSurface.onClick = { [weak self] in (self?.onOpenBattery ?? self?.onOpenPerformance)?() }
+        batteryQuickSurface.addSubview(batteryQuickCard)
+        addSubview(batteryQuickSurface)
+
         chartSurface.solidBackground = true
         chartSurface.isClickable = true
         chartSurface.onClick = { [weak self] in (self?.onOpenBattery ?? self?.onOpenPerformance)?() }
@@ -495,16 +568,24 @@ final class DashboardPopoverView: FlippedNSView {
         metricsSurface.frame = NSRect(x: 10, y: 34, width: bounds.width - 20, height: 89)
         metricsBars.frame = metricsSurface.bounds
 
-        chartSurface.frame = NSRect(x: 10, y: 131, width: bounds.width - 20, height: 192)
+        batteryQuickSurface.frame = NSRect(x: 10, y: 131, width: bounds.width - 20, height: 54)
+        batteryQuickCard.frame = batteryQuickSurface.bounds
+
+        chartSurface.frame = NSRect(x: 10, y: 193, width: bounds.width - 20, height: 192)
         dualChart.frame = chartSurface.bounds
 
-        let pillY: CGFloat = 331
+        let pillY: CGFloat = 393
         let pillH: CGFloat = 30
         antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
         drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
     }
 
-    func update(snapshot: Snapshot, history: BatteryHistory, screenOnHours: [ScreenOnHourBucket]) {
+    func update(
+        snapshot: Snapshot,
+        history: BatteryHistory,
+        screenOnHours: [ScreenOnHourBucket],
+        slopeStats: BatteryDrainSlopeStats
+    ) {
         let cpuVal = snapshot.cpu ?? 0
         let gpuVal = snapshot.gpu ?? 0
         let memFrac = snapshot.memoryTotal > 0 ? Double(snapshot.memoryUsed) / Double(snapshot.memoryTotal) : 0
@@ -523,10 +604,87 @@ final class DashboardPopoverView: FlippedNSView {
             .init(label: "メモリ", valueText: memText, fraction: memFrac, tint: Self.memTint)
         ]
 
+        batteryQuickCard.data = Self.makeBatteryQuickData(battery: snapshot.battery, slopeStats: slopeStats)
+
         dualChart.available = snapshot.battery != nil
         dualChart.now = snapshot.date
         dualChart.samples = history.samples
         dualChart.screenOnHours = screenOnHours
+    }
+
+    private static func makeBatteryQuickData(
+        battery: BatteryReading?,
+        slopeStats: BatteryDrainSlopeStats
+    ) -> CompactBatteryQuickCardView.SummaryData {
+        // Left column: Remaining time + current % / W
+        let leftTitle: String
+        let leftValue: String
+        let leftDetail: String
+        if let b = battery {
+            leftTitle = b.charging ? "満充電まで" : "残り時間"
+            if let mins = b.timeRemainingMinutes, mins > 0 {
+                let h = mins / 60
+                let m = mins % 60
+                if b.charging {
+                    leftValue = h > 0 ? "\(h)時間\(m)分" : "\(m)分"
+                } else {
+                    leftValue = h > 0 ? "約 \(h)時間\(m)分" : "約 \(m)分"
+                }
+            } else if b.charging {
+                leftValue = "充電中"
+            } else if b.pluggedIn {
+                leftValue = "電源接続"
+            } else {
+                leftValue = "計算中…"
+            }
+            let pctStr = "\(Int((b.level * 100).rounded()))%"
+            if let w = b.powerWatts {
+                leftDetail = String(format: "%@ · %.1f W", pctStr, w)
+            } else {
+                leftDetail = b.pluggedIn ? "\(pctStr) · AC" : pctStr
+            }
+        } else {
+            leftTitle = "電源"
+            leftValue = "AC接続"
+            leftDetail = "デスクトップ"
+        }
+
+        // Right column: Drain slope + statistical rating
+        let rightTitle = slopeStats.isLiveSession ? "現在の勾配" : "直近の勾配"
+        let rightValue: String
+        let rightDetail: String
+        let rightTint: NSColor
+        if let rate = slopeStats.recentRatePerHour {
+            rightValue = String(format: "-%.1f%%/時", rate)
+            let ratingLabel = slopeStats.rating?.rawValue ?? "通常"
+            if let delta = slopeStats.deltaPercentVsMedian, abs(delta) >= 8 {
+                let sign = delta > 0 ? "+" : ""
+                rightDetail = "\(ratingLabel) (\(sign)\(delta)%)"
+            } else {
+                rightDetail = ratingLabel
+            }
+            switch slopeStats.rating {
+            case .low:      rightTint = .systemGreen
+            case .normal:   rightTint = .systemBlue
+            case .elevated: rightTint = .systemOrange
+            case .high:     rightTint = .systemRed
+            case nil:       rightTint = .secondaryLabelColor
+            }
+        } else {
+            rightValue = "—"
+            rightDetail = "データ収集中"
+            rightTint = .secondaryLabelColor
+        }
+
+        return .init(
+            leftTitle: leftTitle,
+            leftValue: leftValue,
+            leftDetail: leftDetail,
+            rightTitle: rightTitle,
+            rightValue: rightValue,
+            rightDetail: rightDetail,
+            rightTint: rightTint
+        )
     }
 
     func updateControls(antiSleepOn: Bool, storedIconCount: Int) {

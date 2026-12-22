@@ -321,21 +321,20 @@ private struct PersonalSlopeRangeGauge: View {
     }
 }
 
-// MARK: - Compact Battery Summary Card (for Performance Tab)
+// MARK: - Compact Battery Charts Card (for Performance Tab)
 
-/// Concise overview card shown on the Performance tab: 4 KPIs + 24h green battery chart +
-/// statistical drain slope + 1-line sleep status + jump link to full Battery tab.
+/// Concise charts-only battery card shown on the Performance tab:
+/// 24h green Battery chart + 24h blue Screen-On chart, with a direct link to the full Battery tab.
 struct BatteryCompactSummaryCardView: View {
     let battery: BatteryReading?
     let samples: [BatterySample]
-    let summary: BatterySummary
+    let screenOnHours: [ScreenOnHourBucket]
     let slopeStats: BatteryDrainSlopeStats
-    let idleReport: IdleDrainReport
-    let preventers: [SleepPreventer]
     let now: Date
     let onOpenBatteryDetails: () -> Void
 
     @State private var hoveredBucket: BatteryBucket?
+    @State private var hoveredScreenHour: ScreenOnHourBucket?
 
     var body: some View {
         let alignedEnd = ceil(now.timeIntervalSince1970 / 3600) * 3600
@@ -345,17 +344,8 @@ struct BatteryCompactSummaryCardView: View {
         let filledBuckets = BatteryHistory.bucketsFilled(samples, now: now)
 
         VStack(alignment: .leading, spacing: 10) {
-            BatteryKPIStripView(
-                battery: battery,
-                summary: summary,
-                idleReport: idleReport,
-                showChargePercentInFirstColumn: true
-            )
-
-            Divider()
-
-            // Green 24h Battery Bar Chart + Statistical Drain Slope
-            VStack(alignment: .leading, spacing: 6) {
+            // Green 24h Battery Bar Chart
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline) {
                     if let hovered = hoveredBucket {
                         Text(hoveredDescription(hovered))
@@ -367,11 +357,15 @@ struct BatteryCompactSummaryCardView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if let date = summary.lastChargedDate, let pct = summary.lastChargedPercent {
-                        Text(TelemetryFormatting.lastCharged(date: date, percent: pct, now: now))
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                    Button(action: onOpenBatteryDetails) {
+                        HStack(spacing: 2) {
+                            Text("バッテリー詳細")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: 11, weight: .medium))
                     }
+                    .buttonStyle(.link)
                 }
 
                 BatteryHistorySwiftChart(
@@ -379,48 +373,40 @@ struct BatteryCompactSummaryCardView: View {
                     available: battery != nil,
                     startDate: startDate,
                     endDate: endDate,
-                    chartHeight: 72,
+                    chartHeight: 74,
                     hoveredBucket: $hoveredBucket
                 )
-
-                DrainSlopeStripView(slopeStats: slopeStats, compact: true)
             }
 
             Divider()
 
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 7, height: 7)
-
-                Text(statusHeadline)
-                    .font(.system(size: 11.5, weight: idleReport.hasAnomaly ? .semibold : .medium))
-                    .foregroundStyle(idleReport.hasAnomaly ? .primary : .secondary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                Button(action: onOpenBatteryDetails) {
-                    HStack(spacing: 2) {
-                        Text("バッテリー詳細")
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+            // Blue 24h Screen-On Usage Chart
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let sh = hoveredScreenHour {
+                        Text(hoveredScreenDescription(sh))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text("画面オンの使用状況")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    if let totalStr = totalScreenOnText(startTs: alignedStart, endTs: alignedEnd) {
+                        Text(totalStr)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .buttonStyle(.link)
-            }
 
-            if !preventers.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "pause.circle.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.orange)
-                    Text("スリープを抑制中：\(preventers.prefix(3).map(\.processName).joined(separator: "・"))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                ScreenOnSwiftChart(
+                    hours: screenOnHours,
+                    startDate: startDate,
+                    endDate: endDate,
+                    chartHeight: 58,
+                    hoveredHour: $hoveredScreenHour
+                )
             }
         }
         .padding(.vertical, 4)
@@ -437,28 +423,17 @@ struct BatteryCompactSummaryCardView: View {
         return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)\(slopeSuffix)）"
     }
 
-    private var statusDotColor: Color {
-        if idleReport.hasAnomaly { return .orange }
-        if idleReport.stretches.isEmpty { return .secondary.opacity(0.5) }
-        return .green
+    private func hoveredScreenDescription(_ hour: ScreenOnHourBucket) -> String {
+        let end = hour.hourStart.addingTimeInterval(3600)
+        return "\(TelemetryFormatting.timeHM(hour.hourStart))〜\(TelemetryFormatting.timeHM(end)) · 画面オン \(Int(hour.minutes.rounded()))分"
     }
 
-    private var statusHeadline: String {
-        if idleReport.hasAnomaly {
-            let topNames = idleReport.culprits.prefix(2).map(\.displayName)
-            if !topNames.isEmpty {
-                return "スリープ中に高い消費を検出：\(topNames.joined(separator: "・"))"
-            }
-            return "スリープ中に通常より多い消費を検出しました"
-        }
-        if let longest = idleReport.longestStretch {
-            let dur = TelemetryFormatting.compactHours(longest.durationHours)
-            if let drain = longest.drainPercent {
-                return "スリープ中は安定しています（最長 \(dur) · -\(drain)%）"
-            }
-            return "スリープ中は安定しています（最長 \(dur)）"
-        }
-        return "スリープ中の消費を自動監視しています"
+    private func totalScreenOnText(startTs: Double, endTs: Double) -> String? {
+        let total = screenOnHours
+            .filter { $0.hourStart.timeIntervalSince1970 >= startTs && $0.hourStart.timeIntervalSince1970 < endTs }
+            .reduce(0.0) { $0 + $1.minutes }
+        guard total >= 1 else { return nil }
+        return "過去24時間合計：\(TelemetryFormatting.duration(minutes: total))"
     }
 }
 
@@ -747,6 +722,7 @@ private struct ScreenOnSwiftChart: View {
     let hours: [ScreenOnHourBucket]
     let startDate: Date
     let endDate: Date
+    var chartHeight: CGFloat = 70
     @Binding var hoveredHour: ScreenOnHourBucket?
 
     var body: some View {
@@ -821,7 +797,7 @@ private struct ScreenOnSwiftChart: View {
                     }
             }
         }
-        .frame(height: 70)
+        .frame(height: chartHeight)
     }
 }
 

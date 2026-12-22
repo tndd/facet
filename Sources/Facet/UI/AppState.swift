@@ -33,7 +33,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var badgeColors: (top: Color, bottom: Color) {
         switch self {
         case .dashboard:   return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
-        case .performance: return (Color(red: 0.16, green: 0.74, blue: 0.56), Color(red: 0.08, green: 0.56, blue: 0.44))
+        case .performance: return (Color(red: 1.00, green: 0.56, blue: 0.18), Color(red: 0.90, green: 0.36, blue: 0.12))
         case .battery:     return (Color(red: 0.24, green: 0.78, blue: 0.36), Color(red: 0.11, green: 0.60, blue: 0.26))
         case .keys:        return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
         case .mouse:       return (Color(red: 0.68, green: 0.36, blue: 0.96), Color(red: 0.52, green: 0.20, blue: 0.84))
