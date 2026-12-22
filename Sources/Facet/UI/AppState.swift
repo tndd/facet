@@ -8,6 +8,7 @@ import AntiSleepCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case dashboard = "概要"
+    case launcher = "ランチャー"
     case performance = "パフォーマンス"
     case battery = "バッテリー"
     case keys = "キーとジェスチャー"
@@ -21,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .dashboard:   return "square.grid.2x2.fill"
+        case .launcher:    return "magnifyingglass"
         case .performance: return "gauge.with.dots.needle.33percent"
         case .battery:     return "battery.100percent.bolt"
         case .keys:        return "keyboard"
@@ -33,6 +35,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var badgeColors: (top: Color, bottom: Color) {
         switch self {
         case .dashboard:   return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
+        case .launcher:    return (Color(red: 0.26, green: 0.64, blue: 0.98), Color(red: 0.14, green: 0.42, blue: 0.90))
         case .performance: return (Color(red: 1.00, green: 0.56, blue: 0.18), Color(red: 0.90, green: 0.36, blue: 0.12))
         case .battery:     return (Color(red: 0.24, green: 0.78, blue: 0.36), Color(red: 0.11, green: 0.60, blue: 0.26))
         case .keys:        return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
@@ -102,6 +105,8 @@ final class AppState: ObservableObject {
 
     @Published var capturingRuleID: UUID?
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    @Published var launcherIndexedAppCount: Int = 0
+    @Published var clipboardHistoryCount: Int = 0
 
     /// True when launched as the isolated staging preview bundle (`dev.tndd.Facet.staging` or `--staging`).
     /// Prevents clobbering a running production `/Applications/Facet.app` (`hidutil`, `CGEventTap`, `MenuDrawer`, power assertions).
@@ -113,6 +118,12 @@ final class AppState: ObservableObject {
     let actions = SystemActions()
     let inputEngine: InputEngine
     let forceTouchMonitor: ForceTouchMonitor
+    let appIndexService = AppIndexService()
+    let spotlightFileSearch = SpotlightFileSearch()
+    let clipboardMonitor: ClipboardMonitor
+    let launcherFrecency: FrecencyStore
+    let globalHotKeyRegistrar = GlobalHotKeyRegistrar()
+    private(set) var launcherController: LauncherPanelController!
 
     private nonisolated let sampler = Sampler()
     private let samplerQueue = DispatchQueue(label: "facet.monitor.sampler", qos: .utility)
@@ -165,6 +176,14 @@ final class AppState: ObservableObject {
             .appendingPathComponent("Facet", isDirectory: true)
         self.batteryHistory = BatteryHistory(url: appSupport.appendingPathComponent("battery.json"))
         self.storageEngine = StorageEngine()
+        let clipboardFile = staging ? "clipboard-staging.json" : "clipboard.json"
+        let frecencyFile = staging ? "frecency-staging.json" : "frecency.json"
+        self.clipboardMonitor = ClipboardMonitor(
+            maxItems: loaded.launcher.clipboardMaxItems,
+            url: appSupport.appendingPathComponent(clipboardFile)
+        )
+        self.launcherFrecency = FrecencyStore(url: appSupport.appendingPathComponent(frecencyFile))
+        self.clipboardHistoryCount = self.clipboardMonitor.store.entries.count
 
         let powerRef = self.systemPower
         self.protectionSwitch = ProtectionSwitch { ProtectionSession(backend: powerRef) }
@@ -196,12 +215,58 @@ final class AppState: ObservableObject {
             self?.liveStage = stage
             self?.livePressure = pressure
         }
+
+        let launcherVM = LauncherViewModel(
+            appIndex: self.appIndexService,
+            fileSearch: self.spotlightFileSearch,
+            clipboardMonitor: self.clipboardMonitor,
+            frecency: self.launcherFrecency
+        )
+        self.launcherController = LauncherPanelController(
+            viewModel: launcherVM,
+            actions: self.actions,
+            isStaging: staging,
+            getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
+            onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(nil) }
+        )
+
+        self.appIndexService.onIndexUpdated = { [weak self] count in
+            self?.launcherIndexedAppCount = count
+        }
+        self.clipboardMonitor.onChanged = { [weak self] in
+            guard let self else { return }
+            self.clipboardHistoryCount = self.clipboardMonitor.store.entries.count
+            if self.launcherController.isVisible && self.launcherController.viewModel.effectiveMode == .clipboard {
+                self.launcherController.viewModel.recomputeResults()
+            }
+        }
+        self.inputEngine.onLauncherHotKey = { [weak self] in
+            self?.toggleLauncher(mode: .all)
+        }
+        self.inputEngine.onClipboardHotKey = { [weak self] in
+            self?.toggleLauncher(mode: .clipboard)
+        }
+        self.inputEngine.onPotentialCopy = { [weak self] in
+            self?.clipboardMonitor.notifyPotentialCopy()
+        }
+        self.globalHotKeyRegistrar.onLauncherHotKey = { [weak self] in
+            self?.toggleLauncher(mode: .all)
+        }
+        self.globalHotKeyRegistrar.onClipboardHotKey = { [weak self] in
+            self?.toggleLauncher(mode: .clipboard)
+        }
     }
 
     func startServices() {
         refreshPermissionsAndEngines()
         forceTouchMonitor.start()
         multitouchDevices = forceTouchMonitor.attachedDeviceCount
+        appIndexService.start(includeSystemSettings: config.launcher.includeSystemSettings)
+        clipboardMonitor.start(
+            enabled: config.launcher.enabled && config.launcher.clipboardEnabled,
+            maxItems: config.launcher.clipboardMaxItems
+        )
+        syncLauncherHotKeys()
 
         // Initial sample + Powerlog backfill for pre-launch 24h battery history & per-app energy
         sampleOnce()
@@ -221,6 +286,8 @@ final class AppState: ObservableObject {
                         self.isDisplayOrSystemAsleep = true
                         self.updateSamplingCadence()
                         self.forceTouchMonitor.pauseForSleep()
+                        self.clipboardMonitor.setAsleep(true)
+                        self.launcherFrecency.flush()
                         self.batteryHistory.flush()
                     }
                 }
@@ -237,6 +304,7 @@ final class AppState: ObservableObject {
                     guard let self else { return }
                     self.isDisplayOrSystemAsleep = false
                     self.forceTouchMonitor.resumeFromSleep()
+                    self.clipboardMonitor.setAsleep(false)
                     self.updateSamplingCadence()
                     self.sampleOnce()
                 }
@@ -253,6 +321,7 @@ final class AppState: ObservableObject {
                     guard let self else { return }
                     self.isDisplayOrSystemAsleep = false
                     self.forceTouchMonitor.resumeFromSleep()
+                    self.clipboardMonitor.setAsleep(false)
                     self.updateSamplingCadence()
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     self.refreshPowerlogData(includeBatteryBackfill: true)
@@ -324,6 +393,11 @@ final class AppState: ObservableObject {
         }
         workspaceObservers.removeAll()
         forceTouchMonitor.stop()
+        globalHotKeyRegistrar.unregisterAll()
+        spotlightFileSearch.cancel()
+        appIndexService.stop()
+        clipboardMonitor.stop()
+        launcherFrecency.flush()
         if isStaging {
             return
         }
@@ -377,6 +451,7 @@ final class AppState: ObservableObject {
         } else {
             tapActive = false
         }
+        syncLauncherHotKeys()
         helperAvailable = PowerHelper.availablePath() != nil
     }
 
@@ -393,6 +468,7 @@ final class AppState: ObservableObject {
             } else {
                 tapActive = false
             }
+            syncLauncherHotKeys()
         }
     }
 
@@ -846,6 +922,33 @@ final class AppState: ObservableObject {
 
     func removeKeyRule(_ id: UUID) {
         config.keyBindings.removeAll { $0.id == id }
+    }
+
+    // MARK: - Launcher & Clipboard
+
+    func toggleLauncher(mode: LauncherSearchMode = .all) {
+        launcherController.toggle(mode: mode)
+    }
+
+    func updateLauncherConfig(_ cfg: LauncherConfig) {
+        appIndexService.update(includeSystemSettings: cfg.includeSystemSettings)
+        clipboardMonitor.update(enabled: cfg.enabled && cfg.clipboardEnabled, maxItems: cfg.clipboardMaxItems)
+        syncLauncherHotKeys()
+    }
+
+    func syncLauncherHotKeys() {
+        // Production uses InputEngine's existing CGEventTap (zero extra listeners).
+        // Staging (or when Accessibility is not yet granted) uses zero-polling Carbon RegisterEventHotKey.
+        let useCarbonFallback = isStaging || !inputEngine.isTapActive
+        if useCarbonFallback && config.launcher.enabled {
+            globalHotKeyRegistrar.configure(launcher: config.launcher)
+        } else {
+            globalHotKeyRegistrar.unregisterAll()
+        }
+    }
+
+    func clearClipboardHistory() {
+        clipboardMonitor.clearHistory()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

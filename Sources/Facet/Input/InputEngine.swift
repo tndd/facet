@@ -23,6 +23,9 @@ final class InputEngine {
     private let scrollProcessor = ScrollProcessor()
     let functionKeyMapper = FunctionKeyMapper()
     weak var forceTouchMonitor: ForceTouchMonitor?
+    var onLauncherHotKey: (() -> Void)?
+    var onClipboardHotKey: (() -> Void)?
+    var onPotentialCopy: (() -> Void)?
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -393,6 +396,38 @@ final class InputEngine {
     }
 
     private func handleKeyDown(event: CGEvent, config: AppConfig) -> Bool {
+        let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        let mods = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+
+        // Observe Cmd+C / Cmd+X non-destructively to wake ClipboardMonitor immediately (zero polling cost)
+        if config.launcher.clipboardEnabled && mods == .maskCommand && (code == 8 || code == 7) {
+            DispatchQueue.main.async { [weak self] in
+                self?.onPotentialCopy?()
+            }
+        }
+
+        // Launcher & Clipboard global hotkeys inside the unified CGEventTap (zero extra daemon/tap)
+        if config.launcher.enabled {
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if matchesLauncherHotkey(code: code, mods: mods, hotkey: config.launcher.hotkey) {
+                if !isRepeat {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onLauncherHotKey?()
+                    }
+                }
+                return true
+            }
+            if config.launcher.clipboardEnabled,
+               matchesClipboardHotkey(code: code, mods: mods, hotkey: config.launcher.clipboardHotkey) {
+                if !isRepeat {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onClipboardHotKey?()
+                    }
+                }
+                return true
+            }
+        }
+
         guard let rule = matchingRule(for: event, config: config) else { return false }
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         if isRepeat {
@@ -411,7 +446,36 @@ final class InputEngine {
     }
 
     private func shouldConsumeKeyUp(event: CGEvent, config: AppConfig) -> Bool {
-        matchingRule(for: event, config: config) != nil
+        if config.launcher.enabled {
+            let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+            let mods = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+            if matchesLauncherHotkey(code: code, mods: mods, hotkey: config.launcher.hotkey) {
+                return true
+            }
+            if config.launcher.clipboardEnabled,
+               matchesClipboardHotkey(code: code, mods: mods, hotkey: config.launcher.clipboardHotkey) {
+                return true
+            }
+        }
+        return matchingRule(for: event, config: config) != nil
+    }
+
+    private func matchesLauncherHotkey(code: UInt16, mods: CGEventFlags, hotkey: LauncherHotkey) -> Bool {
+        guard code == hotkey.keyCode else { return false }
+        switch hotkey {
+        case .optionSpace:  return mods == .maskAlternate
+        case .commandSpace: return mods == .maskCommand
+        case .controlSpace: return mods == .maskControl
+        }
+    }
+
+    private func matchesClipboardHotkey(code: UInt16, mods: CGEventFlags, hotkey: ClipboardHotkey) -> Bool {
+        guard code == hotkey.keyCode else { return false }
+        switch hotkey {
+        case .optionShiftV:  return mods == [.maskAlternate, .maskShift]
+        case .commandShiftV: return mods == [.maskCommand, .maskShift]
+        case .disabled:      return false
+        }
     }
 
     private func modifierMatches(_ key: ModifierKey, flags: CGEventFlags) -> Bool {
