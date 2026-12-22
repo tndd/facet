@@ -1,0 +1,394 @@
+import AppKit
+import SwiftUI
+import FacetCore
+
+struct LauncherView: View {
+    @ObservedObject var vm: LauncherViewModel
+    let isStaging: Bool
+    @FocusState private var searchFocused: Bool
+
+    /// Physical baseline multiplier so `vm.windowScale == 1.0` (100%) matches the refined comfortable size.
+    static let baseScale: CGFloat = 1.2
+    /// Sleek narrower base width (at 100%, `520 * 1.2 = 624pt`).
+    static let baseWidth: CGFloat = 520
+
+    private var s: CGFloat { CGFloat(vm.windowScale) * Self.baseScale }
+    private var panelWidth: CGFloat { round(Self.baseWidth * s * CGFloat(vm.widthScale)) }
+
+    private var hasBodyContent: Bool {
+        if vm.effectiveMode == .clipboard {
+            return true
+        }
+        return !vm.results.isEmpty
+    }
+
+    private var dynamicListHeight: CGFloat {
+        let count = max(1, min(vm.results.count, vm.maxVisibleResults))
+        return CGFloat(count) * round(48 * s) + round(12 * s)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchHeader
+
+            if hasBodyContent {
+                Divider().opacity(0.45)
+
+                if vm.effectiveMode == .clipboard {
+                    clipboardSplitBody
+                } else {
+                    standardListBody
+                }
+            }
+        }
+        .frame(width: panelWidth)
+        .background(VisualEffectBackdrop())
+        .clipShape(RoundedRectangle(cornerRadius: round(16 * s), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: round(16 * s), style: .continuous)
+                .strokeBorder(
+                    vm.effectiveMode == .all ? Color.primary.opacity(0.14) : headerAccent.opacity(0.42),
+                    lineWidth: vm.effectiveMode == .all ? 0.75 : 1.25
+                )
+        )
+        .onAppear {
+            searchFocused = true
+        }
+    }
+
+    // MARK: - Search Header
+
+    private var searchHeader: some View {
+        HStack(spacing: round(10 * s)) {
+            Image(systemName: headerSymbol)
+                .font(.system(size: round(18 * s), weight: .medium))
+                .foregroundStyle(headerAccent)
+                .frame(width: round(24 * s))
+
+            TextField(placeholderText, text: $vm.query)
+                .textFieldStyle(.plain)
+                .font(.system(size: round(20 * s), weight: .regular))
+                .focused($searchFocused)
+                .disableAutocorrection(true)
+
+            if vm.isSearchingFiles {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.78 * s)
+            } else if !vm.query.isEmpty {
+                Button {
+                    vm.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: round(14 * s)))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, round(16 * s))
+        .padding(.vertical, round(13 * s))
+    }
+
+    private var headerSymbol: String {
+        switch vm.effectiveMode {
+        case .all:       return "magnifyingglass"
+        case .files:     return "doc.text.magnifyingglass"
+        case .clipboard: return "doc.on.clipboard"
+        }
+    }
+
+    private var headerAccent: Color {
+        switch vm.effectiveMode {
+        case .all:       return .accentColor
+        case .files:     return .orange
+        case .clipboard: return .teal
+        }
+    }
+
+    private var placeholderText: String {
+        switch vm.effectiveMode {
+        case .all:       return "アプリを検索"
+        case .files:     return "ファイルを検索"
+        case .clipboard: return "履歴を検索"
+        }
+    }
+
+    // MARK: - Standard Results List (Apps / Commands / Files)
+
+    private var standardListBody: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: round(2 * s)) {
+                    ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
+                        LauncherRowView(
+                            item: item,
+                            icon: vm.icon(for: item),
+                            index: idx,
+                            isSelected: idx == vm.selectedIndex,
+                            showRevealInFinder: vm.isCommandHeld && idx == vm.selectedIndex && item.canRevealInFinder,
+                            accent: headerAccent,
+                            scale: s
+                        )
+                        .id(item.id)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            vm.activate(index: idx)
+                        }
+                    }
+                }
+                .padding(.horizontal, round(8 * s))
+                .padding(.vertical, round(6 * s))
+            }
+            .onChange(of: vm.selectedIndex) { _, newIdx in
+                if vm.results.indices.contains(newIdx) {
+                    proxy.scrollTo(vm.results[newIdx].id, anchor: .center)
+                }
+            }
+        }
+        .frame(height: dynamicListHeight)
+    }
+
+    // MARK: - Clipboard Split View (List + Full Text Preview)
+
+    private var clipboardSplitBody: some View {
+        Group {
+            if vm.results.isEmpty {
+                emptyStateView
+            } else {
+                HStack(spacing: 0) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: round(2 * s)) {
+                                ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
+                                    LauncherRowView(
+                                        item: item,
+                                        icon: vm.icon(for: item),
+                                        index: idx,
+                                        isSelected: idx == vm.selectedIndex,
+                                        compact: true,
+                                        accent: headerAccent,
+                                        scale: s
+                                    )
+                                    .id(item.id)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        vm.selectedIndex = idx
+                                    }
+                                    .onTapGesture(count: 2) {
+                                        vm.activate(index: idx)
+                                    }
+                                }
+                            }
+                            .padding(round(6 * s))
+                        }
+                        .onChange(of: vm.selectedIndex) { _, newIdx in
+                            if vm.results.indices.contains(newIdx) {
+                                proxy.scrollTo(vm.results[newIdx].id, anchor: .center)
+                            }
+                        }
+                    }
+                    .frame(width: round(panelWidth * 0.47))
+
+                    Divider().opacity(0.45)
+
+                    clipboardPreviewPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(height: round(320 * s))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var clipboardPreviewPane: some View {
+        if let selected = vm.selectedResult, case .clipboard(let entry) = selected {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    Text(entry.text)
+                        .font(.system(size: round(12.5 * s), design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(round(12 * s))
+                }
+                Divider().opacity(0.35)
+                HStack(spacing: round(8 * s)) {
+                    if let app = entry.sourceAppName {
+                        Label(app, systemImage: "app.dashed")
+                            .font(.system(size: round(11 * s)))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Text("\(entry.characterCount)文字 · \(entry.lineCount)行")
+                        .font(.system(size: round(10.5 * s), design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, round(12 * s))
+                .padding(.vertical, round(8 * s))
+            }
+        } else {
+            VStack {
+                Text("項目を選択すると全文プレビューを表示します")
+                    .font(.system(size: round(12 * s)))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - Empty State
+
+    private var emptyStateView: some View {
+        VStack(spacing: round(6 * s)) {
+            Image(systemName: emptySymbol)
+                .font(.system(size: round(24 * s)))
+                .foregroundStyle(.tertiary)
+            Text(emptyTitle)
+                .font(.system(size: round(13 * s), weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(emptySubtitle)
+                .font(.system(size: round(11 * s)))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: round(280 * s))
+    }
+
+    private var emptySymbol: String {
+        switch vm.effectiveMode {
+        case .all:       return "magnifyingglass"
+        case .files:     return "doc.text.magnifyingglass"
+        case .clipboard: return "doc.on.clipboard"
+        }
+    }
+
+    private var emptyTitle: String {
+        switch vm.effectiveMode {
+        case .all:
+            return vm.isSearchingFiles ? "Spotlight でファイルを検索中…" : "一致する項目がありません"
+        case .files:
+            if vm.isSearchingFiles { return "Spotlight で検索中…" }
+            return vm.query.trimmingCharacters(in: .whitespaces).count < 2
+                ? "2文字以上でファイル検索を開始します"
+                : "一致するファイルが見つかりませんでした"
+        case .clipboard:
+            return vm.clipboardMonitor.store.entries.isEmpty
+                ? "クリップボード履歴はまだありません"
+                : "一致する履歴がありません"
+        }
+    }
+
+    private var emptySubtitle: String {
+        switch vm.effectiveMode {
+        case .all:       return "先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ切替"
+        case .files:     return "ホーム配下（~/Library 除く）を OS の Spotlight 索引から省電力検索"
+        case .clipboard: return "テキストをコピー（⌘C）すると自動でここに蓄積されます"
+        }
+    }
+
+}
+
+// MARK: - Result Row
+
+private struct LauncherRowView: View {
+    let item: LauncherResultKind
+    let icon: NSImage?
+    let index: Int
+    let isSelected: Bool
+    var compact: Bool = false
+    var showRevealInFinder: Bool = false
+    var accent: Color = .accentColor
+    var scale: CGFloat = 1.0
+
+    var body: some View {
+        HStack(spacing: round(10 * scale)) {
+            rowIcon
+                .frame(width: round((compact ? 24 : 30) * scale), height: round((compact ? 24 : 30) * scale))
+
+            VStack(alignment: .leading, spacing: round(1.5 * scale)) {
+                Text(item.title)
+                    .font(.system(size: round((compact ? 12.5 : 13.5) * scale), weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .white : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(showRevealInFinder ? "Finder で開く" : item.subtitle)
+                    .font(.system(size: round(10.5 * scale), weight: showRevealInFinder ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.86) : (showRevealInFinder ? accent : Color.secondary))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: round(6 * scale))
+
+            if let badge = item.badgeText {
+                Text(badge)
+                    .font(.system(size: round(10 * scale), weight: .medium))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+                    .padding(.horizontal, round(6 * scale))
+                    .padding(.vertical, round(2 * scale))
+                    .background(
+                        isSelected ? Color.white.opacity(0.18) : Color.primary.opacity(0.06),
+                        in: Capsule()
+                    )
+            }
+
+            if !compact && index < 9 {
+                Text("⌘\(index + 1)")
+                    .font(.system(size: round(10.5 * scale), weight: .medium, design: .rounded))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary.opacity(0.65))
+                    .frame(minWidth: round(24 * scale), alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, round(10 * scale))
+        .padding(.vertical, round((compact ? 6 : 7) * scale))
+        .background(
+            isSelected
+                ? RoundedRectangle(cornerRadius: round(9 * scale), style: .continuous)
+                    .fill(accent)
+                : nil
+        )
+    }
+
+    @ViewBuilder
+    private var rowIcon: some View {
+        if let nsImage = icon {
+            Image(nsImage: nsImage)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+        } else if case .command(let cmd) = item {
+            ZStack {
+                RoundedRectangle(cornerRadius: round(7 * scale), style: .continuous)
+                    .fill(isSelected ? Color.white.opacity(0.22) : cmd.tint.opacity(0.18))
+                Image(systemName: cmd.symbol)
+                    .font(.system(size: round(14 * scale), weight: .semibold))
+                    .foregroundStyle(isSelected ? .white : cmd.tint)
+            }
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: round(6 * scale), style: .continuous)
+                    .fill(isSelected ? Color.white.opacity(0.20) : Color.teal.opacity(0.15))
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: round(12 * scale), weight: .semibold))
+                    .foregroundStyle(isSelected ? .white : .teal)
+            }
+        }
+    }
+}
+
+// MARK: - Translucent Native Material Backdrop
+
+private struct VisualEffectBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}

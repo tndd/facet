@@ -413,5 +413,77 @@ do {
     check(summary2.intervals.isEmpty, "log parser drops short stretches and stretches ending on AC")
 }
 
+// 8. LauncherCore: Query Parser, FuzzyMatcher, FrecencyStore, ClipboardHistoryStore, backward-compatible AppConfig
+do {
+    // Query parser
+    let qAll = ParsedLauncherQuery.parse("safari")
+    check(qAll.mode == .all && qAll.term == "safari" && !qAll.explicitPrefix, "Plain query parses as .all")
+    let qQuote = ParsedLauncherQuery.parse("'README")
+    check(qQuote.mode == .files && qQuote.term == "README" && qQuote.explicitPrefix, "Leading quote enters file mode")
+    let qSpace = ParsedLauncherQuery.parse(" Package.swift")
+    check(qSpace.mode == .files && qSpace.term == "Package.swift" && qSpace.explicitPrefix, "Leading space enters file mode")
+    let qSpaceOnly = ParsedLauncherQuery.parse(" ")
+    check(qSpaceOnly.mode == .files && qSpaceOnly.term == "" && qSpaceOnly.explicitPrefix, "Single leading space enters file mode immediately")
+    let qF = ParsedLauncherQuery.parse("f invoice")
+    check(qF.mode == .files && qF.term == "invoice" && qF.explicitPrefix, "Leading 'f ' enters file mode")
+    let qCb = ParsedLauncherQuery.parse("cb token")
+    check(qCb.mode == .clipboard && qCb.term == "token" && qCb.explicitPrefix, "Leading 'cb ' enters clipboard mode")
+    let qCbOnly = ParsedLauncherQuery.parse("cb")
+    check(qCbOnly.mode == .clipboard && qCbOnly.term == "" && qCbOnly.explicitPrefix, "Bare 'cb' enters clipboard mode")
+
+    // Fuzzy matcher ranking
+    let sExact = FuzzyMatcher.score(query: "Safari", target: "Safari") ?? -1
+    let sPrefix = FuzzyMatcher.score(query: "saf", target: "Safari") ?? -1
+    let sAcronym = FuzzyMatcher.score(query: "am", target: "Activity Monitor") ?? -1
+    let sSubseq = FuzzyMatcher.score(query: "sfr", target: "Safari") ?? -1
+    let sNone = FuzzyMatcher.score(query: "xyz", target: "Safari")
+    check(sExact > sPrefix && sPrefix > sSubseq && sAcronym > 0 && sNone == nil, "FuzzyMatcher ranks exact > prefix > subsequence and matches acronyms")
+    let sJa = FuzzyMatcher.score(query: "設定", target: "システム設定") ?? -1
+    check(sJa > 0, "FuzzyMatcher matches Japanese localized names")
+
+    // Alfred-style recency & query latching ranking
+    let frec = FrecencyStore()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    // Chrome launched recently beats Chess even though Chess is a prefix match for "ch"
+    frec.recordUse(id: "app:Chrome", query: "ch", now: t0)
+    let chessScore = (FuzzyMatcher.score(query: "ch", target: "Chess") ?? 0) + frec.bonus(for: "app:Chess", query: "ch", now: t0.addingTimeInterval(60))
+    let chromeScore = (FuzzyMatcher.score(query: "ch", target: "Google Chrome") ?? 0) + frec.bonus(for: "app:Chrome", query: "ch", now: t0.addingTimeInterval(60))
+    check(chromeScore > chessScore, "Recent query latch promotes Google Chrome above Chess for 'ch'")
+
+    // Non-cumulative: even if Chrome was used many times in the past, picking Chess most recently for 'ch' puts Chess back on top
+    for i in 1...10 {
+        frec.recordUse(id: "app:Chrome", query: "ch", now: t0.addingTimeInterval(Double(-86_400 * (35 + i))))
+    }
+    frec.recordUse(id: "app:Chrome", query: "ch", now: t0.addingTimeInterval(-3600))
+    frec.recordUse(id: "app:Chess", query: "ch", now: t0.addingTimeInterval(120))
+    let chessScoreAfter = (FuzzyMatcher.score(query: "ch", target: "Chess") ?? 0) + frec.bonus(for: "app:Chess", query: "ch", now: t0.addingTimeInterval(180))
+    let chromeScoreAfter = (FuzzyMatcher.score(query: "ch", target: "Google Chrome") ?? 0) + frec.bonus(for: "app:Chrome", query: "ch", now: t0.addingTimeInterval(180))
+    check(chessScoreAfter > chromeScoreAfter, "Recency-based latch lets newer choice beat older cumulative launches")
+
+    // Global recency without exact query latch
+    frec.recordUse(id: "app:OldApp", now: t0.addingTimeInterval(-86_400 * 40))
+    frec.recordUse(id: "app:Safari", now: t0.addingTimeInterval(60))
+    check(frec.bonus(for: "app:Safari", now: t0.addingTimeInterval(120)) > frec.bonus(for: "app:OldApp", now: t0.addingTimeInterval(120)), "Global recency favors recently used apps over stale entries")
+
+    // Clipboard history store (dedup, whitespace skip, size guard, search, cap)
+    let cb = ClipboardHistoryStore(maxItems: 10)
+    check(!cb.record(text: "   \n\t  "), "Clipboard skips whitespace-only strings")
+    check(!cb.record(text: String(repeating: "a", count: ClipboardHistoryStore.maxStoredBytes + 1)), "Clipboard skips oversized >256KB text")
+    check(cb.record(text: "hello world", sourceAppName: "Terminal", now: t0), "Clipboard records valid text")
+    check(!cb.record(text: "hello world", sourceAppName: "Terminal", now: t0.addingTimeInterval(1)), "Clipboard ignores duplicate top entry")
+    check(cb.record(text: "second item", sourceAppName: "Safari", now: t0.addingTimeInterval(2)), "Clipboard prepends new item")
+    check(cb.record(text: "hello world", sourceAppName: "Notes", now: t0.addingTimeInterval(3)), "Re-copying older item moves it back to top")
+    check(cb.entries.count == 2 && cb.entries[0].text == "hello world" && cb.entries[0].sourceAppName == "Notes", "Clipboard deduplicates and refreshes metadata")
+    check(cb.search(query: "safari").count == 1 && cb.search(query: "hello").count == 1, "Clipboard search matches text and source app")
+
+    // Backward-compatible AppConfig decode (legacy JSON without `launcher` key)
+    let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
+    let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
+    check(decodedLegacy.menuBarMode == .hidden && decodedLegacy.launcher == LauncherConfig(), "Legacy AppConfig JSON decodes cleanly with default LauncherConfig")
+    check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
+    check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
+    check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
+}
+
 print("FacetTests finished: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

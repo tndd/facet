@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             if !self.state.isStaging {
                 self.state.inputEngine.update(config: cfg)
             }
+            self.state.updateLauncherConfig(cfg.launcher)
             self.state.forceTouchMonitor.update(config: cfg.forceTouch)
             self.applyMenuBarMode()
             self.state.updateSamplingCadence()
@@ -55,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         // Open menu window on direct launch (e.g. from Alfred or Finder) unless launched with --background
         if !CommandLine.arguments.contains("--background") {
-            openSettingsWindow(tab: .dashboard)
+            openSettingsWindow(tab: state.isStaging ? .launcher : .dashboard)
         }
     }
 
@@ -189,6 +190,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func showContextMenu(anchor: NSStatusBarButton) {
         let menu = NSMenu()
+        let launcherItem = NSMenuItem(
+            title: "ランチャーを開く（\(state.config.launcher.hotkey.label)）",
+            action: #selector(menuToggleLauncher),
+            keyEquivalent: ""
+        )
+        launcherItem.target = self
+        menu.addItem(launcherItem)
+
+        let clipboardItem = NSMenuItem(
+            title: "クリップボード履歴を開く",
+            action: #selector(menuOpenClipboard),
+            keyEquivalent: ""
+        )
+        clipboardItem.target = self
+        menu.addItem(clipboardItem)
+
+        menu.addItem(.separator())
+
         let openItem = NSMenuItem(title: "メニュー・設定を開く…", action: #selector(menuOpenSettings), keyEquivalent: ",")
         openItem.target = self
         menu.addItem(openItem)
@@ -292,6 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         NSApp.terminate(nil)
     }
 
+    @objc private func menuToggleLauncher() { state.toggleLauncher(mode: .all) }
+    @objc private func menuOpenClipboard() { state.toggleLauncher(mode: .clipboard) }
     @objc private func menuOpenSettings() { openSettingsWindow(tab: nil) }
     @objc private func menuToggleAntiSleep() { state.toggleAntiSleep() }
     @objc private func menuQuit() { NSApp.terminate(nil) }

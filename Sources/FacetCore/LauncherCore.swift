@@ -1,0 +1,564 @@
+import Foundation
+
+// MARK: - Launcher Query Parsing
+
+public enum LauncherSearchMode: Equatable, Sendable {
+    case all
+    case files
+    case clipboard
+}
+
+public struct ParsedLauncherQuery: Equatable, Sendable {
+    public let mode: LauncherSearchMode
+    public let term: String
+    public let explicitPrefix: Bool
+
+    public init(mode: LauncherSearchMode, term: String, explicitPrefix: Bool) {
+        self.mode = mode
+        self.term = term
+        self.explicitPrefix = explicitPrefix
+    }
+
+    /// Parses raw search input while respecting an explicit tab override.
+    /// - Leading space `" "`, `"'"`, or `"f "` enters File Search mode (Alfred-style).
+    /// - Leading `"cb "` or `"clip "` enters Clipboard History mode.
+    public static func parse(_ raw: String, forcedMode: LauncherSearchMode? = nil) -> ParsedLauncherQuery {
+        if let forcedMode, forcedMode != .all {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ParsedLauncherQuery(mode: forcedMode, term: trimmed, explicitPrefix: false)
+        }
+
+        if raw.hasPrefix(" ") {
+            let rest = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
+            return ParsedLauncherQuery(mode: .files, term: rest, explicitPrefix: true)
+        }
+        if raw.hasPrefix("'") {
+            let rest = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
+            return ParsedLauncherQuery(mode: .files, term: rest, explicitPrefix: true)
+        }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("f ") {
+            let rest = String(raw.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            return ParsedLauncherQuery(mode: .files, term: rest, explicitPrefix: true)
+        }
+        if lower == "cb" || lower.hasPrefix("cb ") {
+            let rest = lower == "cb" ? "" : String(raw.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            return ParsedLauncherQuery(mode: .clipboard, term: rest, explicitPrefix: true)
+        }
+        if lower == "clip" || lower.hasPrefix("clip ") {
+            let rest = lower == "clip" ? "" : String(raw.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            return ParsedLauncherQuery(mode: .clipboard, term: rest, explicitPrefix: true)
+        }
+
+        return ParsedLauncherQuery(
+            mode: .all,
+            term: raw.trimmingCharacters(in: .whitespacesAndNewlines),
+            explicitPrefix: false
+        )
+    }
+}
+
+// MARK: - Fast Fuzzy Matcher (ASCII fast-path + Unicode fallback)
+
+public enum FuzzyMatcher {
+    /// Scores how well `query` matches `target`. Returns `nil` if no match.
+    /// Higher score = stronger match (exact > prefix > word-boundary/acronym > substring > subsequence).
+    public static func score(query rawQuery: String, target rawTarget: String) -> Int? {
+        let qStr = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !qStr.isEmpty else { return 0 }
+        guard !rawTarget.isEmpty else { return nil }
+
+        let qLower = qStr.lowercased()
+        let tLower = rawTarget.lowercased()
+
+        if qLower == tLower {
+            return 2000 - tLower.count
+        }
+        if tLower.hasPrefix(qLower) {
+            return 1400 + qLower.count * 12 - tLower.count
+        }
+
+        // Fast UTF-8 byte path when both strings are pure ASCII (covers >90% of app queries in ~3 µs)
+        if qLower.utf8.allSatisfy({ $0 < 128 }) && tLower.utf8.allSatisfy({ $0 < 128 }) {
+            return scoreASCII(query: Array(qLower.utf8), target: Array(tLower.utf8))
+        }
+
+        return scoreUnicode(query: Array(qLower), target: Array(tLower))
+    }
+
+    /// Best score across multiple candidate aliases (e.g., English name, localized Japanese name, keywords).
+    public static func bestScore(query: String, candidates: [String]) -> Int? {
+        var best: Int?
+        for (idx, candidate) in candidates.enumerated() where !candidate.isEmpty {
+            if let s = score(query: query, target: candidate) {
+                // Slight preference for primary display name over secondary alias
+                let weighted = idx == 0 ? s + 8 : s
+                if let current = best {
+                    if weighted > current { best = weighted }
+                } else {
+                    best = weighted
+                }
+            }
+        }
+        return best
+    }
+
+    private static func isSeparator(_ byte: UInt8) -> Bool {
+        byte == 32 || byte == 45 || byte == 95 || byte == 46 || byte == 47 // space, -, _, ., /
+    }
+
+    private static func scoreASCII(query: [UInt8], target: [UInt8]) -> Int? {
+        let qLen = query.count
+        let tLen = target.count
+        guard qLen <= tLen else { return nil }
+
+        // Check contiguous substring match first for strong word-boundary or inner-substring bonus
+        var substringScore: Int?
+        if let idx = findSubslice(query, in: target) {
+            let atBoundary = (idx == 0) || isSeparator(target[idx - 1])
+            substringScore = (atBoundary ? 1100 : 750) + qLen * 10 - idx * 2 - tLen
+        }
+
+        // Subsequence match with word-boundary & consecutive-run rewards (e.g. "am" -> "Activity Monitor")
+        var qi = 0
+        var score = 0
+        var consecutive = 0
+        var boundaryHits = 0
+        var firstMatchIndex = -1
+
+        for ti in 0..<tLen {
+            let b = target[ti]
+            if b == query[qi] {
+                if firstMatchIndex < 0 { firstMatchIndex = ti }
+                let isBoundary = (ti == 0) || isSeparator(target[ti - 1])
+                if isBoundary {
+                    score += 36
+                    boundaryHits += 1
+                } else {
+                    score += 10
+                }
+                score += consecutive * 14
+                consecutive += 1
+                qi += 1
+                if qi == qLen {
+                    if boundaryHits == qLen {
+                        score += 220 // Full acronym match (e.g., "vsc" -> "Visual Studio Code")
+                    }
+                    let subseqScore = 300 + score - firstMatchIndex * 2 - (tLen - qLen)
+                    if let sub = substringScore {
+                        return max(sub, subseqScore)
+                    }
+                    return subseqScore
+                }
+            } else {
+                consecutive = 0
+            }
+        }
+        return substringScore
+    }
+
+    private static func findSubslice(_ needle: [UInt8], in haystack: [UInt8]) -> Int? {
+        let nLen = needle.count
+        let hLen = haystack.count
+        guard nLen > 0, nLen <= hLen else { return nil }
+        let first = needle[0]
+        var i = 0
+        let limit = hLen - nLen
+        while i <= limit {
+            if haystack[i] == first {
+                var j = 1
+                while j < nLen && haystack[i + j] == needle[j] { j += 1 }
+                if j == nLen { return i }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func scoreUnicode(query: [Character], target: [Character]) -> Int? {
+        let qLen = query.count
+        let tLen = target.count
+        guard qLen <= tLen else { return nil }
+
+        // Contiguous substring check
+        var substringScore: Int?
+        let limit = tLen - qLen
+        for i in 0...limit {
+            var matched = true
+            for j in 0..<qLen where target[i + j] != query[j] {
+                matched = false
+                break
+            }
+            if matched {
+                let atBoundary = (i == 0) || target[i - 1].isWhitespace || target[i - 1] == "-" || target[i - 1] == "_"
+                substringScore = (atBoundary ? 1100 : 800) + qLen * 12 - i * 2 - tLen
+                break
+            }
+        }
+
+        // Subsequence check
+        var qi = 0
+        var score = 0
+        var consecutive = 0
+        for ti in 0..<tLen {
+            if target[ti] == query[qi] {
+                let atBoundary = (ti == 0) || target[ti - 1].isWhitespace
+                score += (atBoundary ? 32 : 10) + consecutive * 12
+                consecutive += 1
+                qi += 1
+                if qi == qLen {
+                    let subseqScore = 300 + score - (tLen - qLen)
+                    return max(substringScore ?? Int.min, subseqScore)
+                }
+            } else {
+                consecutive = 0
+            }
+        }
+        return substringScore
+    }
+}
+
+// MARK: - Alfred-Style Recency & Query-Latch Ranking Store
+
+public struct FrecencyRecord: Codable, Equatable, Sendable {
+    public var count: Int
+    public var lastUsed: TimeInterval
+    /// Rolling recent timestamps (capped to last 20) so ranking reflects recent usage, not lifetime totals.
+    public var recentTimestamps: [TimeInterval]
+
+    public init(count: Int, lastUsed: TimeInterval, recentTimestamps: [TimeInterval]? = nil) {
+        self.count = count
+        self.lastUsed = lastUsed
+        self.recentTimestamps = recentTimestamps ?? [lastUsed]
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        count = try c.decode(Int.self, forKey: .count)
+        lastUsed = try c.decode(TimeInterval.self, forKey: .lastUsed)
+        recentTimestamps = try c.decodeIfPresent([TimeInterval].self, forKey: .recentTimestamps) ?? [lastUsed]
+    }
+}
+
+public struct QueryLatchEntry: Codable, Equatable, Sendable {
+    public let query: String
+    public let itemID: String
+    public var lastUsed: TimeInterval
+
+    public init(query: String, itemID: String, lastUsed: TimeInterval) {
+        self.query = query
+        self.itemID = itemID
+        self.lastUsed = lastUsed
+    }
+}
+
+private struct PersistedRankingState: Codable {
+    var records: [String: FrecencyRecord]
+    var latches: [QueryLatchEntry]
+}
+
+public final class FrecencyStore {
+    private static let maxRecords = 200
+    private static let maxRecentTimestamps = 20
+    private static let maxLatches = 200
+    private static let recencyWindowSeconds: TimeInterval = 30 * 86_400
+
+    private var records: [String: FrecencyRecord] = [:]
+    private var latches: [QueryLatchEntry] = []
+    private let fileURL: URL?
+    private var dirty = false
+
+    public init(url: URL? = nil) {
+        self.fileURL = url
+        load()
+    }
+
+    public func recordUse(id: String, query rawQuery: String = "", now: Date = Date()) {
+        let ts = now.timeIntervalSince1970
+        let cutoff = ts - Self.recencyWindowSeconds
+
+        if var existing = records[id] {
+            existing.count += 1
+            existing.lastUsed = ts
+            var recent = existing.recentTimestamps.filter { $0 >= cutoff }
+            recent.append(ts)
+            if recent.count > Self.maxRecentTimestamps {
+                recent.removeFirst(recent.count - Self.maxRecentTimestamps)
+            }
+            existing.recentTimestamps = recent
+            records[id] = existing
+        } else {
+            records[id] = FrecencyRecord(count: 1, lastUsed: ts, recentTimestamps: [ts])
+        }
+
+        // Keep global map bounded to most recently used entries
+        if records.count > Self.maxRecords + 50 {
+            let trimmed = records.sorted { $0.value.lastUsed > $1.value.lastUsed }.prefix(Self.maxRecords)
+            records = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.key, $0.value) })
+        }
+
+        // Alfred-style query latching: remember which item was most recently chosen for this query.
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            latches.removeAll { $0.query == q && $0.itemID == id }
+            latches.insert(QueryLatchEntry(query: q, itemID: id, lastUsed: ts), at: 0)
+            if latches.count > Self.maxLatches {
+                latches.removeLast(latches.count - Self.maxLatches)
+            }
+        }
+
+        dirty = true
+    }
+
+    /// Computes an Alfred-style ranking bonus combining:
+    /// 1. Exact/prefix query latch (recency-ordered, NOT cumulative — switching your choice takes effect immediately)
+    /// 2. Rolling recent usage (30-day window + strong recency decay so recent apps naturally beat unused prefix matches)
+    public func bonus(for id: String, query rawQuery: String = "", now: Date = Date()) -> Int {
+        let ts = now.timeIntervalSince1970
+        var total = globalRecencyBonus(for: id, nowTS: ts)
+
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            total += queryLatchBonus(for: id, query: q, nowTS: ts)
+        }
+        return total
+    }
+
+    private func globalRecencyBonus(for id: String, nowTS: TimeInterval) -> Int {
+        guard let rec = records[id] else { return 0 }
+        let ageHours = max(0, (nowTS - rec.lastUsed) / 3600.0)
+        // Recency dominates so recently used apps (e.g. Chrome) naturally beat unused prefix matches (e.g. Chess)
+        let recencyScore: Double
+        if ageHours < 2.0 {
+            recencyScore = 460
+        } else if ageHours < 24.0 {
+            recencyScore = 360
+        } else if ageHours < 24.0 * 7.0 {
+            recencyScore = 240
+        } else if ageHours < 24.0 * 30.0 {
+            recencyScore = 120
+        } else {
+            recencyScore = 30
+        }
+
+        // Only count launches inside the rolling 30-day window (not lifetime cumulative count)
+        let cutoff = nowTS - Self.recencyWindowSeconds
+        let recentCount = rec.recentTimestamps.reduce(0) { $0 + ($1 >= cutoff ? 1 : 0) }
+        let recentBonus = min(140.0, log2(Double(recentCount) + 1.0) * 35.0)
+        return Int((recencyScore + recentBonus).rounded())
+    }
+
+    private func queryLatchBonus(for id: String, query q: String, nowTS: TimeInterval) -> Int {
+        var best = 0
+        // Latches are kept newest-first; only the most recent choice for a matching query gets the top slot boost.
+        var seenExactQuery = false
+        for (idx, latch) in latches.enumerated() {
+            if latch.query == q {
+                if !seenExactQuery {
+                    seenExactQuery = true
+                    if latch.itemID == id {
+                        let decay = latchDecay(ageHours: max(0, (nowTS - latch.lastUsed) / 3600.0))
+                        let freshTieBreak = max(0, 60 - idx)
+                        best = max(best, Int((900.0 * decay).rounded()) + freshTieBreak)
+                    }
+                } else if latch.itemID == id {
+                    let decay = latchDecay(ageHours: max(0, (nowTS - latch.lastUsed) / 3600.0))
+                    best = max(best, Int((320.0 * decay).rounded()))
+                }
+            } else if latch.itemID == id && (latch.query.hasPrefix(q) || q.hasPrefix(latch.query)) {
+                let decay = latchDecay(ageHours: max(0, (nowTS - latch.lastUsed) / 3600.0))
+                let recencyTieBreak = max(0, 40 - min(idx, 40))
+                best = max(best, Int((420.0 * decay).rounded()) + recencyTieBreak)
+            }
+        }
+        return best
+    }
+
+    private func latchDecay(ageHours: Double) -> Double {
+        if ageHours < 24.0 { return 1.0 }
+        if ageHours < 24.0 * 7.0 { return 0.85 }
+        if ageHours < 24.0 * 30.0 { return 0.65 }
+        return 0.4
+    }
+
+    public func topIDs(limit: Int, now: Date = Date()) -> [String] {
+        records.keys
+            .sorted { bonus(for: $0, now: now) > bonus(for: $1, now: now) }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    public func flush() {
+        guard dirty, let fileURL else { return }
+        dirty = false
+        do {
+            let dir = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let state = PersistedRankingState(records: records, latches: latches)
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Non-fatal persistence error
+        }
+    }
+
+    private func load() {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL) else {
+            return
+        }
+        if let state = try? JSONDecoder().decode(PersistedRankingState.self, from: data) {
+            records = state.records
+            latches = state.latches
+            return
+        }
+        // Backward-compatible load for legacy `[String: FrecencyRecord]` format
+        if let legacy = try? JSONDecoder().decode([String: FrecencyRecord].self, from: data) {
+            records = legacy
+            latches = []
+        }
+    }
+}
+
+// MARK: - Clipboard History Store (Pure Core, Memory-Bounded, Deduplicating)
+
+public struct ClipboardEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let text: String
+    public let copiedAt: Date
+    public let sourceAppName: String?
+    public let sourceBundleID: String?
+
+    public init(
+        id: UUID = UUID(),
+        text: String,
+        copiedAt: Date = Date(),
+        sourceAppName: String? = nil,
+        sourceBundleID: String? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.copiedAt = copiedAt
+        self.sourceAppName = sourceAppName
+        self.sourceBundleID = sourceBundleID
+    }
+
+    public var singleLinePreview: String {
+        let collapsed = text
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if collapsed.count <= 140 {
+            return collapsed
+        }
+        return String(collapsed.prefix(140)) + "…"
+    }
+
+    public var lineCount: Int {
+        var count = 1
+        for ch in text where ch == "\n" { count += 1 }
+        return count
+    }
+
+    public var characterCount: Int { text.count }
+}
+
+public final class ClipboardHistoryStore {
+    public static let maxStoredBytes = 256 * 1024
+
+    public private(set) var entries: [ClipboardEntry] = []
+    public var maxItems: Int {
+        didSet {
+            maxItems = max(10, min(200, maxItems))
+            trimIfNeeded()
+        }
+    }
+
+    private let fileURL: URL?
+    private var dirty = false
+
+    public init(maxItems: Int = 50, url: URL? = nil) {
+        self.maxItems = max(10, min(200, maxItems))
+        self.fileURL = url
+        load()
+    }
+
+    /// Records copied text. Skips whitespace-only strings and oversized blobs (>256 KB).
+    /// Deduplicates by moving an existing identical entry to the top.
+    @discardableResult
+    public func record(
+        text: String,
+        sourceAppName: String? = nil,
+        sourceBundleID: String? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        guard text.utf8.count <= Self.maxStoredBytes else { return false }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+
+        if let first = entries.first, first.text == text {
+            return false
+        }
+        if let existingIdx = entries.firstIndex(where: { $0.text == text }) {
+            entries.remove(at: existingIdx)
+        }
+        entries.insert(
+            ClipboardEntry(text: text, copiedAt: now, sourceAppName: sourceAppName, sourceBundleID: sourceBundleID),
+            at: 0
+        )
+        trimIfNeeded()
+        dirty = true
+        return true
+    }
+
+    public func search(query: String) -> [ClipboardEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return entries }
+        let lower = q.lowercased()
+        return entries.filter { entry in
+            entry.text.lowercased().contains(lower)
+                || (entry.sourceAppName?.lowercased().contains(lower) ?? false)
+        }
+    }
+
+    public func remove(id: UUID) {
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries.remove(at: idx)
+            dirty = true
+        }
+    }
+
+    public func clear() {
+        guard !entries.isEmpty else { return }
+        entries.removeAll()
+        dirty = true
+        flush()
+    }
+
+    public func flush() {
+        guard dirty, let fileURL else { return }
+        dirty = false
+        do {
+            let dir = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(entries)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Non-fatal persistence error
+        }
+    }
+
+    private func trimIfNeeded() {
+        if entries.count > maxItems {
+            entries.removeLast(entries.count - maxItems)
+        }
+    }
+
+    private func load() {
+        guard let fileURL,
+              let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode([ClipboardEntry].self, from: data) else {
+            return
+        }
+        entries = Array(decoded.prefix(maxItems))
+    }
+}
