@@ -191,6 +191,61 @@ public struct ForceTouchConfig: Codable, Equatable, Sendable {
     }
 }
 
+public enum LauncherHotkey: String, Codable, CaseIterable, Sendable {
+    case optionSpace
+    case commandSpace
+    case controlSpace
+
+    public var label: String {
+        switch self {
+        case .optionSpace:  return "⌥ Space"
+        case .commandSpace: return "⌘ Space"
+        case .controlSpace: return "⌃ Space"
+        }
+    }
+
+    public var keyCode: UInt16 { 49 } // kVK_Space
+}
+
+public enum ClipboardHotkey: String, Codable, CaseIterable, Sendable {
+    case optionShiftV
+    case commandShiftV
+    case disabled
+
+    public var label: String {
+        switch self {
+        case .optionShiftV:  return "⌥ ⇧ V"
+        case .commandShiftV: return "⌘ ⇧ V"
+        case .disabled:      return "オフ"
+        }
+    }
+
+    public var keyCode: UInt16 { 9 } // kVK_ANSI_V
+}
+
+public struct LauncherConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool = true
+    public var hotkey: LauncherHotkey = .optionSpace
+    public var clipboardEnabled: Bool = true
+    public var clipboardHotkey: ClipboardHotkey = .optionShiftV
+    public var clipboardMaxItems: Int = 50
+    public var autoPasteClipboard: Bool = true
+    public var includeSystemSettings: Bool = true
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        hotkey = try c.decodeIfPresent(LauncherHotkey.self, forKey: .hotkey) ?? .optionSpace
+        clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
+        clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV
+        clipboardMaxItems = max(10, min(200, try c.decodeIfPresent(Int.self, forKey: .clipboardMaxItems) ?? 50))
+        autoPasteClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoPasteClipboard) ?? true
+        includeSystemSettings = try c.decodeIfPresent(Bool.self, forKey: .includeSystemSettings) ?? true
+    }
+}
+
 public struct AppConfig: Codable, Equatable, Sendable {
     public var menuBarMode: MenuBarMode = .singleIcon
     public var remapTopRowWithoutFn: Bool = true
@@ -200,8 +255,22 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var scroll: ScrollConfig = ScrollConfig()
     public var forceTouch: ForceTouchConfig = ForceTouchConfig()
     public var keyBindings: [KeyBindingRule] = AppConfig.defaultKeyBindings()
+    public var launcher: LauncherConfig = LauncherConfig()
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        menuBarMode = try c.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode) ?? .singleIcon
+        remapTopRowWithoutFn = try c.decodeIfPresent(Bool.self, forKey: .remapTopRowWithoutFn) ?? true
+        antiSleepOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .antiSleepOnLaunch) ?? false
+        windowControl = try c.decodeIfPresent(WindowControlConfig.self, forKey: .windowControl) ?? WindowControlConfig()
+        eikana = try c.decodeIfPresent(EikanaConfig.self, forKey: .eikana) ?? EikanaConfig()
+        scroll = try c.decodeIfPresent(ScrollConfig.self, forKey: .scroll) ?? ScrollConfig()
+        forceTouch = try c.decodeIfPresent(ForceTouchConfig.self, forKey: .forceTouch) ?? ForceTouchConfig()
+        keyBindings = try c.decodeIfPresent([KeyBindingRule].self, forKey: .keyBindings) ?? AppConfig.defaultKeyBindings()
+        launcher = try c.decodeIfPresent(LauncherConfig.self, forKey: .launcher) ?? LauncherConfig()
+    }
 
     public static func defaultKeyBindings() -> [KeyBindingRule] {
         [
