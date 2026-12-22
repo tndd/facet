@@ -70,6 +70,7 @@ public struct BatteryReading: Sendable {
     public let healthPercent: Double?
     public let nominalCapacityMah: Int?
     public let designCapacityMah: Int?
+    public let nominalCapacityWh: Double?
     public let cycleCount: Int?
     public let temperatureC: Double?
     public let averageTemperatureC: Double?
@@ -84,6 +85,7 @@ public struct BatteryReading: Sendable {
         healthPercent: Double? = nil,
         nominalCapacityMah: Int? = nil,
         designCapacityMah: Int? = nil,
+        nominalCapacityWh: Double? = nil,
         cycleCount: Int? = nil,
         temperatureC: Double? = nil,
         averageTemperatureC: Double? = nil,
@@ -97,6 +99,7 @@ public struct BatteryReading: Sendable {
         self.healthPercent = healthPercent
         self.nominalCapacityMah = nominalCapacityMah
         self.designCapacityMah = designCapacityMah
+        self.nominalCapacityWh = nominalCapacityWh
         self.cycleCount = cycleCount
         self.temperatureC = temperatureC
         self.averageTemperatureC = averageTemperatureC
@@ -170,6 +173,96 @@ public struct AppEnergyItem: Identifiable, Equatable, Sendable {
     /// True when the app consumed meaningful energy while the display was off / sleeping.
     public var hasNotableIdleActivity: Bool {
         idleEnergyJoules >= 20.0 || idleCpuSeconds >= 30.0
+    }
+}
+
+/// Foreground power intensity (average Watts while actively used on screen) for comparing app/browser efficiency.
+public struct AppPowerRateItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let bundleID: String
+    public let displayName: String
+    public let appPath: String?
+    public let foregroundSeconds: Double
+    public let foregroundEnergyJoules: Double
+    public let foregroundCpuSeconds: Double
+    public let foregroundGpuJoules: Double
+    public let isBrowser: Bool
+
+    public init(
+        id: String,
+        bundleID: String,
+        displayName: String,
+        appPath: String?,
+        foregroundSeconds: Double,
+        foregroundEnergyJoules: Double,
+        foregroundCpuSeconds: Double,
+        foregroundGpuJoules: Double,
+        isBrowser: Bool
+    ) {
+        self.id = id
+        self.bundleID = bundleID
+        self.displayName = displayName
+        self.appPath = appPath
+        self.foregroundSeconds = foregroundSeconds
+        self.foregroundEnergyJoules = foregroundEnergyJoules
+        self.foregroundCpuSeconds = foregroundCpuSeconds
+        self.foregroundGpuJoules = foregroundGpuJoules
+        self.isBrowser = isBrowser
+    }
+
+    /// Average SoC compute power draw (W = J/s = Wh/h) while actively in foreground.
+    public var watts: Double {
+        foregroundSeconds > 0 ? (foregroundEnergyJoules / foregroundSeconds) : 0
+    }
+
+    /// Average single-core-equivalent CPU load % while in foreground.
+    public var cpuLoadPercent: Double {
+        foregroundSeconds > 0 ? (foregroundCpuSeconds / foregroundSeconds) * 100.0 : 0
+    }
+
+    /// Estimated battery percentage drained per hour of active use attributable to this app's compute draw.
+    public func batteryPercentPerHour(capacityWh: Double?) -> Double? {
+        guard let cap = capacityWh, cap > 1.0, watts > 0 else { return nil }
+        return (watts / cap) * 100.0
+    }
+
+    public var efficiencyBandLabel: String {
+        if watts < 0.10 { return "省電力" }
+        if watts < 0.25 { return "標準" }
+        return "重め"
+    }
+
+    public static func isBrowserBundleID(_ bundleID: String) -> Bool {
+        let lower = bundleID.lowercased()
+        let exact: Set<String> = [
+            "com.apple.safari",
+            "com.apple.safaritechnologypreview",
+            "com.google.chrome",
+            "com.google.chrome.canary",
+            "com.google.chrome.beta",
+            "org.chromium.chromium",
+            "company.thebrowser.browser",
+            "company.thebrowser.dia",
+            "dev.arch.browser",
+            "app.zen-browser.zen",
+            "org.mozilla.firefox",
+            "org.mozilla.firefoxdeveloperedition",
+            "org.mozilla.nightly",
+            "com.brave.browser",
+            "com.brave.browser.beta",
+            "com.brave.browser.nightly",
+            "com.microsoft.edgemac",
+            "com.vivaldi.vivaldi",
+            "com.operasoftware.opera",
+            "com.operasoftware.operagx",
+            "com.kagi.kagimacos",
+            "com.sigmaos.sigmaos.macos",
+            "com.duckduckgo.macos.browser",
+            "org.torproject.torbrowser",
+            "net.imput.helium"
+        ]
+        if exact.contains(lower) { return true }
+        return lower.contains(".browser") || lower.contains("firefox") || lower.contains("chromium")
     }
 }
 

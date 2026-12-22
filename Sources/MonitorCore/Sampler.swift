@@ -182,6 +182,7 @@ public final class Sampler {
             healthPercent: smart?.healthPercent,
             nominalCapacityMah: smart?.nominalCapacityMah,
             designCapacityMah: smart?.designCapacityMah,
+            nominalCapacityWh: smart?.nominalCapacityWh,
             cycleCount: smart?.cycleCount,
             temperatureC: smart?.temperatureC,
             averageTemperatureC: smart?.averageTemperatureC,
@@ -198,6 +199,7 @@ public final class Sampler {
         var healthPercent: Double?
         var nominalCapacityMah: Int?
         var designCapacityMah: Int?
+        var nominalCapacityWh: Double?
         var cycleCount: Int?
         var temperatureC: Double?
         var averageTemperatureC: Double?
@@ -232,6 +234,13 @@ public final class Sampler {
         let design = (props["DesignCapacity"] as? NSNumber)?.intValue
         let nominal = (props["NominalChargeCapacity"] as? NSNumber)?.intValue
             ?? (props["AppleRawMaxCapacity"] as? NSNumber)?.intValue
+
+        var nominalWh: Double?
+        if let n = nominal, n > 0 {
+            let voltageMv = (props["Voltage"] as? NSNumber)?.doubleValue
+            let volts = (voltageMv != nil && voltageMv! > 5000 && voltageMv! < 30000) ? (voltageMv! / 1000.0) : 11.4
+            nominalWh = (Double(n) / 1000.0) * volts
+        }
 
         var healthPct: Double?
         if let n = nominal, let d = design, d > 0 {
@@ -289,6 +298,7 @@ public final class Sampler {
             healthPercent: healthPct,
             nominalCapacityMah: nominal,
             designCapacityMah: design,
+            nominalCapacityWh: nominalWh,
             cycleCount: cycles,
             temperatureC: tempC,
             averageTemperatureC: avgTempC,

@@ -274,6 +274,32 @@ do {
     ) { ($0, nil) }
     check(shortIdle.stretches.isEmpty && !shortIdle.hasAnomaly, "Idle report ignores display-off stretches shorter than 30 minutes")
 
+    // Foreground power rate (W): separates active foreground draw from background draw and enforces 3-min minimum
+    let rateFg: [String: [(Double, Double)]] = [
+        "dev.arch.browser": [(h0, h0 + 600)],        // 10 min foreground
+        "app.zen-browser.zen": [(h0 + 600, h0 + 1200)], // 10 min foreground
+        "com.apple.Safari": [(h0 + 1200, h0 + 1260)] // 1 min (< 3 min -> filtered out)
+    ]
+    let rateRows: [PowerlogReader.CoalitionIntervalRow] = [
+        // Arch: 120 J during its 600s foreground (= 0.20 W), PLUS 600 J later while in background (must NOT inflate W!)
+        .init(start: h0, end: h0 + 600, bundleID: "dev.arch.browser", launchdName: nil, energyJoules: 120, gpuJoules: 10, cpuSeconds: 180, idleWakeups: 10),
+        .init(start: h0 + 600, end: h0 + 3600, bundleID: "dev.arch.browser", launchdName: nil, energyJoules: 600, gpuJoules: 0, cpuSeconds: 600, idleWakeups: 10),
+        // Zen: 60 J during its 600s foreground (= 0.10 W)
+        .init(start: h0 + 600, end: h0 + 1200, bundleID: "app.zen-browser.zen", launchdName: nil, energyJoules: 60, gpuJoules: 5, cpuSeconds: 90, idleWakeups: 10),
+        // Safari: 60 J in 60s cold launch (excluded by 3-min threshold)
+        .init(start: h0 + 1200, end: h0 + 1260, bundleID: "com.apple.Safari", launchdName: nil, energyJoules: 60, gpuJoules: 0, cpuSeconds: 40, idleWakeups: 10)
+    ]
+    let rates = PowerlogReader.computeForegroundPowerRates(
+        foregroundIntervalsByBundle: rateFg,
+        coalitionRows: rateRows,
+        minForegroundSeconds: 180.0
+    ) { ($0, nil) }
+    check(rates.count == 2, "Foreground power rates exclude short (<3m) cold-launch bursts")
+    check(rates[0].bundleID == "dev.arch.browser" && abs(rates[0].watts - 0.20) < 0.001, "Foreground power rate isolates foreground draw (0.20 W) without background inflation")
+    check(rates[1].bundleID == "app.zen-browser.zen" && abs(rates[1].watts - 0.10) < 0.001, "Foreground power rate ranks heavier app ahead of more efficient app")
+    check(rates[0].isBrowser && rates[1].isBrowser && !AppPowerRateItem.isBrowserBundleID("dev.zed.Zed"), "Browser bundle ID detection identifies browsers accurately")
+    check(abs((rates[0].batteryPercentPerHour(capacityWh: 50.0) ?? 0) - 0.4) < 0.001, "Battery %/hr conversion computes (W / Wh) * 100")
+
     // Live dashboard snapshot sanity check
     let liveSnap = PowerlogReader.readDashboardSnapshot(energyHours: 24.0) { ($0, nil) }
     check(liveSnap.idleReport.windowHours == 24.0, "Live dashboard snapshot returns valid idle report")

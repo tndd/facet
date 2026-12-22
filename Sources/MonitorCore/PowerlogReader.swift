@@ -42,15 +42,18 @@ public enum PowerlogReader {
         public let battery: BatteryBackfillResult?
         public let energy: EnergyBreakdownResult
         public let idleReport: IdleDrainReport
+        public let powerRates: [AppPowerRateItem]
 
         public init(
             battery: BatteryBackfillResult?,
             energy: EnergyBreakdownResult,
-            idleReport: IdleDrainReport
+            idleReport: IdleDrainReport,
+            powerRates: [AppPowerRateItem] = []
         ) {
             self.battery = battery
             self.energy = energy
             self.idleReport = idleReport
+            self.powerRates = powerRates
         }
     }
 
@@ -153,7 +156,7 @@ public enum PowerlogReader {
             battery = nil
         }
 
-        let (energy, idleReport) = readEnergyAndIdleFromDB(
+        let (energy, idleReport, powerRates) = readEnergyAndIdleFromDB(
             db: db,
             offset: offset,
             hours: energyHours,
@@ -164,7 +167,7 @@ public enum PowerlogReader {
             resolveBundle: resolveBundle
         )
 
-        return DashboardSnapshot(battery: battery, energy: energy, idleReport: idleReport)
+        return DashboardSnapshot(battery: battery, energy: energy, idleReport: idleReport, powerRates: powerRates)
     }
 
     // MARK: - Legacy Individual Entry Points (Preserved for Compatibility & Tests)
@@ -509,7 +512,7 @@ public enum PowerlogReader {
         initialBacklight: Bool?,
         backlightEvents: [BacklightEvent],
         resolveBundle: (String) -> (name: String, path: String?)
-    ) -> (EnergyBreakdownResult, IdleDrainReport) {
+    ) -> (EnergyBreakdownResult, IdleDrainReport, [AppPowerRateItem]) {
         let nowTs = now.timeIntervalSince1970
         let windowStart = nowTs - hours * 3600.0
         let hasBacklight = (initialBacklight != nil) || !backlightEvents.isEmpty
@@ -542,19 +545,30 @@ public enum PowerlogReader {
             windowStart: windowStart,
             windowEnd: nowTs
         )
-        let fgByBundle = foregroundSecondsByBundle(
+        let fgIntervalsByBundle = foregroundIntervalsByBundle(
             events: frontmostEvents,
             screenOnIntervals: screenOnIntervals,
             windowStart: windowStart,
             windowEnd: nowTs,
             initialBundle: initialFrontmost
         )
+        let fgByBundle = fgIntervalsByBundle.mapValues { intervals in
+            intervals.reduce(0.0) { $0 + ($1.1 - $1.0) }
+        }
 
         let coalitionRows = readCoalitionRows(
             db: db,
             offset: offset,
             windowStart: windowStart,
             windowEnd: nowTs
+        )
+
+        let powerRates = computeForegroundPowerRates(
+            foregroundIntervalsByBundle: fgIntervalsByBundle,
+            coalitionRows: coalitionRows,
+            minForegroundSeconds: 180.0,
+            limit: max(limit, 12),
+            resolveBundle: resolveBundle
         )
 
         // Read BatteryUI samples for stretch battery-drop computation
@@ -619,7 +633,7 @@ public enum PowerlogReader {
 
         let totalJ = sortedApps.reduce(0.0) { $0 + $1.value.energy }
         guard totalJ > 0 else {
-            return (EnergyBreakdownResult(items: [], totalJoules: 0, windowHours: hours), idleReport)
+            return (EnergyBreakdownResult(items: [], totalJoules: 0, windowHours: hours), idleReport, powerRates)
         }
 
         var items: [AppEnergyItem] = []
@@ -658,7 +672,7 @@ public enum PowerlogReader {
             ))
         }
 
-        return (EnergyBreakdownResult(items: items, totalJoules: totalJ, windowHours: hours), idleReport)
+        return (EnergyBreakdownResult(items: items, totalJoules: totalJ, windowHours: hours), idleReport, powerRates)
     }
 
     // MARK: - Pure Interval & Culprit Math (Unit-Tested)
@@ -717,14 +731,14 @@ public enum PowerlogReader {
             .map { ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: Double($0.key) * 3600.0), minutes: $0.value) }
     }
 
-    /// Computes actual foreground screen-on seconds per BundleID by intersecting FrontmostApp intervals with Backlight-ON intervals.
-    public static func foregroundSecondsByBundle(
+    /// Computes per-bundle screen-on foreground intervals by intersecting FrontmostApp intervals with Backlight-ON intervals.
+    public static func foregroundIntervalsByBundle(
         events: [FrontmostEvent],
         screenOnIntervals: [(Double, Double)],
         windowStart: Double,
         windowEnd: Double,
         initialBundle: String?
-    ) -> [String: Double] {
+    ) -> [String: [(Double, Double)]] {
         guard windowEnd > windowStart, !screenOnIntervals.isEmpty else { return [:] }
 
         var appIntervals: [(Double, Double, String)] = []
@@ -743,7 +757,7 @@ public enum PowerlogReader {
             appIntervals.append((curStart, windowEnd, bid))
         }
 
-        var totals: [String: Double] = [:]
+        var byBundle: [String: [(Double, Double)]] = [:]
         var sIdx = 0
         for (aStart, aEnd, bid) in appIntervals {
             while sIdx < screenOnIntervals.count && screenOnIntervals[sIdx].1 <= aStart {
@@ -751,14 +765,105 @@ public enum PowerlogReader {
             }
             var j = sIdx
             while j < screenOnIntervals.count && screenOnIntervals[j].0 < aEnd {
-                let ov = min(aEnd, screenOnIntervals[j].1) - max(aStart, screenOnIntervals[j].0)
-                if ov > 0 {
-                    totals[bid, default: 0] += ov
+                let ovS = max(aStart, screenOnIntervals[j].0)
+                let ovE = min(aEnd, screenOnIntervals[j].1)
+                if ovE > ovS {
+                    byBundle[bid, default: []].append((ovS, ovE))
                 }
                 j += 1
             }
         }
-        return totals
+        return byBundle
+    }
+
+    /// Computes actual foreground screen-on seconds per BundleID by intersecting FrontmostApp intervals with Backlight-ON intervals.
+    public static func foregroundSecondsByBundle(
+        events: [FrontmostEvent],
+        screenOnIntervals: [(Double, Double)],
+        windowStart: Double,
+        windowEnd: Double,
+        initialBundle: String?
+    ) -> [String: Double] {
+        foregroundIntervalsByBundle(
+            events: events,
+            screenOnIntervals: screenOnIntervals,
+            windowStart: windowStart,
+            windowEnd: windowEnd,
+            initialBundle: initialBundle
+        ).mapValues { intervals in
+            intervals.reduce(0.0) { $0 + ($1.1 - $1.0) }
+        }
+    }
+
+    /// Computes active foreground power intensity (average Watts = foreground Joules / foreground Seconds)
+    /// by prorating Coalition rows strictly against each app's own foreground screen-on intervals,
+    /// so background/resident draw does not distort foreground efficiency comparisons.
+    public static func computeForegroundPowerRates(
+        foregroundIntervalsByBundle: [String: [(Double, Double)]],
+        coalitionRows: [CoalitionIntervalRow],
+        minForegroundSeconds: Double = 180.0,
+        limit: Int = 12,
+        resolveBundle: (String) -> (name: String, path: String?)
+    ) -> [AppPowerRateItem] {
+        var fgSeconds: [String: Double] = [:]
+        for (bid, ivs) in foregroundIntervalsByBundle {
+            let secs = ivs.reduce(0.0) { $0 + max(0, $1.1 - $1.0) }
+            if secs >= minForegroundSeconds {
+                fgSeconds[bid] = secs
+            }
+        }
+        guard !fgSeconds.isEmpty else { return [] }
+
+        struct FgAgg {
+            var energy: Double = 0
+            var gpu: Double = 0
+            var cpu: Double = 0
+        }
+        var aggs: [String: FgAgg] = [:]
+
+        for row in coalitionRows {
+            guard let bid = row.bundleID, !bid.isEmpty,
+                  fgSeconds[bid] != nil,
+                  let ivs = foregroundIntervalsByBundle[bid] else { continue }
+            let dur = row.end - row.start
+            guard dur > 0.001 else { continue }
+
+            var ovTotal = 0.0
+            for (fStart, fEnd) in ivs {
+                if fEnd <= row.start { continue }
+                if fStart >= row.end { break }
+                let ov = min(row.end, fEnd) - max(row.start, fStart)
+                if ov > 0 { ovTotal += ov }
+            }
+            guard ovTotal > 0 else { continue }
+
+            let frac = min(1.0, ovTotal / dur)
+            var cur = aggs[bid] ?? FgAgg()
+            cur.energy += row.energyJoules * frac
+            cur.gpu += row.gpuJoules * frac
+            cur.cpu += row.cpuSeconds * frac
+            aggs[bid] = cur
+        }
+
+        return fgSeconds
+            .compactMap { bid, secs -> AppPowerRateItem? in
+                guard let agg = aggs[bid], agg.energy > 0.5 else { return nil }
+                let resolved = resolveBundle(bid)
+                return AppPowerRateItem(
+                    id: bid,
+                    bundleID: bid,
+                    displayName: resolved.name,
+                    appPath: resolved.path,
+                    foregroundSeconds: secs,
+                    foregroundEnergyJoules: agg.energy,
+                    foregroundCpuSeconds: agg.cpu,
+                    foregroundGpuJoules: agg.gpu,
+                    isBrowser: AppPowerRateItem.isBrowserBundleID(bid)
+                )
+            }
+            .sorted { $0.watts > $1.watts }
+            .prefix(limit)
+            .map { $0 }
     }
 
     /// Normalizes a Coalition row's BundleId / LaunchdName into a stable grouping key
