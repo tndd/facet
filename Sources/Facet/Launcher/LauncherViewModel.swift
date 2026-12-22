@@ -339,21 +339,11 @@ final class LauncherViewModel: ObservableObject {
             }
 
         case .all:
-            let inMemory = matchAppsAndCommands(term: parsed.term)
-            if parsed.term.count >= 2 && inMemory.count < min(3, maxVisibleResults) {
-                let remaining = max(1, maxVisibleResults - inMemory.count)
-                // Sparse app matches -> automatically supplement with Spotlight file results
-                if parsed.term == lastFileQueryTerm && !cachedFileHits.isEmpty {
-                    results = inMemory + cachedFileHits.prefix(remaining).map { .file($0) }
-                } else {
-                    results = inMemory
-                    triggerSpotlightSearch(term: parsed.term, limit: remaining, appendTo: inMemory)
-                }
-            } else {
-                fileSearch.cancel()
-                isSearchingFiles = false
-                results = inMemory
-            }
+            // Normal search stays strictly in-memory (apps, system settings, Facet commands) —
+            // files are only searched explicitly in File mode (Space / ' / f ).
+            fileSearch.cancel()
+            isSearchingFiles = false
+            results = matchAppsAndCommands(term: parsed.term)
             clampSelection()
         }
 

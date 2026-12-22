@@ -126,7 +126,7 @@ struct LauncherView: View {
                             icon: vm.icon(for: item),
                             index: idx,
                             isSelected: idx == vm.selectedIndex,
-                            showRevealInFinder: vm.isCommandHeld && item.canRevealInFinder,
+                            showRevealInFinder: vm.isCommandHeld && idx == vm.selectedIndex && item.canRevealInFinder,
                             accent: headerAccent,
                             scale: s
                         )
