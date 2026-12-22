@@ -127,6 +127,14 @@ public struct AppEnergyItem: Identifiable, Equatable, Sendable {
     public let sharePercent: Double
     public let cpuSeconds: Double
     public let gpuJoules: Double
+    /// Actual screen-on foreground duration (seconds) derived from FrontmostApp × Backlight=1.
+    public let foregroundSeconds: Double
+    /// Energy consumed while the display was off / sleeping (Joules).
+    public let idleEnergyJoules: Double
+    /// CPU execution time while the display was off / sleeping (seconds).
+    public let idleCpuSeconds: Double
+    /// Platform idle wakeups recorded while the display was off / sleeping.
+    public let idleWakeups: Double
     public let tag: String?
 
     public init(
@@ -138,6 +146,10 @@ public struct AppEnergyItem: Identifiable, Equatable, Sendable {
         sharePercent: Double,
         cpuSeconds: Double,
         gpuJoules: Double,
+        foregroundSeconds: Double = 0,
+        idleEnergyJoules: Double = 0,
+        idleCpuSeconds: Double = 0,
+        idleWakeups: Double = 0,
         tag: String?
     ) {
         self.id = id
@@ -148,7 +160,153 @@ public struct AppEnergyItem: Identifiable, Equatable, Sendable {
         self.sharePercent = sharePercent
         self.cpuSeconds = cpuSeconds
         self.gpuJoules = gpuJoules
+        self.foregroundSeconds = foregroundSeconds
+        self.idleEnergyJoules = idleEnergyJoules
+        self.idleCpuSeconds = idleCpuSeconds
+        self.idleWakeups = idleWakeups
         self.tag = tag
+    }
+
+    /// True when the app consumed meaningful energy while the display was off / sleeping.
+    public var hasNotableIdleActivity: Bool {
+        idleEnergyJoules >= 20.0 || idleCpuSeconds >= 30.0
+    }
+}
+
+/// One app or background process that consumed energy while the display was off / sleeping.
+public struct IdleCulpritItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let bundleID: String?
+    public let displayName: String
+    public let appPath: String?
+    public let energyJoules: Double
+    public let sharePercent: Double
+    public let cpuSeconds: Double
+    public let gpuJoules: Double
+    public let idleWakeups: Double
+    public let tag: String?
+
+    public init(
+        id: String,
+        bundleID: String?,
+        displayName: String,
+        appPath: String?,
+        energyJoules: Double,
+        sharePercent: Double,
+        cpuSeconds: Double,
+        gpuJoules: Double,
+        idleWakeups: Double,
+        tag: String? = nil
+    ) {
+        self.id = id
+        self.bundleID = bundleID
+        self.displayName = displayName
+        self.appPath = appPath
+        self.energyJoules = energyJoules
+        self.sharePercent = sharePercent
+        self.cpuSeconds = cpuSeconds
+        self.gpuJoules = gpuJoules
+        self.idleWakeups = idleWakeups
+        self.tag = tag
+    }
+}
+
+/// One display-off / sleep stretch on battery (>= 30 min) with its battery drop and top culprits.
+public struct IdleStretch: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let start: Date
+    public let end: Date
+    public let startPercent: Int?
+    public let endPercent: Int?
+    public let totalEnergyJoules: Double
+    public let topCulprits: [IdleCulpritItem]
+
+    public init(
+        start: Date,
+        end: Date,
+        startPercent: Int?,
+        endPercent: Int?,
+        totalEnergyJoules: Double,
+        topCulprits: [IdleCulpritItem]
+    ) {
+        self.id = "\(Int(start.timeIntervalSince1970))-\(Int(end.timeIntervalSince1970))"
+        self.start = start
+        self.end = end
+        self.startPercent = startPercent
+        self.endPercent = endPercent
+        self.totalEnergyJoules = totalEnergyJoules
+        self.topCulprits = topCulprits
+    }
+
+    public var durationHours: Double {
+        max(0, end.timeIntervalSince(start) / 3600.0)
+    }
+
+    public var drainPercent: Int? {
+        guard let s = startPercent, let e = endPercent else { return nil }
+        return max(0, s - e)
+    }
+
+    public var drainPerHour: Double? {
+        guard let d = drainPercent, durationHours > 0 else { return nil }
+        return Double(d) / durationHours
+    }
+
+    public var energyPerHour: Double {
+        durationHours > 0 ? totalEnergyJoules / durationHours : 0
+    }
+
+    /// Flags stretches with elevated battery drop (> 1.2%/hr) or abnormal background energy draw.
+    public var isAnomalous: Bool {
+        if let rate = drainPerHour, let drain = drainPercent, drain >= 2, rate > 1.2 {
+            return true
+        }
+        return totalEnergyJoules >= 80.0 || (durationHours >= 0.5 && energyPerHour >= 35.0)
+    }
+}
+
+/// Automatic Powerlog-derived idle/sleep health report for the past window.
+public struct IdleDrainReport: Equatable, Sendable {
+    public let windowHours: Double
+    /// Battery display-off stretches (>= 30 min), newest first.
+    public let stretches: [IdleStretch]
+    /// Aggregated culprits across battery display-off stretches in the window, sorted by energy.
+    public let culprits: [IdleCulpritItem]
+    public let totalIdleHours: Double
+    public let totalIdleEnergyJoules: Double
+
+    public init(
+        windowHours: Double = 24.0,
+        stretches: [IdleStretch] = [],
+        culprits: [IdleCulpritItem] = [],
+        totalIdleHours: Double = 0,
+        totalIdleEnergyJoules: Double = 0
+    ) {
+        self.windowHours = windowHours
+        self.stretches = stretches
+        self.culprits = culprits
+        self.totalIdleHours = totalIdleHours
+        self.totalIdleEnergyJoules = totalIdleEnergyJoules
+    }
+
+    public var hasAnomaly: Bool {
+        stretches.contains(where: \.isAnomalous)
+            || culprits.contains(where: { $0.energyJoules >= 40.0 || $0.cpuSeconds >= 60.0 })
+    }
+
+    /// Longest battery idle stretch for calm summary display.
+    public var longestStretch: IdleStretch? {
+        stretches.max(by: { $0.durationHours < $1.durationHours })
+    }
+
+    /// Most concerning stretch (largest drain, breaking ties by highest idle energy).
+    public var worstStretch: IdleStretch? {
+        stretches.max { a, b in
+            let ad = a.drainPercent ?? -1
+            let bd = b.drainPercent ?? -1
+            if ad != bd { return ad < bd }
+            return a.totalEnergyJoules < b.totalEnergyJoules
+        }
     }
 }
 

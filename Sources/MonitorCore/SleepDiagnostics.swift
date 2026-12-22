@@ -14,6 +14,16 @@ public struct SleepPreventer: Equatable, Sendable, Identifiable {
         self.reason = reason
         self.heldSeconds = heldSeconds
     }
+
+    /// True for normal OS assertions that always exist while the display is actively on (e.g. `powerd`).
+    public var isSystemDisplayAwakeNoise: Bool {
+        if processName == "powerd",
+           let r = reason?.lowercased(),
+           r.contains("prevent sleep while display is on") {
+            return true
+        }
+        return false
+    }
 }
 
 /// One battery sleep stretch: from entering sleep to the next full wake.
@@ -83,6 +93,11 @@ public enum SleepDiagnostics {
     public static func readPreventers() -> [SleepPreventer] {
         guard let out = runPmset(["-g", "assertions"]) else { return [] }
         return parseAssertions(out)
+    }
+
+    /// Current sleep preventers excluding normal display-on OS assertions (e.g. `powerd`).
+    public static func readActionablePreventers() -> [SleepPreventer] {
+        readPreventers().filter { !$0.isSystemDisplayAwakeNoise }
     }
 
     /// Parses the "Listed by owning process:" section of `pmset -g assertions`,
