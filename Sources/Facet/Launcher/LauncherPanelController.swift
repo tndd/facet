@@ -1,0 +1,324 @@
+import AppKit
+import SwiftUI
+import FacetCore
+
+/// Borderless floating NSPanel that can accept key focus cleanly (including full Japanese IME support).
+private final class LauncherPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Manages the lifecycle, positioning, focus restoration, and IME-safe keyboard handling of the floating launcher.
+/// Lazily constructs the panel on first open and holds zero timers/animations when hidden.
+@MainActor
+final class LauncherPanelController: NSObject, NSWindowDelegate {
+    let viewModel: LauncherViewModel
+    private let actions: SystemActions
+    private let isStaging: Bool
+    private let getConfig: () -> LauncherConfig
+    private let onOpenFacetSettings: () -> Void
+
+    private var panel: LauncherPanel?
+    private var previousApp: NSRunningApplication?
+    private var keyMonitor: Any?
+
+    var isVisible: Bool { panel?.isVisible == true }
+
+    init(
+        viewModel: LauncherViewModel,
+        actions: SystemActions,
+        isStaging: Bool,
+        getConfig: @escaping () -> LauncherConfig,
+        onOpenFacetSettings: @escaping () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.actions = actions
+        self.isStaging = isStaging
+        self.getConfig = getConfig
+        self.onOpenFacetSettings = onOpenFacetSettings
+        super.init()
+
+        viewModel.onRequestExecute = { [weak self] item, alternate in
+            self?.execute(item, alternate: alternate)
+        }
+        viewModel.onRequestClose = { [weak self] in
+            self?.hide(restoreFocus: true)
+        }
+    }
+
+    func toggle(mode: LauncherSearchMode = .all) {
+        if isVisible {
+            if viewModel.effectiveMode != mode && mode != .all {
+                viewModel.activeTab = mode
+                return
+            }
+            hide(restoreFocus: true)
+        } else {
+            show(mode: mode)
+        }
+    }
+
+    func show(mode: LauncherSearchMode = .all) {
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousApp = front
+        }
+
+        let panel = ensurePanel()
+        viewModel.prepareForOpen(initialMode: mode)
+        positionPanel(panel)
+        installKeyMonitor()
+
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+
+        // Ensure SwiftUI's TextField receives first responder cleanly after panel orders front
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible else { return }
+            panel.makeKeyAndOrderFront(nil)
+            if let textField = Self.findFirstTextField(in: panel.contentView) {
+                panel.makeFirstResponder(textField)
+            }
+        }
+    }
+
+    func hide(restoreFocus: Bool) {
+        removeKeyMonitor()
+        viewModel.cleanupOnClose()
+        panel?.orderOut(nil)
+
+        if restoreFocus, let prev = previousApp, prev.bundleIdentifier != Bundle.main.bundleIdentifier {
+            prev.activate()
+        }
+        previousApp = nil
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowDidResignKey(_ notification: Notification) {
+        if isVisible {
+            // Do not fight the user's click onto another app; simply hide cleanly without stealing focus back
+            hide(restoreFocus: false)
+        }
+    }
+
+    // MARK: - Panel Construction & Positioning
+
+    private func ensurePanel() -> LauncherPanel {
+        if let existing = panel { return existing }
+
+        let hosting = NSHostingController(rootView: LauncherView(vm: viewModel, isStaging: isStaging))
+        hosting.sizingOptions = [.preferredContentSize]
+
+        let created = LauncherPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 406),
+            styleMask: [.borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        created.contentViewController = hosting
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.level = .floating
+        created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        created.isMovableByWindowBackground = false
+        created.hidesOnDeactivate = false
+        created.delegate = self
+
+        panel = created
+        return created
+    }
+
+    private func positionPanel(_ panel: NSPanel) {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        guard let visible = screen?.visibleFrame else { return }
+
+        let width: CGFloat = 660
+        let height: CGFloat = panel.frame.height > 100 ? panel.frame.height : 420
+        let x = visible.midX - width / 2.0
+        // Position comfortably in the upper third of the active display (classic Spotlight/Alfred spot)
+        let topY = visible.maxY - min(180, visible.height * 0.18)
+        let y = max(visible.minY + 40, topY - height)
+        panel.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+    }
+
+    // MARK: - IME-Safe Local Key Monitor
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
+            guard event.window === panel else { return event }
+
+            // CRITICAL for Japanese IME: while marked text (未確定変換) exists, let IME handle all keys!
+            if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
+                return event
+            }
+
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+
+            switch event.keyCode {
+            case 53: // Esc
+                self.hide(restoreFocus: true)
+                return nil
+
+            case 125: // Down Arrow
+                if mods.isEmpty {
+                    self.viewModel.moveSelection(delta: 1)
+                    return nil
+                }
+
+            case 126: // Up Arrow
+                if mods.isEmpty {
+                    self.viewModel.moveSelection(delta: -1)
+                    return nil
+                }
+
+            case 48: // Tab -> cycle All / Files / Clipboard
+                if mods.isEmpty {
+                    self.viewModel.cycleTab()
+                    return nil
+                }
+
+            case 36, 76: // Return / Keypad Enter
+                if mods.isEmpty {
+                    self.viewModel.activateSelected(alternate: false)
+                    return nil
+                } else if mods == .command {
+                    self.viewModel.activateSelected(alternate: true)
+                    return nil
+                }
+
+            case 51: // Delete / Backspace
+                if mods == .command && self.viewModel.effectiveMode == .clipboard {
+                    self.viewModel.deleteSelectedClipboardEntry()
+                    return nil
+                }
+
+            case 45: // Ctrl+N -> down
+                if mods == .control {
+                    self.viewModel.moveSelection(delta: 1)
+                    return nil
+                }
+
+            case 35: // Ctrl+P -> up
+                if mods == .control {
+                    self.viewModel.moveSelection(delta: -1)
+                    return nil
+                }
+
+            default:
+                // Cmd+1 .. Cmd+9 quick launch
+                if mods == .command, let digit = Self.digitIndex(for: event.keyCode) {
+                    self.viewModel.activate(index: digit, alternate: false)
+                    return nil
+                }
+            }
+
+            return event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    private static func digitIndex(for keyCode: UInt16) -> Int? {
+        switch keyCode {
+        case 18: return 0 // 1
+        case 19: return 1 // 2
+        case 20: return 2 // 3
+        case 21: return 3 // 4
+        case 23: return 4 // 5
+        case 22: return 5 // 6
+        case 26: return 6 // 7
+        case 28: return 7 // 8
+        case 25: return 8 // 9
+        default: return nil
+        }
+    }
+
+    private static func findFirstTextField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let tf = view as? NSTextField, tf.isEditable {
+            return tf
+        }
+        for sub in view.subviews {
+            if let found = findFirstTextField(in: sub) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Action Execution
+
+    private func execute(_ item: LauncherResultKind, alternate: Bool) {
+        let targetApp = previousApp
+
+        switch item {
+        case .app(let app):
+            viewModel.frecency.recordUse(id: app.id)
+            hide(restoreFocus: false)
+            switch app.kind {
+            case .application:
+                let url = URL(fileURLWithPath: app.path)
+                if alternate {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = true
+                    NSWorkspace.shared.openApplication(at: url, configuration: config)
+                }
+            case .systemSetting(let urlString):
+                if let url = URL(string: urlString) {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+
+        case .file(let hit):
+            hide(restoreFocus: false)
+            let url = URL(fileURLWithPath: hit.path)
+            if alternate {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+
+        case .clipboard(let entry):
+            let shouldAutoPaste = getConfig().autoPasteClipboard && !alternate
+            hide(restoreFocus: false)
+            viewModel.clipboardMonitor.copyAndOptionallyPaste(
+                entry,
+                autoPaste: shouldAutoPaste,
+                targetApp: targetApp,
+                actions: actions
+            )
+
+        case .command(let cmd):
+            viewModel.frecency.recordUse(id: cmd.id)
+            hide(restoreFocus: false)
+            switch cmd.action {
+            case .openFacetSettings:
+                onOpenFacetSettings()
+            case .toggleAppearance:
+                actions.perform(.toggleAppearance)
+            case .toggleAntiSleep:
+                actions.perform(.toggleAntiSleep)
+            case .lockScreen:
+                actions.perform(.lockScreen)
+            case .startScreenSaver:
+                actions.perform(.startScreenSaver)
+            case .openClipboardHistory:
+                show(mode: .clipboard)
+            }
+        }
+    }
+}
