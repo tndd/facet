@@ -262,7 +262,6 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         let leftTitle: String
         let leftValue: String
         let rightTitle: String
-        let rightExtra: String
         let rightValue: String
         let rightBadge: String
         let rightTint: NSColor
@@ -289,12 +288,12 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         // --- TOP: INTEGRATED QUICK SUMMARY STRIP (Remaining Time | Drain Slope, exact 2-line height) ---
         let summaryTop: CGFloat = 9
         if let q = quickSummary {
-            let divX: CGFloat = 105
-            let leftW: CGFloat = divX - padLeft - 6
-            let rightX: CGFloat = divX + 8
+            let divX: CGFloat = 122
+            let leftW: CGFloat = divX - padLeft - 8
+            let rightX: CGFloat = divX + 10
             let rightW: CGFloat = bounds.width - rightX - padLeft
 
-            // Subtle asymmetric vertical divider (more room for Drain Slope on the right)
+            // Subtle vertical divider balanced between Remaining Time and Drain Slope
             NSColor.separatorColor.withAlphaComponent(0.26).setFill()
             NSRect(x: divX, y: summaryTop + 2, width: 0.5, height: 25).fill()
 
@@ -313,16 +312,9 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             // Right: Drain slope (exact same 2-line height, dot + rating aligned inline to the right of the slope value)
             facetDrawText(
                 q.rightTitle,
-                NSRect(x: rightX, y: summaryTop, width: rightW - 40, height: 12),
+                NSRect(x: rightX, y: summaryTop, width: rightW, height: 12),
                 size: 9, color: .secondaryLabelColor, weight: .medium
             )
-            if !q.rightExtra.isEmpty {
-                facetDrawText(
-                    q.rightExtra,
-                    NSRect(x: rightX + rightW - 44, y: summaryTop, width: 44, height: 12),
-                    size: 9, color: .tertiaryLabelColor, weight: .regular, align: .right, mono: true
-                )
-            }
 
             let valFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
             let valWidth = ceil((q.rightValue as NSString).size(withAttributes: [.font: valFont]).width)
@@ -621,7 +613,6 @@ final class DashboardPopoverView: FlippedNSView {
         // Left: Remaining time (compact, 2 lines)
         let leftTitle: String
         let leftValue: String
-        let rightExtra: String
         if let b = battery {
             let pctStr = "\(Int((b.level * 100).rounded()))%"
             leftTitle = b.charging ? "満充電 · \(pctStr)" : "残り · \(pctStr)"
@@ -640,11 +631,9 @@ final class DashboardPopoverView: FlippedNSView {
             } else {
                 leftValue = "計算中…"
             }
-            rightExtra = b.powerWatts.map { String(format: "%.1f W", $0) } ?? ""
         } else {
             leftTitle = "電源"
             leftValue = "AC接続"
-            rightExtra = ""
         }
 
         // Right: Drain slope + same-line colored dot & rating
@@ -689,7 +678,6 @@ final class DashboardPopoverView: FlippedNSView {
             leftTitle: leftTitle,
             leftValue: leftValue,
             rightTitle: rightTitle,
-            rightExtra: rightExtra,
             rightValue: rightValue,
             rightBadge: rightBadge,
             rightTint: rightTint
