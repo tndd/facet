@@ -71,6 +71,10 @@ enum LauncherResultKind: Identifiable {
         }
     }
 
+    var canRevealInFinder: Bool {
+        filePath != nil
+    }
+
     var filePath: String? {
         switch self {
         case .app(let app):
@@ -112,6 +116,8 @@ final class LauncherViewModel: ObservableObject {
         }
     }
     @Published var windowScale: Double = 1.0
+    @Published var widthScale: Double = 1.0
+    @Published var isCommandHeld: Bool = false
 
     let appIndex: AppIndexService
     let fileSearch: SpotlightFileSearch
@@ -187,7 +193,8 @@ final class LauncherViewModel: ObservableObject {
         clipboardMonitor: ClipboardMonitor,
         frecency: FrecencyStore,
         maxVisibleResults: Int = 5,
-        windowScale: Double = 1.0
+        windowScale: Double = 1.0,
+        widthScale: Double = 1.0
     ) {
         self.appIndex = appIndex
         self.fileSearch = fileSearch
@@ -195,6 +202,7 @@ final class LauncherViewModel: ObservableObject {
         self.frecency = frecency
         self.maxVisibleResults = max(3, min(12, maxVisibleResults))
         self.windowScale = max(0.75, min(1.4, windowScale))
+        self.widthScale = max(0.7, min(1.5, widthScale))
     }
 
     var selectedResult: LauncherResultKind? {
@@ -211,12 +219,14 @@ final class LauncherViewModel: ObservableObject {
         query = ""
         activeTab = initialMode
         selectedIndex = 0
+        isCommandHeld = false
         recomputeResults()
     }
 
     func cleanupOnClose() {
         fileSearch.cancel()
         isSearchingFiles = false
+        isCommandHeld = false
         frecency.flush()
     }
 
@@ -376,36 +386,8 @@ final class LauncherViewModel: ObservableObject {
         let apps = appIndex.snapshot()
 
         if term.isEmpty {
-            let cap = maxVisibleResults
-            let appCap = max(1, cap - 1)
-            // Empty query: show top frecency apps (or popular defaults) + quick Facet actions
-            let topIDs = frecency.topIDs(limit: appCap, now: now)
-            var items: [LauncherResultKind] = []
-            var seen = Set<String>()
-
-            if !topIDs.isEmpty {
-                let byID = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
-                for id in topIDs where items.count < appCap {
-                    if let app = byID[id], seen.insert(app.id).inserted {
-                        items.append(.app(app))
-                    }
-                }
-            }
-
-            if items.count < appCap {
-                let defaultPreferred = ["Safari", "Terminal", "Finder", "System Settings", "Activity Monitor", "Notes"]
-                for name in defaultPreferred where items.count < appCap {
-                    if let app = apps.first(where: { $0.name == name }), seen.insert(app.id).inserted {
-                        items.append(.app(app))
-                    }
-                }
-            }
-
-            // Fill remaining slot(s) with handy Facet commands up to maxVisibleResults
-            for cmd in Self.builtInCommands where items.count < cap {
-                items.append(.command(cmd))
-            }
-            return items
+            // Keep launcher minimal until the user actually types a query
+            return []
         }
 
         var scored: [(item: LauncherResultKind, score: Int)] = []

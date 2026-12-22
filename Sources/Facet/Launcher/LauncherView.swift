@@ -9,29 +9,39 @@ struct LauncherView: View {
 
     /// Physical baseline multiplier so `vm.windowScale == 1.0` (100%) matches the refined comfortable size.
     static let baseScale: CGFloat = 1.2
+    /// Sleek narrower base width (at 100%, `520 * 1.2 = 624pt`).
+    static let baseWidth: CGFloat = 520
 
     private var s: CGFloat { CGFloat(vm.windowScale) * Self.baseScale }
+    private var panelWidth: CGFloat { round(Self.baseWidth * s * CGFloat(vm.widthScale)) }
 
-    private var standardListHeight: CGFloat {
-        let rowCount = max(min(vm.maxVisibleResults, 12), 3)
-        return CGFloat(rowCount) * round(48 * s) + round(12 * s)
+    private var hasBodyContent: Bool {
+        if vm.effectiveMode == .clipboard {
+            return true
+        }
+        return !vm.results.isEmpty
+    }
+
+    private var dynamicListHeight: CGFloat {
+        let count = max(1, min(vm.results.count, vm.maxVisibleResults))
+        return CGFloat(count) * round(48 * s) + round(12 * s)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             searchHeader
-            Divider().opacity(0.45)
 
-            if vm.effectiveMode == .clipboard {
-                clipboardSplitBody
-            } else {
-                standardListBody
+            if hasBodyContent {
+                Divider().opacity(0.45)
+
+                if vm.effectiveMode == .clipboard {
+                    clipboardSplitBody
+                } else {
+                    standardListBody
+                }
             }
-
-            Divider().opacity(0.45)
-            footerBar
         }
-        .frame(width: round(660 * s))
+        .frame(width: panelWidth)
         .background(VisualEffectBackdrop())
         .clipShape(RoundedRectangle(cornerRadius: round(16 * s), style: .continuous))
         .overlay(
@@ -75,43 +85,9 @@ struct LauncherView: View {
                 }
                 .buttonStyle(.plain)
             }
-
-            modePillBar
         }
         .padding(.horizontal, round(16 * s))
         .padding(.vertical, round(13 * s))
-    }
-
-    private var modePillBar: some View {
-        HStack(spacing: round(3 * s)) {
-            modePill("すべて", mode: .all)
-            modePill("ファイル", mode: .files)
-            modePill("履歴", mode: .clipboard)
-        }
-        .padding(round(3 * s))
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: round(8 * s), style: .continuous))
-    }
-
-    private func modePill(_ label: String, mode: LauncherSearchMode) -> some View {
-        let active = (vm.effectiveMode == mode)
-        return Button {
-            vm.activeTab = mode
-            searchFocused = true
-        } label: {
-            Text(label)
-                .font(.system(size: round(11 * s), weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? (mode == .all ? Color.primary : headerAccent) : Color.secondary)
-                .padding(.horizontal, round(8 * s))
-                .padding(.vertical, round(4 * s))
-                .background(
-                    active
-                        ? RoundedRectangle(cornerRadius: round(6 * s), style: .continuous)
-                            .fill(mode == .all ? Color(nsColor: .controlBackgroundColor).opacity(0.85) : headerAccent.opacity(0.16))
-                            .shadow(color: .black.opacity(mode == .all ? 0.08 : 0), radius: 1, x: 0, y: 0.5)
-                        : nil
-                )
-        }
-        .buttonStyle(.plain)
     }
 
     private var headerSymbol: String {
@@ -132,50 +108,45 @@ struct LauncherView: View {
 
     private var placeholderText: String {
         switch vm.effectiveMode {
-        case .all:       return "アプリを検索…（Space でファイル、cb で履歴）"
-        case .files:     return "ファイル名を入力して Spotlight 検索…"
-        case .clipboard: return "クリップボード履歴を絞り込み…"
+        case .all:       return "アプリを検索"
+        case .files:     return "ファイルを検索"
+        case .clipboard: return "履歴を検索"
         }
     }
 
     // MARK: - Standard Results List (Apps / Commands / Files)
 
     private var standardListBody: some View {
-        Group {
-            if vm.results.isEmpty {
-                emptyStateView
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: round(2 * s)) {
-                            ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
-                                LauncherRowView(
-                                    item: item,
-                                    icon: vm.icon(for: item),
-                                    index: idx,
-                                    isSelected: idx == vm.selectedIndex,
-                                    accent: headerAccent,
-                                    scale: s
-                                )
-                                .id(item.id)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    vm.activate(index: idx)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, round(8 * s))
-                        .padding(.vertical, round(6 * s))
-                    }
-                    .onChange(of: vm.selectedIndex) { _, newIdx in
-                        if vm.results.indices.contains(newIdx) {
-                            proxy.scrollTo(vm.results[newIdx].id, anchor: .center)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: round(2 * s)) {
+                    ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
+                        LauncherRowView(
+                            item: item,
+                            icon: vm.icon(for: item),
+                            index: idx,
+                            isSelected: idx == vm.selectedIndex,
+                            showRevealInFinder: vm.isCommandHeld && item.canRevealInFinder,
+                            accent: headerAccent,
+                            scale: s
+                        )
+                        .id(item.id)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            vm.activate(index: idx)
                         }
                     }
                 }
-                .frame(height: standardListHeight)
+                .padding(.horizontal, round(8 * s))
+                .padding(.vertical, round(6 * s))
+            }
+            .onChange(of: vm.selectedIndex) { _, newIdx in
+                if vm.results.indices.contains(newIdx) {
+                    proxy.scrollTo(vm.results[newIdx].id, anchor: .center)
+                }
             }
         }
+        .frame(height: dynamicListHeight)
     }
 
     // MARK: - Clipboard Split View (List + Full Text Preview)
@@ -217,7 +188,7 @@ struct LauncherView: View {
                             }
                         }
                     }
-                    .frame(width: round(310 * s))
+                    .frame(width: round(panelWidth * 0.47))
 
                     Divider().opacity(0.45)
 
@@ -282,7 +253,7 @@ struct LauncherView: View {
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: vm.effectiveMode == .clipboard ? round(320 * s) : standardListHeight)
+        .frame(height: round(280 * s))
     }
 
     private var emptySymbol: String {
@@ -317,55 +288,6 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Footer
-
-    private var footerBar: some View {
-        HStack(spacing: round(12 * s)) {
-            keyHint("↩", vm.effectiveMode == .clipboard ? "ペースト" : "開く")
-            if vm.effectiveMode == .clipboard {
-                keyHint("⌘↩", "コピーのみ")
-                keyHint("⌘⌫", "削除")
-            } else {
-                keyHint("⌘↩", "Finderで表示")
-            }
-            keyHint("Space", "ファイル")
-            keyHint("Tab", vm.effectiveMode == .clipboard ? "戻る" : "履歴")
-            keyHint("esc", vm.effectiveMode == .all ? "閉じる" : "戻る")
-
-            Spacer()
-
-            if isStaging {
-                Text("STAGING")
-                    .font(.system(size: round(9 * s), weight: .bold, design: .rounded))
-                    .foregroundStyle(.indigo)
-                    .padding(.horizontal, round(5 * s))
-                    .padding(.vertical, round(1.5 * s))
-                    .background(Color.indigo.opacity(0.14), in: Capsule())
-            }
-
-            if vm.effectiveMode != .files && vm.lastSearchDurationUs > 0 {
-                Text(String(format: "%.2f ms", vm.lastSearchDurationUs / 1000.0))
-                    .font(.system(size: round(10 * s), design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, round(14 * s))
-        .padding(.vertical, round(8 * s))
-    }
-
-    private func keyHint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: round(4 * s)) {
-            Text(key)
-                .font(.system(size: round(10 * s), weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, round(5 * s))
-                .padding(.vertical, round(1.5 * s))
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: round(4 * s), style: .continuous))
-            Text(label)
-                .font(.system(size: round(10.5 * s)))
-                .foregroundStyle(.tertiary)
-        }
-    }
 }
 
 // MARK: - Result Row
@@ -376,6 +298,7 @@ private struct LauncherRowView: View {
     let index: Int
     let isSelected: Bool
     var compact: Bool = false
+    var showRevealInFinder: Bool = false
     var accent: Color = .accentColor
     var scale: CGFloat = 1.0
 
@@ -391,9 +314,9 @@ private struct LauncherRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                Text(item.subtitle)
-                    .font(.system(size: round(10.5 * scale)))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.78) : Color.secondary)
+                Text(showRevealInFinder ? "Finder で開く" : item.subtitle)
+                    .font(.system(size: round(10.5 * scale), weight: showRevealInFinder ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.86) : (showRevealInFinder ? accent : Color.secondary))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

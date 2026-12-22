@@ -22,6 +22,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private var panel: LauncherPanel?
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
+    private var flagsMonitor: Any?
     private var anchorCenterX: CGFloat?
     private var anchorTopY: CGFloat?
     private var anchorMinY: CGFloat = 40
@@ -135,9 +136,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         hosting.sizingOptions = [.preferredContentSize]
 
         let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
-        let width = round(660 * scale)
+        let width = round(LauncherView.baseWidth * scale * CGFloat(viewModel.widthScale))
         let created = LauncherPanel(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: round(320 * scale)),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: round(60 * scale)),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -179,13 +180,21 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
 
         let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
-        let fallbackWidth = round(660 * scale)
-        let fallbackListHeight = CGFloat(viewModel.maxVisibleResults) * round(48 * scale) + round(12 * scale)
-        let fallbackHeight = round(106 * scale) + (viewModel.effectiveMode == .clipboard ? round(320 * scale) : fallbackListHeight)
+        let fallbackWidth = round(LauncherView.baseWidth * scale * CGFloat(viewModel.widthScale))
+        let fallbackHeaderHeight = round(56 * scale)
+        let fallbackHeight: CGFloat
+        if viewModel.effectiveMode == .clipboard {
+            fallbackHeight = fallbackHeaderHeight + round(320 * scale)
+        } else if viewModel.results.isEmpty {
+            fallbackHeight = fallbackHeaderHeight
+        } else {
+            let count = max(1, min(viewModel.results.count, viewModel.maxVisibleResults))
+            fallbackHeight = fallbackHeaderHeight + CGFloat(count) * round(48 * scale) + round(12 * scale)
+        }
 
         let measured = panel.contentView?.fittingSize ?? .zero
         let width = measured.width > 100 ? round(measured.width) : fallbackWidth
-        let height = measured.height > 100 ? round(measured.height) : fallbackHeight
+        let height = measured.height > 30 ? round(measured.height) : fallbackHeight
 
         let x = round(centerX - width / 2.0)
         let y = round(max(anchorMinY, topY - height))
@@ -210,6 +219,12 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
     private func installKeyMonitor() {
         removeKeyMonitor()
+        viewModel.isCommandHeld = NSEvent.modifierFlags.contains(.command)
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
+            self.viewModel.isCommandHeld = event.modifierFlags.contains(.command)
+            return event
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let panel = self.panel, panel.isVisible else { return event }
             guard event.window === panel else { return event }
@@ -296,6 +311,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
+        if let monitor = flagsMonitor {
+            NSEvent.removeMonitor(monitor)
+            flagsMonitor = nil
+        }
+        viewModel.isCommandHeld = false
     }
 
     private static func digitIndex(for keyCode: UInt16) -> Int? {

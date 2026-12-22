@@ -1314,6 +1314,29 @@ private struct LauncherSettingsPane: View {
                     .disabled(!state.config.launcher.enabled)
                 }
 
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("横幅")
+                        Spacer()
+                        Text("\(Int((state.config.launcher.widthScale * 100).rounded()))%")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        if abs(state.config.launcher.widthScale - 1.0) > 0.01 {
+                            Button("標準 (100%)") {
+                                state.config.launcher.widthScale = 1.0
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $state.config.launcher.widthScale,
+                        in: 0.7...1.5,
+                        step: 0.05
+                    )
+                    .disabled(!state.config.launcher.enabled)
+                }
+
                 Toggle("開いた時に英字入力へ強制切替（閉じたら元に戻す）", isOn: $state.config.launcher.forceAsciiInputSource)
                     .disabled(!state.config.launcher.enabled)
 
