@@ -237,6 +237,13 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
 
             switch event.keyCode {
+            case 43: // Cmd+, -> open Facet Launcher settings
+                if mods == .command {
+                    self.hide(restoreFocus: false)
+                    self.onOpenFacetSettings()
+                    return nil
+                }
+
             case 53: // Esc -> return to All mode from Files/Clipboard, otherwise hide launcher
                 if self.viewModel.effectiveMode != .all {
                     self.viewModel.returnToAllMode()

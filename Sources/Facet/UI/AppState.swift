@@ -230,7 +230,7 @@ final class AppState: ObservableObject {
             actions: self.actions,
             isStaging: staging,
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
-            onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(nil) }
+            onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) }
         )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
