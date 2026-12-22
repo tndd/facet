@@ -36,7 +36,10 @@ struct LauncherView: View {
         .clipShape(RoundedRectangle(cornerRadius: round(16 * s), style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: round(16 * s), style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                .strokeBorder(
+                    vm.effectiveMode == .all ? Color.primary.opacity(0.14) : headerAccent.opacity(0.42),
+                    lineWidth: vm.effectiveMode == .all ? 0.75 : 1.25
+                )
         )
         .onAppear {
             searchFocused = true
@@ -97,14 +100,14 @@ struct LauncherView: View {
         } label: {
             Text(label)
                 .font(.system(size: round(11 * s), weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? .primary : .secondary)
+                .foregroundStyle(active ? (mode == .all ? Color.primary : headerAccent) : Color.secondary)
                 .padding(.horizontal, round(8 * s))
                 .padding(.vertical, round(4 * s))
                 .background(
                     active
                         ? RoundedRectangle(cornerRadius: round(6 * s), style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
-                            .shadow(color: .black.opacity(0.08), radius: 1, x: 0, y: 0.5)
+                            .fill(mode == .all ? Color(nsColor: .controlBackgroundColor).opacity(0.85) : headerAccent.opacity(0.16))
+                            .shadow(color: .black.opacity(mode == .all ? 0.08 : 0), radius: 1, x: 0, y: 0.5)
                         : nil
                 )
         }
@@ -122,7 +125,7 @@ struct LauncherView: View {
     private var headerAccent: Color {
         switch vm.effectiveMode {
         case .all:       return .accentColor
-        case .files:     return .blue
+        case .files:     return .orange
         case .clipboard: return .teal
         }
     }
@@ -151,6 +154,7 @@ struct LauncherView: View {
                                     icon: vm.icon(for: item),
                                     index: idx,
                                     isSelected: idx == vm.selectedIndex,
+                                    accent: headerAccent,
                                     scale: s
                                 )
                                 .id(item.id)
@@ -192,6 +196,7 @@ struct LauncherView: View {
                                         index: idx,
                                         isSelected: idx == vm.selectedIndex,
                                         compact: true,
+                                        accent: headerAccent,
                                         scale: s
                                     )
                                     .id(item.id)
@@ -325,7 +330,7 @@ struct LauncherView: View {
             }
             keyHint("Space", "ファイル")
             keyHint("Tab", "モード切替")
-            keyHint("esc", "閉じる")
+            keyHint("esc", vm.effectiveMode == .all ? "閉じる" : "戻る")
 
             Spacer()
 
@@ -371,6 +376,7 @@ private struct LauncherRowView: View {
     let index: Int
     let isSelected: Bool
     var compact: Bool = false
+    var accent: Color = .accentColor
     var scale: CGFloat = 1.0
 
     var body: some View {
@@ -418,7 +424,7 @@ private struct LauncherRowView: View {
         .background(
             isSelected
                 ? RoundedRectangle(cornerRadius: round(9 * scale), style: .continuous)
-                    .fill(Color.accentColor)
+                    .fill(accent)
                 : nil
         )
     }

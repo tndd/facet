@@ -220,8 +220,12 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
 
             switch event.keyCode {
-            case 53: // Esc
-                self.hide(restoreFocus: true)
+            case 53: // Esc -> return to All mode from Files/Clipboard, otherwise hide launcher
+                if self.viewModel.effectiveMode != .all {
+                    self.viewModel.returnToAllMode()
+                } else {
+                    self.hide(restoreFocus: true)
+                }
                 return nil
 
             case 125: // Down Arrow
@@ -254,6 +258,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             case 51: // Delete / Backspace
                 if mods == .command && self.viewModel.effectiveMode == .clipboard {
                     self.viewModel.deleteSelectedClipboardEntry()
+                    return nil
+                }
+                if mods.isEmpty && self.viewModel.effectiveMode != .all && self.viewModel.query.isEmpty {
+                    self.viewModel.returnToAllMode()
                     return nil
                 }
 

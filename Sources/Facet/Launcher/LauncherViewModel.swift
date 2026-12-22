@@ -228,6 +228,18 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
+    /// Exits Files / Clipboard sub-mode and returns cleanly to the main All launcher mode.
+    func returnToAllMode() {
+        fileSearch.cancel()
+        cachedFileHits = []
+        lastFileQueryTerm = ""
+        isSearchingFiles = false
+        query = ""
+        activeTab = .all
+        selectedIndex = 0
+        recomputeResults()
+    }
+
     func moveSelection(delta: Int) {
         guard !results.isEmpty else { return }
         let count = results.count
