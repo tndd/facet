@@ -29,6 +29,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let isStaging: Bool
     private let getConfig: () -> LauncherConfig
     private let onOpenFacetSettings: () -> Void
+    private let onOpenQuickNote: () -> Void
+    private let onOpenNotesBoard: () -> Void
 
     private let inputSourceSwitcher = InputSourceSwitcher()
     private var panel: LauncherPanel?
@@ -47,13 +49,17 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         actions: SystemActions,
         isStaging: Bool,
         getConfig: @escaping () -> LauncherConfig,
-        onOpenFacetSettings: @escaping () -> Void
+        onOpenFacetSettings: @escaping () -> Void,
+        onOpenQuickNote: @escaping () -> Void = {},
+        onOpenNotesBoard: @escaping () -> Void = {}
     ) {
         self.viewModel = viewModel
         self.actions = actions
         self.isStaging = isStaging
         self.getConfig = getConfig
         self.onOpenFacetSettings = onOpenFacetSettings
+        self.onOpenQuickNote = onOpenQuickNote
+        self.onOpenNotesBoard = onOpenNotesBoard
         super.init()
 
         viewModel.onRequestExecute = { [weak self] item, alternate in
@@ -435,6 +441,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 actions.perform(.startScreenSaver)
             case .openClipboardHistory:
                 show(mode: .clipboard)
+            case .openQuickNote:
+                onOpenQuickNote()
+            case .openNotesBoard:
+                onOpenNotesBoard()
             }
         }
     }
