@@ -1,4 +1,5 @@
 #include "CMetrics.h"
+#include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #include <libproc.h>
@@ -14,6 +15,32 @@ static int32_t read_sysctl_i32(const char *name) {
     return 0;
 }
 
+typedef struct {
+    int32_t pCount;
+    int32_t eCount;
+    uint64_t memTotal;
+    vm_size_t pageSize;
+} MPStaticHW;
+
+static const MPStaticHW *mp_static_hw(void) {
+    static MPStaticHW hw = {0};
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        hw.pCount = read_sysctl_i32("hw.perflevel0.logicalcpu");
+        hw.eCount = read_sysctl_i32("hw.perflevel1.logicalcpu");
+        size_t sz = sizeof(hw.memTotal);
+        if (sysctlbyname("hw.memsize", &hw.memTotal, &sz, NULL, 0) != 0) {
+            hw.memTotal = 0;
+        }
+        mach_port_t host = mach_host_self();
+        if (host_page_size(host, &hw.pageSize) != KERN_SUCCESS) {
+            hw.pageSize = 0;
+        }
+        mach_port_deallocate(mach_task_self(), host);
+    });
+    return &hw;
+}
+
 MPCPU mp_cpu(void) {
     MPCPU out = {0};
     mach_port_t host = mach_host_self();
@@ -25,8 +52,9 @@ MPCPU mp_cpu(void) {
 
     kern_return_t kr = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &infoCount);
     if (kr == KERN_SUCCESS && cpuInfo != NULL && cpuCount > 0) {
-        int32_t pCount = read_sysctl_i32("hw.perflevel0.logicalcpu");
-        int32_t eCount = read_sysctl_i32("hw.perflevel1.logicalcpu");
+        const MPStaticHW *hw = mp_static_hw();
+        int32_t pCount = hw->pCount;
+        int32_t eCount = hw->eCount;
         int hasClusters = (eCount > 0 && pCount > 0 && (natural_t)(eCount + pCount) == cpuCount);
 
         out.eCoreCount = hasClusters ? eCount : 0;
@@ -78,11 +106,11 @@ MPMemory mp_memory(void) {
     vm_statistics64_data_t vm = {0};
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     mach_port_t host = mach_host_self();
-    vm_size_t page = 0;
+    const MPStaticHW *hw = mp_static_hw();
+    vm_size_t page = hw->pageSize;
     MPMemory out = {0};
-    size_t size = sizeof(out.total);
-    if (sysctlbyname("hw.memsize", &out.total, &size, NULL, 0) == 0 &&
-        host_page_size(host, &page) == KERN_SUCCESS &&
+    out.total = hw->memTotal;
+    if (out.total > 0 && page > 0 &&
         host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS) {
         uint64_t internal = (uint64_t)vm.internal_page_count;
         uint64_t purgeable = (uint64_t)vm.purgeable_count;

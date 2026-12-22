@@ -53,6 +53,7 @@ static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static CFArrayRef gDevices = NULL;
 static FacetTouchCallback gCallback = NULL;
 static void *gUserInfo = NULL;
+static int32_t gLastActiveFingers = -1;
 
 static int load_framework(void) {
     if (gFramework != NULL) return 1;
@@ -83,6 +84,12 @@ static int internal_touch_callback(void *device, MTTouch *touches, int numTouche
             }
         }
     }
+    // Skip redundant 100Hz+ Swift callbacks during continuous 1-2 finger pointing/scrolling;
+    // notify only when finger count transitions or while 3+ fingers are down (Force Touch candidate).
+    if (out.activeFingers == gLastActiveFingers && out.activeFingers < 3) {
+        return 0;
+    }
+    gLastActiveFingers = out.activeFingers;
     cb(out, ctx);
     return 0;
 }
@@ -109,6 +116,7 @@ int32_t facet_multitouch_start(FacetTouchCallback callback, void *userInfo) {
 
     gCallback = callback;
     gUserInfo = userInfo;
+    gLastActiveFingers = -1;
 
     CFArrayRef list = fnCreateList();
     if (!list) {
@@ -133,6 +141,7 @@ void facet_multitouch_stop(void) {
     pthread_mutex_lock(&gLock);
     gCallback = NULL;
     gUserInfo = NULL;
+    gLastActiveFingers = -1;
     if (gDevices != NULL && fnUnregister && fnStop) {
         CFIndex count = CFArrayGetCount(gDevices);
         for (CFIndex i = 0; i < count; i++) {

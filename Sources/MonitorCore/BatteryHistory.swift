@@ -5,6 +5,10 @@ public final class BatteryHistory {
     public private(set) var error: String?
     private let url: URL
     private var canWrite = true
+    private var lastPersistedDate: Date = .distantPast
+    private var lastPersistedPercent: Int = -1
+    private var lastPersistedCharging: Bool?
+    private var dirty = false
 
     public init(url: URL) {
         self.url = url
@@ -12,6 +16,11 @@ public final class BatteryHistory {
         do {
             samples = try JSONDecoder().decode([BatterySample].self, from: Data(contentsOf: url))
                 .filter { $0.level.isFinite && (0...1).contains($0.level) }.sorted { $0.date < $1.date }
+            if let last = samples.last {
+                lastPersistedDate = last.date
+                lastPersistedPercent = Int((last.level * 100).rounded())
+                lastPersistedCharging = last.charging
+            }
         } catch {
             self.error = "バッテリー履歴を読み込めません。既存ファイルは保護されています。"
             canWrite = false
@@ -23,7 +32,21 @@ public final class BatteryHistory {
         if let last = samples.last, sample.date.timeIntervalSince(last.date) < 60 { return }
         samples.append(sample)
         samples.removeAll { $0.date < sample.date.addingTimeInterval(-48 * 3600) }
-        persist()
+
+        let pct = Int((sample.level * 100).rounded())
+        let stateChanged = (pct != lastPersistedPercent) || (sample.charging != lastPersistedCharging)
+        let overdue = sample.date.timeIntervalSince(lastPersistedDate) >= 600
+        if stateChanged || overdue {
+            persist(referenceDate: sample.date)
+        } else {
+            dirty = true
+        }
+    }
+
+    /// Writes any buffered samples to disk (called on sleep and app shutdown).
+    public func flush() {
+        guard dirty else { return }
+        persist(referenceDate: Date())
     }
 
     /// Merges historical macOS Powerlog / pmset samples with Facet's own recorded samples without duplicating close timestamps.
@@ -51,16 +74,23 @@ public final class BatteryHistory {
             }
         }
         merged.sort { $0.date < $1.date }
+        guard merged != samples else { return }
         samples = merged
-        persist()
+        persist(referenceDate: now)
     }
 
-    private func persist() {
+    private func persist(referenceDate: Date = Date()) {
         guard canWrite else { return }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(samples).write(to: url, options: .atomic)
             error = nil
+            dirty = false
+            lastPersistedDate = referenceDate
+            if let last = samples.last {
+                lastPersistedPercent = Int((last.level * 100).rounded())
+                lastPersistedCharging = last.charging
+            }
         } catch {
             self.error = "バッテリー履歴を保存できません。"
         }
