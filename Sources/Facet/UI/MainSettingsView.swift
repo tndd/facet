@@ -1272,12 +1272,12 @@ private struct LauncherSettingsPane: View {
                 }
                 .disabled(!state.config.launcher.enabled)
 
-                if state.config.launcher.hotkey == .commandSpace {
+                if state.config.launcher.enabled && !state.launcherHotkeyConflicts.isEmpty {
                     HStack(spacing: 6) {
-                        Image(systemName: "info.circle.fill")
+                        Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.orange)
-                        Text("⌘ Space を使う場合は、Alfred / Spotlight 側の ⌘ Space を無効にするか、Alfred を終了してください。")
+                        Text("\(state.config.launcher.hotkey.label) は \(state.launcherHotkeyConflicts.joined(separator: "・")) のショートカットと競合しています。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -1392,6 +1392,9 @@ private struct LauncherSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            state.refreshLauncherHotkeyConflicts()
+        }
         .confirmationDialog(
             "クリップボード履歴をすべて消去しますか？",
             isPresented: $showClearClipboardConfirm,
