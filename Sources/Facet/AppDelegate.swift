@@ -380,16 +380,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         if win.isMiniaturized { win.deminiaturize(nil) }
         win.collectionBehavior.insert(.moveToActiveSpace)
+        NSApp.activate(ignoringOtherApps: true)
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
-        NSRunningApplication.current.activate(options: [.activateAllWindows])
-        NSApp.activate()
 
-        // Follow-up focus boost 60ms later so Alfred dismissing its panel never steals focus back!
+        // Follow-up focus boost 60ms later so dismissing Alfred or a non-activating panel never keeps the window behind!
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            NSApp.activate(ignoringOtherApps: true)
+            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
             win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
-            NSRunningApplication.current.activate(options: [.activateAllWindows])
         }
     }
 }

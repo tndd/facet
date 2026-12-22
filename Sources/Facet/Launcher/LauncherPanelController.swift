@@ -4,8 +4,20 @@ import FacetCore
 
 /// Borderless floating NSPanel that can accept key focus cleanly (including full Japanese IME support).
 private final class LauncherPanel: NSPanel {
+    var onOpenSettingsShortcut: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let chars = event.charactersIgnoringModifiers
+        if mods == .command && (event.keyCode == 43 || chars == ",") {
+            onOpenSettingsShortcut?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 /// Manages the lifecycle, positioning, focus restoration, and IME-safe keyboard handling of the floating launcher.
@@ -153,9 +165,20 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         created.isMovableByWindowBackground = false
         created.hidesOnDeactivate = false
         created.delegate = self
+        created.onOpenSettingsShortcut = { [weak self] in
+            guard let self else { return }
+            self.openSettingsFromLauncher()
+        }
 
         panel = created
         return created
+    }
+
+    private func openSettingsFromLauncher() {
+        hide(restoreFocus: false)
+        DispatchQueue.main.async { [weak self] in
+            self?.onOpenFacetSettings()
+        }
     }
 
     private func captureAnchorForCurrentScreen() {
@@ -239,8 +262,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             switch event.keyCode {
             case 43: // Cmd+, -> open Facet Launcher settings
                 if mods == .command {
-                    self.hide(restoreFocus: false)
-                    self.onOpenFacetSettings()
+                    self.openSettingsFromLauncher()
                     return nil
                 }
 
