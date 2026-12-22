@@ -16,7 +16,7 @@ struct LauncherView: View {
     private var panelWidth: CGFloat { round(Self.baseWidth * s * CGFloat(vm.widthScale)) }
 
     private var hasBodyContent: Bool {
-        if vm.effectiveMode == .clipboard {
+        if vm.effectiveMode == .clipboard || vm.effectiveMode == .note {
             return true
         }
         return !vm.results.isEmpty
@@ -36,6 +36,8 @@ struct LauncherView: View {
 
                 if vm.effectiveMode == .clipboard {
                     clipboardSplitBody
+                } else if vm.effectiveMode == .note {
+                    noteModeHintBar
                 } else {
                     standardListBody
                 }
@@ -59,17 +61,27 @@ struct LauncherView: View {
     // MARK: - Search Header
 
     private var searchHeader: some View {
-        HStack(spacing: round(10 * s)) {
+        HStack(alignment: vm.effectiveMode == .note ? .top : .center, spacing: round(10 * s)) {
             Image(systemName: headerSymbol)
                 .font(.system(size: round(18 * s), weight: .medium))
                 .foregroundStyle(headerAccent)
                 .frame(width: round(24 * s))
+                .padding(.top, vm.effectiveMode == .note ? round(3 * s) : 0)
 
-            TextField(placeholderText, text: $vm.query)
-                .textFieldStyle(.plain)
-                .font(.system(size: round(20 * s), weight: .regular))
-                .focused($searchFocused)
-                .disableAutocorrection(true)
+            if vm.effectiveMode == .note {
+                TextField(placeholderText, text: $vm.query, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: round(17 * s), weight: .regular))
+                    .lineLimit(1...10)
+                    .focused($searchFocused)
+                    .disableAutocorrection(true)
+            } else {
+                TextField(placeholderText, text: $vm.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: round(20 * s), weight: .regular))
+                    .focused($searchFocused)
+                    .disableAutocorrection(true)
+            }
 
             if vm.isSearchingFiles {
                 ProgressView()
@@ -84,10 +96,28 @@ struct LauncherView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, vm.effectiveMode == .note ? round(4 * s) : 0)
             }
         }
         .padding(.horizontal, round(16 * s))
         .padding(.vertical, round(13 * s))
+    }
+
+    private var noteModeHintBar: some View {
+        HStack(spacing: round(8 * s)) {
+            Image(systemName: "note.text")
+                .font(.system(size: round(10.5 * s), weight: .semibold))
+                .foregroundStyle(headerAccent)
+            Text("一口メモモード")
+                .font(.system(size: round(10.5 * s), weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("↩ 保存 · ⌘↩ 改行 · Esc 戻る")
+                .font(.system(size: round(10.5 * s), weight: .medium))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, round(16 * s))
+        .padding(.vertical, round(8 * s))
     }
 
     private var headerSymbol: String {
@@ -95,6 +125,7 @@ struct LauncherView: View {
         case .all:       return "magnifyingglass"
         case .files:     return "doc.text.magnifyingglass"
         case .clipboard: return "doc.on.clipboard"
+        case .note:      return "square.and.pencil"
         }
     }
 
@@ -103,6 +134,7 @@ struct LauncherView: View {
         case .all:       return .accentColor
         case .files:     return .orange
         case .clipboard: return .teal
+        case .note:      return Color(red: 0.95, green: 0.75, blue: 0.14)
         }
     }
 
@@ -111,6 +143,7 @@ struct LauncherView: View {
         case .all:       return "アプリを検索"
         case .files:     return "ファイルを検索"
         case .clipboard: return "履歴を検索"
+        case .note:      return "一口メモを入力"
         }
     }
 
@@ -261,6 +294,7 @@ struct LauncherView: View {
         case .all:       return "magnifyingglass"
         case .files:     return "doc.text.magnifyingglass"
         case .clipboard: return "doc.on.clipboard"
+        case .note:      return "square.and.pencil"
         }
     }
 
@@ -277,6 +311,8 @@ struct LauncherView: View {
             return vm.clipboardMonitor.store.entries.isEmpty
                 ? "クリップボード履歴はまだありません"
                 : "一致する履歴がありません"
+        case .note:
+            return "一口メモを入力して Return で保存"
         }
     }
 
@@ -285,6 +321,7 @@ struct LauncherView: View {
         case .all:       return "先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ切替"
         case .files:     return "ホーム配下（~/Library 除く）を OS の Spotlight 索引から省電力検索"
         case .clipboard: return "テキストをコピー（⌘C）すると自動でここに蓄積されます"
+        case .note:      return "⌘↩ で改行、↩ でそのまま保存して閉じます"
         }
     }
 

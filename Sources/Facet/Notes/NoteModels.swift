@@ -82,6 +82,7 @@ struct NoteItem: Identifiable, Codable, Equatable, Sendable {
 final class NoteStore: ObservableObject {
     @Published private(set) var notes: [NoteItem] = []
 
+    let storageDirectoryURL: URL
     private let fileURL: URL
     private var saveWorkItem: DispatchWorkItem?
 
@@ -89,6 +90,7 @@ final class NoteStore: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(isStaging ? "Facet-Staging" : "Facet", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        self.storageDirectoryURL = base
         self.fileURL = base.appendingPathComponent("notes.json")
         load()
     }
@@ -147,6 +149,11 @@ final class NoteStore: ObservableObject {
 
     func deleteNote(id: UUID) {
         notes.removeAll { $0.id == id }
+        scheduleSave()
+    }
+
+    func clearAll() {
+        notes.removeAll()
         scheduleSave()
     }
 

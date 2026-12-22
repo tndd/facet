@@ -6,6 +6,7 @@ public enum LauncherSearchMode: Equatable, Sendable {
     case all
     case files
     case clipboard
+    case note
 }
 
 public struct ParsedLauncherQuery: Equatable, Sendable {
@@ -48,6 +49,10 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
         if lower == "clip" || lower.hasPrefix("clip ") {
             let rest = lower == "clip" ? "" : String(raw.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             return ParsedLauncherQuery(mode: .clipboard, term: rest, explicitPrefix: true)
+        }
+        if lower.hasPrefix("n ") {
+            let rest = String(raw.dropFirst(2))
+            return ParsedLauncherQuery(mode: .note, term: rest, explicitPrefix: true)
         }
 
         return ParsedLauncherQuery(

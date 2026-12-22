@@ -19,7 +19,6 @@ struct LauncherCommand: Identifiable, Sendable {
         case lockScreen
         case startScreenSaver
         case openClipboardHistory
-        case openQuickNote
         case openNotesBoard
     }
 }
@@ -152,21 +151,12 @@ final class LauncherViewModel: ObservableObject {
             action: .openClipboardHistory
         ),
         LauncherCommand(
-            id: "cmd:facet.quicknote",
-            title: "クイックメモを作成",
-            subtitle: "サッと入力して保存・付箋化・ボード拡大",
-            symbol: "square.and.pencil",
-            tint: .yellow,
-            keywords: ["note", "memo", "keep", "sticky", "メモ", "付箋", "クイックメモ"],
-            action: .openQuickNote
-        ),
-        LauncherCommand(
             id: "cmd:facet.notesboard",
             title: "メモボードを開く",
-            subtitle: "Keep 風の付箋ボードで一覧・整理・ピン留め",
+            subtitle: "独立ウィンドウで Keep 風付箋ボードを開く",
             symbol: "note.text",
-            tint: .orange,
-            keywords: ["notes", "board", "keep", "memo", "メモ", "付箋ボード", "メモ一覧"],
+            tint: .yellow,
+            keywords: ["note", "notes", "board", "keep", "memo", "メモ", "付箋", "付箋ボード", "メモ一覧"],
             action: .openNotesBoard
         ),
         LauncherCommand(
@@ -252,7 +242,7 @@ final class LauncherViewModel: ObservableObject {
 
     func cycleTab() {
         switch activeTab {
-        case .all, .files:
+        case .all, .files, .note:
             fileSearch.cancel()
             cachedFileHits = []
             lastFileQueryTerm = ""
@@ -332,6 +322,14 @@ final class LauncherViewModel: ObservableObject {
         effectiveMode = parsed.mode
 
         switch parsed.mode {
+        case .note:
+            fileSearch.cancel()
+            isSearchingFiles = false
+            results = []
+            selectedIndex = 0
+            lastSearchDurationUs = (ProcessInfo.processInfo.systemUptime - startTime) * 1_000_000
+            return
+
         case .clipboard:
             fileSearch.cancel()
             isSearchingFiles = false

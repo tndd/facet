@@ -129,7 +129,7 @@ final class AppState: ObservableObject {
     let globalHotKeyRegistrar = GlobalHotKeyRegistrar()
     let noteStore: NoteStore
     private(set) var floatingNotesController: FloatingNoteWindowController!
-    private(set) var quickNoteController: QuickNotePanelController!
+    private(set) var notesBoardWindowController: NotesBoardWindowController!
     private(set) var launcherController: LauncherPanelController!
 
     private nonisolated let sampler = Sampler()
@@ -239,17 +239,16 @@ final class AppState: ObservableObject {
             isStaging: staging,
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
             onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) },
-            onOpenQuickNote: { [weak self] in self?.openQuickNote() },
+            onSaveQuickNote: { [weak self] body in
+                self?.noteStore.createNote(title: "", body: body, color: .yellow, isFloating: false)
+            },
             onOpenNotesBoard: { [weak self] in self?.openNotesBoard() }
         )
         self.floatingNotesController = FloatingNoteWindowController(
             store: self.noteStore,
             onOpenBoard: { [weak self] in self?.openNotesBoard() }
         )
-        self.quickNoteController = QuickNotePanelController(
-            store: self.noteStore,
-            onOpenBoard: { [weak self] in self?.openNotesBoard() }
-        )
+        self.notesBoardWindowController = NotesBoardWindowController(store: self.noteStore)
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
             self?.launcherIndexedAppCount = count
@@ -986,12 +985,8 @@ final class AppState: ObservableObject {
         clipboardMonitor.clearHistory()
     }
 
-    func openQuickNote() {
-        quickNoteController.show()
-    }
-
     func openNotesBoard() {
-        onRequestOpenSettings?(.notes)
+        notesBoardWindowController.show()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

@@ -29,7 +29,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let isStaging: Bool
     private let getConfig: () -> LauncherConfig
     private let onOpenFacetSettings: () -> Void
-    private let onOpenQuickNote: () -> Void
+    private let onSaveQuickNote: (String) -> Void
     private let onOpenNotesBoard: () -> Void
 
     private let inputSourceSwitcher = InputSourceSwitcher()
@@ -50,7 +50,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         isStaging: Bool,
         getConfig: @escaping () -> LauncherConfig,
         onOpenFacetSettings: @escaping () -> Void,
-        onOpenQuickNote: @escaping () -> Void = {},
+        onSaveQuickNote: @escaping (String) -> Void = { _ in },
         onOpenNotesBoard: @escaping () -> Void = {}
     ) {
         self.viewModel = viewModel
@@ -58,7 +58,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         self.isStaging = isStaging
         self.getConfig = getConfig
         self.onOpenFacetSettings = onOpenFacetSettings
-        self.onOpenQuickNote = onOpenQuickNote
+        self.onSaveQuickNote = onSaveQuickNote
         self.onOpenNotesBoard = onOpenNotesBoard
         super.init()
 
@@ -299,6 +299,26 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 }
 
             case 36, 76: // Return / Keypad Enter
+                if self.viewModel.effectiveMode == .note {
+                    if mods == .command {
+                        // Cmd+Return -> insert newline inside quick note
+                        if let textView = panel.firstResponder as? NSTextView {
+                            textView.insertText("\n", replacementRange: textView.selectedRange())
+                        } else {
+                            self.viewModel.query.append("\n")
+                        }
+                        return nil
+                    } else if mods.isEmpty {
+                        // Return -> save quick note & close (no sticky, no board)
+                        let parsed = ParsedLauncherQuery.parse(self.viewModel.query)
+                        let body = parsed.term.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !body.isEmpty {
+                            self.onSaveQuickNote(body)
+                        }
+                        self.hide(restoreFocus: true)
+                        return nil
+                    }
+                }
                 if mods.isEmpty {
                     self.viewModel.activateSelected(alternate: false)
                     return nil
@@ -441,8 +461,6 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 actions.perform(.startScreenSaver)
             case .openClipboardHistory:
                 show(mode: .clipboard)
-            case .openQuickNote:
-                onOpenQuickNote()
             case .openNotesBoard:
                 onOpenNotesBoard()
             }

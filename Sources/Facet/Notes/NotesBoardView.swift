@@ -5,7 +5,6 @@ import SwiftUI
 
 struct NotesBoardView: View {
     @ObservedObject var store: NoteStore
-    let onOpenQuickNote: () -> Void
 
     @State private var searchText: String = ""
     @State private var draftTitle: String = ""
@@ -97,14 +96,6 @@ struct NotesBoardView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            Button {
-                onOpenQuickNote()
-            } label: {
-                Label("クイック入力", systemImage: "square.and.pencil")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .controlSize(.small)
         }
     }
 
@@ -276,7 +267,7 @@ struct NotesBoardView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
             if searchText.isEmpty {
-                Text("上の入力欄、またはランチャーから「クイックメモ」で追加できます。")
+                Text("上の入力欄、またはランチャーで「n {本文}」と入力して追加できます。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
             }
@@ -403,226 +394,121 @@ private struct NoteEditorSheet: View {
     }
 }
 
-// MARK: - Quick Capture Panel (separate from Launcher so Tab stays reserved for Clipboard)
+// MARK: - Settings Pane (settings only — board lives in its own independent window)
 
-private final class QuickNotePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
+struct NotesSettingsPane: View {
+    @ObservedObject var store: NoteStore
+    let onOpenBoard: () -> Void
 
-@MainActor
-final class QuickNotePanelController: NSObject {
-    private let store: NoteStore
-    private let onOpenBoard: () -> Void
-
-    private var panel: QuickNotePanel?
-    private var keyMonitor: Any?
-    private var draft = QuickNoteDraft()
-
-    init(store: NoteStore, onOpenBoard: @escaping () -> Void) {
-        self.store = store
-        self.onOpenBoard = onOpenBoard
-        super.init()
-    }
-
-    func show() {
-        draft.reset()
-        let panel = ensurePanel()
-        positionCentered(panel)
-        installKeyMonitor()
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-    }
-
-    func hide(saveIfNeeded: Bool) {
-        if saveIfNeeded {
-            _ = commitDraft(floatAfter: false)
-        }
-        removeKeyMonitor()
-        panel?.orderOut(nil)
-    }
-
-    @discardableResult
-    private func commitDraft(floatAfter: Bool) -> NoteItem? {
-        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty || !body.isEmpty else { return nil }
-        let note = store.createNote(
-            title: title,
-            body: body,
-            color: draft.color,
-            isFloating: floatAfter
-        )
-        draft.reset()
-        return note
-    }
-
-    private func expandToBoard() {
-        _ = commitDraft(floatAfter: false)
-        removeKeyMonitor()
-        panel?.orderOut(nil)
-        onOpenBoard()
-    }
-
-    private func popOutAsSticky() {
-        _ = commitDraft(floatAfter: true)
-        removeKeyMonitor()
-        panel?.orderOut(nil)
-    }
-
-    private func ensurePanel() -> QuickNotePanel {
-        if let panel { return panel }
-        let panel = QuickNotePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 220),
-            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.isReleasedWhenClosed = false
-
-        let view = QuickNoteCaptureView(
-            draft: draft,
-            onSaveAndClose: { [weak self] in self?.hide(saveIfNeeded: true) },
-            onExpandBoard: { [weak self] in self?.expandToBoard() },
-            onFloatSticky: { [weak self] in self?.popOutAsSticky() }
-        )
-        panel.contentView = NSHostingView(rootView: view)
-        self.panel = panel
-        return panel
-    }
-
-    private func positionCentered(_ panel: NSPanel) {
-        let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let x = screen.midX - panel.frame.width / 2
-        let y = screen.midY + 90
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
-    }
-
-    private func installKeyMonitor() {
-        removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let panel = self.panel, panel.isVisible, event.window === panel else {
-                return event
-            }
-            if let tv = panel.firstResponder as? NSTextView, tv.hasMarkedText() {
-                return event
-            }
-            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            if event.keyCode == 53 { // Esc -> save if non-empty & close
-                self.hide(saveIfNeeded: true)
-                return nil
-            }
-            if mods == .command {
-                switch event.keyCode {
-                case 36, 76: // Cmd+Return -> save & close
-                    self.hide(saveIfNeeded: true)
-                    return nil
-                case 11: // Cmd+B -> expand to Board
-                    self.expandToBoard()
-                    return nil
-                case 35: // Cmd+P -> pop out as floating sticky
-                    self.popOutAsSticky()
-                    return nil
-                default:
-                    break
-                }
-            }
-            return event
-        }
-    }
-
-    private func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
-    }
-}
-
-@MainActor
-private final class QuickNoteDraft: ObservableObject {
-    @Published var title: String = ""
-    @Published var body: String = ""
-    @Published var color: NoteColor = .yellow
-
-    func reset() {
-        title = ""
-        body = ""
-    }
-}
-
-private struct QuickNoteCaptureView: View {
-    @ObservedObject var draft: QuickNoteDraft
-    let onSaveAndClose: () -> Void
-    let onExpandBoard: () -> Void
-    let onFloatSticky: () -> Void
-
-    @FocusState private var bodyFocused: Bool
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var showClearConfirm = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("クイックメモ")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                ForEach(NoteColor.allCases) { c in
-                    Circle()
-                        .fill(c.dotColor)
-                        .frame(width: 10, height: 10)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(draft.color == c ? 0.7 : 0.15), lineWidth: draft.color == c ? 1.3 : 0.5)
-                        )
-                        .onTapGesture { draft.color = c }
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.yellow.opacity(0.18))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "note.text")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.92, green: 0.68, blue: 0.10))
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("独立メモボード（Keep 風）")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("保存済み：\(store.notes.count) 件 · デスクトップ付箋：\(store.floatingNotes.count) 件")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button("ボードを開く") {
+                        onOpenBoard()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
+                .padding(.vertical, 3)
+            } header: {
+                Text("メモボード")
+            } footer: {
+                Text("メモボードは設定画面から独立したウィンドウとして開きます。ランチャーから「note」と入力しても開けます。")
             }
 
-            TextField("タイトル（省略可）", text: $draft.title)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13.5, weight: .semibold))
-
-            TextEditor(text: $draft.body)
-                .font(.system(size: 13))
-                .scrollContentBackground(.hidden)
-                .background(Color.clear)
-                .focused($bodyFocused)
-                .frame(minHeight: 100)
-
-            HStack(spacing: 8) {
-                Button("ボードで開く (⌘B)") {
-                    onExpandBoard()
+            Section {
+                LabeledContent("一口メモ") {
+                    Text("ランチャーで `n {本文}`")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
-                .controlSize(.small)
-
-                Button("付箋で浮かせる (⌘P)") {
-                    onFloatSticky()
+                LabeledContent("保存して閉じる") {
+                    Text("Return (↩)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
-                .controlSize(.small)
-
-                Spacer()
-
-                Button("保存 (⌘↩)") {
-                    onSaveAndClose()
+                LabeledContent("メモ内で改行") {
+                    Text("⌘ Return (⌘↩)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                LabeledContent("ボードを開く") {
+                    Text("ランチャーで `note`")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("操作方法")
+            } footer: {
+                Text("一口メモモードではアイコンと枠線が黄色に切り替わり、入力内容が折り返されて縦方向に広がります。保存時に付箋やボードは開きません。")
+            }
+
+            Section {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("保存フォルダを開く")
+                            .font(.system(size: 13))
+                        Text(store.storageDirectoryURL.appendingPathComponent("notes.json").path)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button("Finder で表示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([
+                            store.storageDirectoryURL.appendingPathComponent("notes.json")
+                        ])
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    Text("すべてのメモを消去")
+                        .font(.system(size: 13))
+                    Spacer()
+                    Button("消去…", role: .destructive) {
+                        showClearConfirm = true
+                    }
+                    .controlSize(.small)
+                    .disabled(store.notes.isEmpty)
+                }
+            } header: {
+                Text("データ管理")
             }
         }
-        .padding(14)
-        .frame(width: 420, height: 220)
-        .background(draft.color.cardBackground(for: colorScheme))
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                bodyFocused = true
+        .formStyle(.grouped)
+        .confirmationDialog(
+            "すべてのメモを消去しますか？",
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("すべて消去", role: .destructive) {
+                store.clearAll()
             }
+            Button("キャンセル", role: .cancel) {}
         }
     }
 }
