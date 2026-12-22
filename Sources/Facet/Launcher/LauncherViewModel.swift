@@ -19,6 +19,8 @@ struct LauncherCommand: Identifiable, Sendable {
         case lockScreen
         case startScreenSaver
         case openClipboardHistory
+        case openQuickNote
+        case openNotesBoard
     }
 }
 
@@ -148,6 +150,24 @@ final class LauncherViewModel: ObservableObject {
             tint: .teal,
             keywords: ["clipboard", "clip", "cb", "クリップボード", "履歴", "copy"],
             action: .openClipboardHistory
+        ),
+        LauncherCommand(
+            id: "cmd:facet.quicknote",
+            title: "クイックメモを作成",
+            subtitle: "サッと入力して保存・付箋化・ボード拡大",
+            symbol: "square.and.pencil",
+            tint: .yellow,
+            keywords: ["note", "memo", "keep", "sticky", "メモ", "付箋", "クイックメモ"],
+            action: .openQuickNote
+        ),
+        LauncherCommand(
+            id: "cmd:facet.notesboard",
+            title: "メモボードを開く",
+            subtitle: "Keep 風の付箋ボードで一覧・整理・ピン留め",
+            symbol: "note.text",
+            tint: .orange,
+            keywords: ["notes", "board", "keep", "memo", "メモ", "付箋ボード", "メモ一覧"],
+            action: .openNotesBoard
         ),
         LauncherCommand(
             id: "cmd:facet.appearance",

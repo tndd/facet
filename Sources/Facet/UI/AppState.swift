@@ -9,6 +9,7 @@ import AntiSleepCore
 enum SettingsTab: String, CaseIterable, Identifiable {
     case dashboard = "概要"
     case launcher = "ランチャー"
+    case notes = "メモ"
     case performance = "パフォーマンス"
     case battery = "バッテリー"
     case keys = "キーとジェスチャー"
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard:   return "square.grid.2x2.fill"
         case .launcher:    return "magnifyingglass"
+        case .notes:       return "note.text"
         case .performance: return "gauge.with.dots.needle.33percent"
         case .battery:     return "battery.100percent.bolt"
         case .keys:        return "keyboard"
@@ -36,6 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard:   return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
         case .launcher:    return (Color(red: 0.26, green: 0.64, blue: 0.98), Color(red: 0.14, green: 0.42, blue: 0.90))
+        case .notes:       return (Color(red: 0.98, green: 0.80, blue: 0.22), Color(red: 0.92, green: 0.62, blue: 0.10))
         case .performance: return (Color(red: 1.00, green: 0.56, blue: 0.18), Color(red: 0.90, green: 0.36, blue: 0.12))
         case .battery:     return (Color(red: 0.24, green: 0.78, blue: 0.36), Color(red: 0.11, green: 0.60, blue: 0.26))
         case .keys:        return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
@@ -124,6 +127,9 @@ final class AppState: ObservableObject {
     let clipboardMonitor: ClipboardMonitor
     let launcherFrecency: FrecencyStore
     let globalHotKeyRegistrar = GlobalHotKeyRegistrar()
+    let noteStore: NoteStore
+    private(set) var floatingNotesController: FloatingNoteWindowController!
+    private(set) var quickNoteController: QuickNotePanelController!
     private(set) var launcherController: LauncherPanelController!
 
     private nonisolated let sampler = Sampler()
@@ -197,6 +203,7 @@ final class AppState: ObservableObject {
             }
         }
 
+        self.noteStore = NoteStore(isStaging: staging)
         self.actions.onToggleAntiSleep = { [weak self] in
             self?.toggleAntiSleep()
         }
@@ -231,7 +238,17 @@ final class AppState: ObservableObject {
             actions: self.actions,
             isStaging: staging,
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
-            onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) }
+            onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) },
+            onOpenQuickNote: { [weak self] in self?.openQuickNote() },
+            onOpenNotesBoard: { [weak self] in self?.openNotesBoard() }
+        )
+        self.floatingNotesController = FloatingNoteWindowController(
+            store: self.noteStore,
+            onOpenBoard: { [weak self] in self?.openNotesBoard() }
+        )
+        self.quickNoteController = QuickNotePanelController(
+            store: self.noteStore,
+            onOpenBoard: { [weak self] in self?.openNotesBoard() }
         )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
@@ -402,6 +419,7 @@ final class AppState: ObservableObject {
         appIndexService.stop()
         clipboardMonitor.stop()
         launcherFrecency.flush()
+        noteStore.flush()
         if isStaging {
             return
         }
@@ -966,6 +984,14 @@ final class AppState: ObservableObject {
 
     func clearClipboardHistory() {
         clipboardMonitor.clearHistory()
+    }
+
+    func openQuickNote() {
+        quickNoteController.show()
+    }
+
+    func openNotesBoard() {
+        onRequestOpenSettings?(.notes)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

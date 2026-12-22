@@ -55,6 +55,7 @@ struct MainSettingsView: View {
                 switch state.selectedTab {
                 case .dashboard:   OverviewSettingsPane(state: state)
                 case .launcher:    LauncherSettingsPane(state: state)
+                case .notes:       NotesBoardView(store: state.noteStore, onOpenQuickNote: { state.openQuickNote() })
                 case .performance: PerformanceMonitorPane(state: state)
                 case .battery:     BatteryAnalyticsPane(state: state)
                 case .keys:        KeysTriggersPane(state: state)
