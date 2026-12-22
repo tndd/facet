@@ -2,160 +2,74 @@ import SwiftUI
 import Charts
 import MonitorCore
 
-/// Section 3: Battery KPI strip + Swift Charts 24h Battery & Screen-On graphs +
-/// compact, conclusion-first idle/sleep status bar (expandable on demand).
-struct BatterySectionView: View {
+// MARK: - Shared Battery KPI Helper
+
+private struct BatteryKPIStripView: View {
     let battery: BatteryReading?
-    let samples: [BatterySample]
-    let screenOnHours: [ScreenOnHourBucket]
     let summary: BatterySummary
     let idleReport: IdleDrainReport
-    let preventers: [SleepPreventer]
-    let sleepDiagnosis: SleepLogSummary?
-    let sleepDiagnosisRunning: Bool
-    let onRunSleepDiagnosis: () -> Void
-    let now: Date
-
-    @State private var hoveredBucket: BatteryBucket?
-    @State private var hoveredScreenHour: ScreenOnHourBucket?
-    @State private var showIdleDetails = false
+    var showChargePercentInFirstColumn: Bool = false
 
     var body: some View {
-        let alignedEnd = ceil(now.timeIntervalSince1970 / 3600) * 3600
-        let alignedStart = alignedEnd - 86_400
-        let startDate = Date(timeIntervalSince1970: alignedStart)
-        let endDate = Date(timeIntervalSince1970: alignedEnd)
-        let filledBuckets = BatteryHistory.bucketsFilled(samples, now: now)
-
-        VStack(alignment: .leading, spacing: 12) {
-            // 4-Column Quiet Longevity & Drain Strip
-            HStack(alignment: .top, spacing: 0) {
-                longevityStat(
-                    label: "推定残り時間",
-                    value: remainingTimeText,
-                    badge: nil,
-                    badgeColor: .secondary,
-                    detail: powerStateDetail
-                )
-                Divider().frame(height: 44).padding(.horizontal, 10)
-                longevityStat(
-                    label: "待機時の減少",
-                    value: idleDrainKPI.value,
-                    badge: idleDrainKPI.badge,
-                    badgeColor: idleDrainKPI.badgeColor,
-                    detail: idleDrainKPI.detail
-                )
-                Divider().frame(height: 44).padding(.horizontal, 10)
-                longevityStat(
-                    label: "最大容量（健康度）",
-                    value: battery?.healthPercent.map { String(format: "%.0f%%", $0) } ?? "—",
-                    badge: battery?.cycleCount.map { "\($0)回" },
-                    badgeColor: .secondary,
-                    detail: capacityDetailText
-                )
-                Divider().frame(height: 44).padding(.horizontal, 10)
-                longevityStat(
-                    label: "バッテリー温度",
-                    value: battery?.temperatureC.map { String(format: "%.1f°C", $0) } ?? "—",
-                    badge: tempBadge.label,
-                    badgeColor: tempBadge.color,
-                    detail: tempDetailText
-                )
-            }
-            .padding(.vertical, 2)
-
-            Divider()
-
-            // 24h Battery Bar Chart (Swift Charts, Hour-Aligned)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    if let hovered = hoveredBucket {
-                        Text(hoveredDescription(hovered))
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                    } else {
-                        Text("バッテリー残量（過去24時間）")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let lastText = lastChargedText {
-                        Text(lastText)
-                            .font(.system(size: 10.5).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                BatteryHistorySwiftChart(
-                    buckets: filledBuckets,
-                    available: battery != nil,
-                    startDate: startDate,
-                    endDate: endDate,
-                    hoveredBucket: $hoveredBucket
-                )
-
-                HStack(spacing: 14) {
-                    legendDot(color: .green, label: "使用中")
-                    legendDot(color: .green.opacity(0.42), label: "待機・スリープ")
-                    legendDot(color: .cyan.opacity(0.55), label: "充電中")
-                    Spacer()
-                    if let lvl = battery?.level {
-                        Text("現在 \(Int((lvl * 100).rounded()))%")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            Divider()
-
-            // Aligned 24h Screen-On Usage Chart (Swift Charts)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    if let sh = hoveredScreenHour {
-                        Text(hoveredScreenDescription(sh))
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                    } else {
-                        Text("画面オンの使用状況")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let totalStr = totalScreenOnText(startTs: alignedStart, endTs: alignedEnd) {
-                        Text(totalStr)
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                ScreenOnSwiftChart(
-                    hours: screenOnHours,
-                    startDate: startDate,
-                    endDate: endDate,
-                    hoveredHour: $hoveredScreenHour
-                )
-            }
-
-            Divider()
-
-            // Integrated Conclusion-First Idle / Sleep Status Bar (1 compact row by default)
-            IdleStatusBarView(
-                idleReport: idleReport,
-                preventers: preventers,
-                sleepDiagnosis: sleepDiagnosis,
-                sleepDiagnosisRunning: sleepDiagnosisRunning,
-                onRunSleepDiagnosis: onRunSleepDiagnosis,
-                isExpanded: $showIdleDetails
+        HStack(alignment: .top, spacing: 0) {
+            longevityStat(
+                label: showChargePercentInFirstColumn ? "残量・残り時間" : "推定残り時間",
+                value: firstColumnValue,
+                badge: firstColumnBadge,
+                badgeColor: battery?.charging == true ? .green : .secondary,
+                detail: powerStateDetail
+            )
+            Divider().frame(height: 44).padding(.horizontal, 10)
+            longevityStat(
+                label: "スリープ中の減少",
+                value: sleepDrainKPI.value,
+                badge: sleepDrainKPI.badge,
+                badgeColor: sleepDrainKPI.badgeColor,
+                detail: sleepDrainKPI.detail
+            )
+            Divider().frame(height: 44).padding(.horizontal, 10)
+            longevityStat(
+                label: "最大容量（健康度）",
+                value: battery?.healthPercent.map { String(format: "%.0f%%", $0) } ?? "—",
+                badge: battery?.cycleCount.map { "\($0)回" },
+                badgeColor: .secondary,
+                detail: capacityDetailText
+            )
+            Divider().frame(height: 44).padding(.horizontal, 10)
+            longevityStat(
+                label: "バッテリー温度",
+                value: battery?.temperatureC.map { String(format: "%.1f°C", $0) } ?? "—",
+                badge: tempBadge.label,
+                badgeColor: tempBadge.color,
+                detail: tempDetailText
             )
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
-    // MARK: - KPI Computations
+    private var firstColumnValue: String {
+        if showChargePercentInFirstColumn, let b = battery {
+            return "\(Int((b.level * 100).rounded()))%"
+        }
+        return remainingTimeText
+    }
 
-    private var idleDrainKPI: (value: String, badge: String?, badgeColor: Color, detail: String) {
-        // Prefer exact Backlight-off stretch data when available; fall back to BatterySummary.
+    private var firstColumnBadge: String? {
+        guard showChargePercentInFirstColumn, let b = battery else { return nil }
+        if let mins = b.timeRemainingMinutes, mins > 0 {
+            let h = mins / 60
+            let m = mins % 60
+            if b.charging {
+                return h > 0 ? "満充電 \(h):\(String(format: "%02d", m))" : "満充電 \(m)分"
+            }
+            return h > 0 ? "残 \(h)h\(m)m" : "残 \(m)m"
+        }
+        if b.charging { return "充電中" }
+        if b.pluggedIn { return "AC接続" }
+        return nil
+    }
+
+    private var sleepDrainKPI: (value: String, badge: String?, badgeColor: Color, detail: String) {
         if let worst = idleReport.worstStretch, let drain = worst.drainPercent, let rate = worst.drainPerHour {
             let rating: (label: String, color: Color) = {
                 if worst.isAnomalous || rate > 1.2 { return ("やや高め", .orange) }
@@ -178,11 +92,11 @@ struct BatterySectionView: View {
             if let hrs = summary.sleepDurationHours, let rate = summary.sleepDrainPerHour {
                 detail = String(format: "%@ · %.2f%%/時", TelemetryFormatting.compactHours(hrs), rate)
             } else {
-                detail = "待機履歴あり"
+                detail = "スリープ履歴あり"
             }
             return ("-\(pct)%", summary.sleepRatingLabel, badgeColor, detail)
         }
-        return ("—", nil, .secondary, "待機履歴なし")
+        return ("—", nil, .secondary, "スリープ履歴なし")
     }
 
     private func longevityStat(label: String, value: String, badge: String?, badgeColor: Color, detail: String) -> some View {
@@ -209,13 +123,6 @@ struct BatterySectionView: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func legendDot(color: Color, label: String) -> some View {
-        HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
-            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
-        }
     }
 
     private var remainingTimeText: String {
@@ -261,6 +168,221 @@ struct BatterySectionView: View {
         }
         return ""
     }
+}
+
+// MARK: - Compact Battery Summary Card (for Performance Tab)
+
+/// Concise overview card shown on the Performance tab: 4 KPIs + 1-line sleep status + jump link to full Battery tab.
+struct BatteryCompactSummaryCardView: View {
+    let battery: BatteryReading?
+    let summary: BatterySummary
+    let idleReport: IdleDrainReport
+    let preventers: [SleepPreventer]
+    let onOpenBatteryDetails: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            BatteryKPIStripView(
+                battery: battery,
+                summary: summary,
+                idleReport: idleReport,
+                showChargePercentInFirstColumn: true
+            )
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 7, height: 7)
+
+                Text(statusHeadline)
+                    .font(.system(size: 11.5, weight: idleReport.hasAnomaly ? .semibold : .medium))
+                    .foregroundStyle(idleReport.hasAnomaly ? .primary : .secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Button(action: onOpenBatteryDetails) {
+                    HStack(spacing: 2) {
+                        Text("バッテリー詳細")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.link)
+            }
+
+            if !preventers.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "pause.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                    Text("スリープを抑制中：\(preventers.prefix(3).map(\.processName).joined(separator: "・"))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var statusDotColor: Color {
+        if idleReport.hasAnomaly { return .orange }
+        if idleReport.stretches.isEmpty { return .secondary.opacity(0.5) }
+        return .green
+    }
+
+    private var statusHeadline: String {
+        if idleReport.hasAnomaly {
+            let topNames = idleReport.culprits.prefix(2).map(\.displayName)
+            if !topNames.isEmpty {
+                return "スリープ中に高い消費を検出：\(topNames.joined(separator: "・"))"
+            }
+            return "スリープ中に通常より多い消費を検出しました"
+        }
+        if let longest = idleReport.longestStretch {
+            let dur = TelemetryFormatting.compactHours(longest.durationHours)
+            if let drain = longest.drainPercent {
+                return "スリープ中は安定しています（最長 \(dur) · -\(drain)%）"
+            }
+            return "スリープ中は安定しています（最長 \(dur)）"
+        }
+        return "スリープ中の消費を自動監視しています"
+    }
+}
+
+// MARK: - Full Battery Section (for Battery Tab)
+
+/// Detailed Battery section: 4 KPIs + Swift Charts 24h Battery & Screen-On graphs +
+/// conclusion-first sleep status bar (expandable with per-stretch culprits & optional wake log).
+struct BatterySectionView: View {
+    let battery: BatteryReading?
+    let samples: [BatterySample]
+    let screenOnHours: [ScreenOnHourBucket]
+    let summary: BatterySummary
+    let idleReport: IdleDrainReport
+    let preventers: [SleepPreventer]
+    let sleepDiagnosis: SleepLogSummary?
+    let sleepDiagnosisRunning: Bool
+    let onRunSleepDiagnosis: () -> Void
+    let now: Date
+
+    @State private var hoveredBucket: BatteryBucket?
+    @State private var hoveredScreenHour: ScreenOnHourBucket?
+    @State private var showSleepDetails = false
+
+    var body: some View {
+        let alignedEnd = ceil(now.timeIntervalSince1970 / 3600) * 3600
+        let alignedStart = alignedEnd - 86_400
+        let startDate = Date(timeIntervalSince1970: alignedStart)
+        let endDate = Date(timeIntervalSince1970: alignedEnd)
+        let filledBuckets = BatteryHistory.bucketsFilled(samples, now: now)
+
+        VStack(alignment: .leading, spacing: 12) {
+            BatteryKPIStripView(
+                battery: battery,
+                summary: summary,
+                idleReport: idleReport,
+                showChargePercentInFirstColumn: false
+            )
+
+            Divider()
+
+            // 24h Battery Bar Chart (Swift Charts, Hour-Aligned)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let hovered = hoveredBucket {
+                        Text(hoveredDescription(hovered))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text("バッテリー残量（過去24時間）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let lastText = lastChargedText {
+                        Text(lastText)
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                BatteryHistorySwiftChart(
+                    buckets: filledBuckets,
+                    available: battery != nil,
+                    startDate: startDate,
+                    endDate: endDate,
+                    hoveredBucket: $hoveredBucket
+                )
+
+                HStack(spacing: 14) {
+                    legendDot(color: .green, label: "使用中")
+                    legendDot(color: .green.opacity(0.42), label: "スリープ中")
+                    legendDot(color: .cyan.opacity(0.55), label: "充電中")
+                    Spacer()
+                    if let lvl = battery?.level {
+                        Text("現在 \(Int((lvl * 100).rounded()))%")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Divider()
+
+            // Aligned 24h Screen-On Usage Chart (Swift Charts)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let sh = hoveredScreenHour {
+                        Text(hoveredScreenDescription(sh))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text("画面オンの使用状況")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let totalStr = totalScreenOnText(startTs: alignedStart, endTs: alignedEnd) {
+                        Text(totalStr)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                ScreenOnSwiftChart(
+                    hours: screenOnHours,
+                    startDate: startDate,
+                    endDate: endDate,
+                    hoveredHour: $hoveredScreenHour
+                )
+            }
+
+            Divider()
+
+            // Integrated Conclusion-First Sleep Status Bar
+            SleepStatusBarView(
+                idleReport: idleReport,
+                preventers: preventers,
+                sleepDiagnosis: sleepDiagnosis,
+                sleepDiagnosisRunning: sleepDiagnosisRunning,
+                onRunSleepDiagnosis: onRunSleepDiagnosis,
+                isExpanded: $showSleepDetails
+            )
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func legendDot(color: Color, label: String) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+    }
 
     private var lastChargedText: String? {
         guard let date = summary.lastChargedDate, let pct = summary.lastChargedPercent else { return nil }
@@ -268,7 +390,7 @@ struct BatterySectionView: View {
     }
 
     private func hoveredDescription(_ bucket: BatteryBucket) -> String {
-        let stateStr = bucket.charging ? "充電中" : (bucket.isSleep ? "待機・スリープ" : "使用中")
+        let stateStr = bucket.charging ? "充電中" : (bucket.isSleep ? "スリープ中" : "使用中")
         return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)）"
     }
 
@@ -481,9 +603,9 @@ private struct ScreenOnSwiftChart: View {
     }
 }
 
-// MARK: - Integrated Compact Idle / Sleep Status Bar
+// MARK: - Integrated Compact Sleep Status Bar
 
-private struct IdleStatusBarView: View {
+private struct SleepStatusBarView: View {
     let idleReport: IdleDrainReport
     let preventers: [SleepPreventer]
     let sleepDiagnosis: SleepLogSummary?
@@ -493,7 +615,6 @@ private struct IdleStatusBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // 1-Line Conclusion-First Summary
             HStack(spacing: 8) {
                 Circle()
                     .fill(statusDotColor)
@@ -522,7 +643,6 @@ private struct IdleStatusBarView: View {
                 .buttonStyle(.plain)
             }
 
-            // Live Sleep Preventers (only shown when actionable non-OS preventers exist)
             if !preventers.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "pause.circle.fill")
@@ -535,11 +655,10 @@ private struct IdleStatusBarView: View {
                 }
             }
 
-            // Expandable Breakdown (per idle stretch + optional deep pmset log)
             if isExpanded {
                 VStack(alignment: .leading, spacing: 7) {
                     if idleReport.stretches.isEmpty {
-                        Text("過去24時間に30分以上のバッテリー待機区間はありません。")
+                        Text("過去24時間に30分以上のバッテリースリープ区間はありません。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
@@ -578,7 +697,6 @@ private struct IdleStatusBarView: View {
 
                     Divider().opacity(0.6)
 
-                    // Optional Deep System Wake Log (hidden behind disclosure so jargon stays out of sight)
                     if let diag = sleepDiagnosis {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -629,18 +747,18 @@ private struct IdleStatusBarView: View {
                     : item.displayName
             }
             if !topNames.isEmpty {
-                return "待機中に高い消費を検出：\(topNames.joined(separator: "・"))"
+                return "スリープ中に高い消費を検出：\(topNames.joined(separator: "・"))"
             }
-            return "待機中に通常より多いバッテリー消費を検出しました"
+            return "スリープ中に通常より多いバッテリー消費を検出しました"
         }
         if let longest = idleReport.longestStretch {
             let dur = TelemetryFormatting.compactHours(longest.durationHours)
             if let drain = longest.drainPercent {
-                return "待機中は安定しています（最長 \(dur) · -\(drain)%）"
+                return "スリープ中は安定しています（最長 \(dur) · -\(drain)%）"
             }
-            return "待機中は安定しています（最長 \(dur)）"
+            return "スリープ中は安定しています（最長 \(dur)）"
         }
-        return "待機・スリープ中の消費を自動監視しています"
+        return "スリープ中の消費を自動監視しています"
     }
 
     private var preventerSummary: String {

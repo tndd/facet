@@ -1,32 +1,22 @@
 import SwiftUI
 import MonitorCore
 
-/// Section 4: Per-App Energy, Power Efficiency ("消費ペース"), and Screen-Off Culprit ("待機中") Card.
+/// Per-App Total Energy & Sleep-Time Culprit Card (shown on the Battery tab).
 struct AppEnergySectionView: View {
     enum Mode: String, CaseIterable {
         case total = "総消費"
-        case rate = "消費ペース"
-        case idle = "待機中"
-    }
-
-    enum RateFilter: String, CaseIterable {
-        case all = "すべて"
-        case browsers = "ブラウザ"
+        case sleep = "スリープ中"
     }
 
     let items: [AppEnergyItem]
-    let powerRates: [AppPowerRateItem]
     let idleReport: IdleDrainReport
-    let batteryCapacityWh: Double?
     @Binding var windowHours: Double
 
     @State private var mode: Mode = .total
-    @State private var rateFilter: RateFilter = .all
     @State private var showAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Controls Header
             HStack(spacing: 8) {
                 Picker("", selection: $mode) {
                     ForEach(Mode.allCases, id: \.self) { m in
@@ -36,7 +26,7 @@ struct AppEnergySectionView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 210)
+                .frame(width: 156)
 
                 Spacer(minLength: 6)
 
@@ -48,22 +38,20 @@ struct AppEnergySectionView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 168)
+                .frame(width: 162)
             }
 
             switch mode {
             case .total:
                 totalConsumptionContent
-            case .rate:
-                powerRateContent
-            case .idle:
-                idleCulpritsContent
+            case .sleep:
+                sleepCulpritsContent
             }
         }
         .padding(.vertical, 4)
     }
 
-    // MARK: - 1. "総消費" Mode (Foreground Usage + Energy Share)
+    // MARK: - 1. "総消費" Mode
 
     @ViewBuilder
     private var totalConsumptionContent: some View {
@@ -104,102 +92,21 @@ struct AppEnergySectionView: View {
         }
     }
 
-    // MARK: - 2. "消費ペース" Mode (Foreground Average Watts Ranking)
+    // MARK: - 2. "スリープ中" Mode (Screen-Off / Sleep Culprits)
 
     @ViewBuilder
-    private var powerRateContent: some View {
-        let hasBrowsers = powerRates.contains(where: \.isBrowser)
-        let filtered = (rateFilter == .browsers && hasBrowsers)
-            ? powerRates.filter(\.isBrowser)
-            : powerRates
-
-        HStack(spacing: 8) {
-            Text("前面使用時の平均消費電力（W ＝ Wh/時）")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-            Spacer()
-            if hasBrowsers {
-                HStack(spacing: 4) {
-                    ForEach(RateFilter.allCases, id: \.self) { f in
-                        let selected = (rateFilter == f)
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                rateFilter = f
-                            }
-                        } label: {
-                            Text(f.rawValue)
-                                .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? Color.accentColor : .secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(
-                                    selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-
-        if filtered.isEmpty {
-            Text(rateFilter == .browsers
-                ? "過去\(Int(windowHours))時間に3分以上前面使用したブラウザはありません。"
-                : "過去\(Int(windowHours))時間に3分以上前面使用したアプリのデータを集計中です…")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 6)
-        } else {
-            let maxW = max(0.35, filtered.map(\.watts).max() ?? 0.5)
-            let visible = showAll ? filtered : Array(filtered.prefix(6))
-
-            VStack(spacing: 0) {
-                ForEach(Array(visible.enumerated()), id: \.element.id) { idx, item in
-                    let bandColor = colorForAppWatts(item.watts)
-                    let frac = min(1.0, max(0.04, item.watts / maxW))
-
-                    energyRow(
-                        name: item.displayName,
-                        appPath: item.appPath,
-                        accentColor: bandColor,
-                        tag: item.efficiencyBandLabel,
-                        tagColor: item.watts >= 0.25 ? .orange : (item.watts < 0.10 ? .green : nil),
-                        barFraction: frac,
-                        primaryValue: String(format: "%.2f W", item.watts),
-                        subtitle: "使用 \(TelemetryFormatting.duration(seconds: item.foregroundSeconds))",
-                        tooltip: rateModeTooltip(item)
-                    )
-
-                    if idx < visible.count - 1 {
-                        Divider().opacity(0.45)
-                    }
-                }
-            }
-
-            footerRow(
-                totalCount: filtered.count,
-                initialLimit: 6,
-                caption: "前面使用 3分以上のアプリが対象（背景稼働を分離した実使用ペース）"
-            )
-        }
-    }
-
-    // MARK: - 3. "待機中" Mode (Screen-Off / Sleep Culprits)
-
-    @ViewBuilder
-    private var idleCulpritsContent: some View {
+    private var sleepCulpritsContent: some View {
         if idleReport.culprits.isEmpty {
             HStack(spacing: 7) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.green)
-                Text("過去\(Int(windowHours))時間の待機・スリープ中に目立った消費はありません")
+                Text("過去\(Int(windowHours))時間のスリープ中に目立った消費はありません")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 if idleReport.totalIdleHours > 0 {
                     Spacer()
-                    Text("待機合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
+                    Text("スリープ合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -208,11 +115,11 @@ struct AppEnergySectionView: View {
         } else {
             if idleReport.totalIdleHours > 0 {
                 HStack {
-                    Text("画面オフ・スリープ中の消費割合")
+                    Text("バッテリー駆動・画面オフ中に裏で動いていたプロセス")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("待機合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
+                    Text("スリープ合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -237,7 +144,7 @@ struct AppEnergySectionView: View {
                         barFraction: min(1.0, culprit.sharePercent / 100.0),
                         primaryValue: String(format: "%.1f%%", culprit.sharePercent),
                         subtitle: "CPU \(TelemetryFormatting.duration(seconds: culprit.cpuSeconds))",
-                        tooltip: idleModeTooltip(culprit)
+                        tooltip: sleepModeTooltip(culprit)
                     )
 
                     if idx < visible.count - 1 {
@@ -246,7 +153,7 @@ struct AppEnergySectionView: View {
                 }
             }
 
-            footerRow(totalCount: idleReport.culprits.count, caption: "画面オフ・スリープ中のバックグラウンド消費（プロセス含む）")
+            footerRow(totalCount: idleReport.culprits.count, caption: "スリープ・画面オフ中のバックグラウンド消費（プロセス含む）")
         }
     }
 
@@ -348,14 +255,14 @@ struct AppEnergySectionView: View {
         .help(tooltip)
     }
 
-    private func footerRow(totalCount: Int, initialLimit: Int = 4, caption: String) -> some View {
+    private func footerRow(totalCount: Int, caption: String) -> some View {
         HStack {
             Text(caption)
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
             Spacer()
-            if totalCount > initialLimit {
-                Button(showAll ? "上位\(initialLimit)件に戻す" : "さらに表示（全\(totalCount)件）") {
+            if totalCount > 4 {
+                Button(showAll ? "上位4件に戻す" : "さらに表示（全\(totalCount)件）") {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showAll.toggle()
                     }
@@ -365,15 +272,6 @@ struct AppEnergySectionView: View {
             }
         }
         .padding(.top, 2)
-    }
-
-    // MARK: - Formatting & Colors
-
-    private func colorForAppWatts(_ watts: Double) -> Color {
-        if watts < 0.10 { return TelemetryPalette.pwrLow }
-        if watts < 0.25 { return TelemetryPalette.pLow }
-        if watts < 0.45 { return TelemetryPalette.pwrHigh }
-        return TelemetryPalette.pwrHot
     }
 
     private func totalModeDurationText(_ item: AppEnergyItem) -> String {
@@ -390,27 +288,14 @@ struct AppEnergySectionView: View {
         let cpu = TelemetryFormatting.duration(seconds: item.cpuSeconds)
         var text = "画面オン使用：\(fg) / CPU実行：\(cpu) / 消費：\(Int(item.energyJoules.rounded())) J"
         if item.idleEnergyJoules >= 1.0 {
-            text += "（うち待機中 \(Int(item.idleEnergyJoules.rounded())) J）"
+            text += "（うちスリープ中 \(Int(item.idleEnergyJoules.rounded())) J）"
         }
         return text
     }
 
-    private func rateModeTooltip(_ item: AppPowerRateItem) -> String {
-        let fg = TelemetryFormatting.duration(seconds: item.foregroundSeconds)
-        let wStr = String(format: "%.2f W", item.watts)
-        let pctStr: String
-        if let pctPerHr = item.batteryPercentPerHour(capacityWh: batteryCapacityWh) {
-            pctStr = String(format: "（バッテリー換算 約%.1f%%/時）", pctPerHr)
-        } else {
-            pctStr = ""
-        }
-        let cpuPct = Int(item.cpuLoadPercent.rounded())
-        return "使用中の平均消費：\(wStr)\(pctStr) / 前面使用：\(fg) / CPU負荷：\(cpuPct)% / 前面消費：\(Int(item.foregroundEnergyJoules.rounded())) J"
-    }
-
-    private func idleModeTooltip(_ culprit: IdleCulpritItem) -> String {
+    private func sleepModeTooltip(_ culprit: IdleCulpritItem) -> String {
         let cpu = TelemetryFormatting.duration(seconds: culprit.cpuSeconds)
-        var text = "待機中のCPU稼働：\(cpu) / 消費：\(Int(culprit.energyJoules.rounded())) J"
+        var text = "スリープ中のCPU稼働：\(cpu) / 消費：\(Int(culprit.energyJoules.rounded())) J"
         if culprit.idleWakeups >= 100 {
             text += " / 起床回数：\(TelemetryFormatting.integerCount(culprit.idleWakeups))回"
         }

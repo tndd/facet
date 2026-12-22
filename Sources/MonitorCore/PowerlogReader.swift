@@ -646,7 +646,7 @@ public enum PowerlogReader {
 
             let tag: String?
             if idle.energy >= 20.0 || idle.cpu >= 30.0 {
-                tag = "待機中も稼働"
+                tag = "スリープ中も稼働"
             } else if share >= 35.0 {
                 tag = "高消費"
             } else if gpuShare >= 0.22 && agg.gpu >= 5.0 {

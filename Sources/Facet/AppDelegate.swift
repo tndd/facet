@@ -137,6 +137,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             self?.popover.performClose(nil)
             self?.openSettingsWindow(tab: .performance)
         }
+        dashboardView.onOpenBattery = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.openSettingsWindow(tab: .battery)
+        }
         dashboardView.onToggleAntiSleep = { [weak self] in
             self?.state.toggleAntiSleep()
         }

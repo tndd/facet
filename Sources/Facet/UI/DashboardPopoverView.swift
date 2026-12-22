@@ -432,6 +432,7 @@ final class DashboardPopoverView: FlippedNSView {
 
     var onSettings: (() -> Void)?
     var onOpenPerformance: (() -> Void)?
+    var onOpenBattery: (() -> Void)?
     var onToggleAntiSleep: (() -> Void)?
     var onOpenDrawerSettings: (() -> Void)?
 
@@ -469,7 +470,7 @@ final class DashboardPopoverView: FlippedNSView {
 
         chartSurface.solidBackground = true
         chartSurface.isClickable = true
-        chartSurface.onClick = { [weak self] in self?.onOpenPerformance?() }
+        chartSurface.onClick = { [weak self] in (self?.onOpenBattery ?? self?.onOpenPerformance)?() }
         chartSurface.addSubview(dualChart)
         addSubview(chartSurface)
 

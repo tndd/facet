@@ -55,6 +55,7 @@ struct MainSettingsView: View {
                 switch state.selectedTab {
                 case .dashboard:   OverviewSettingsPane(state: state)
                 case .performance: PerformanceMonitorPane(state: state)
+                case .battery:     BatteryAnalyticsPane(state: state)
                 case .keys:        KeysTriggersPane(state: state)
                 case .mouse:       WindowMousePane(state: state)
                 case .menuBar:     MenuBarDrawerPane(state: state)
@@ -319,35 +320,30 @@ private struct PerformanceMonitorPane: View {
                 }
             }
 
-            // Section 3: Battery Longevity, 24h Charts & Integrated Idle Status
+            // Section 3: Compact Battery Overview (links to full Battery tab)
             Section {
-                BatterySectionView(
+                BatteryCompactSummaryCardView(
                     battery: state.snapshot.battery,
-                    samples: state.batteryHistory.samples,
-                    screenOnHours: state.screenOnHours,
                     summary: state.batterySummary,
                     idleReport: state.batteryIdleReport,
                     preventers: state.sleepPreventers,
-                    sleepDiagnosis: state.sleepDiagnosis,
-                    sleepDiagnosisRunning: state.sleepDiagnosisRunning,
-                    onRunSleepDiagnosis: { state.runSleepDiagnosis() },
-                    now: state.snapshot.date
+                    onOpenBatteryDetails: { state.selectedTab = .battery }
                 )
             } header: {
-                Text("バッテリーと待機状態")
+                Text("バッテリー")
             }
 
-            // Section 4: Per-App Usage, Power Rate & Idle Culprits
+            // Section 4: Standalone Compact Per-App Power Efficiency (always visible!)
             Section {
-                AppEnergySectionView(
-                    items: state.appEnergyItems,
+                AppPowerRateSectionView(
                     powerRates: state.appPowerRates,
-                    idleReport: state.idleDrainReport,
                     batteryCapacityWh: state.snapshot.battery?.nominalCapacityWh,
-                    windowHours: $state.energyWindowHours
+                    windowHours: $state.energyWindowHours,
+                    compact: true,
+                    onOpenDetails: { state.selectedTab = .battery }
                 )
             } header: {
-                Text("アプリ別の消費と使用状況")
+                Text("アプリの電力効率（時間あたりの消費）")
             }
         }
         .formStyle(.grouped)
@@ -365,6 +361,70 @@ private struct PerformanceMonitorPane: View {
 
     private func formatMemGB(_ used: UInt64, _ total: UInt64) -> String {
         total > 0 ? String(format: "%.1f / %.0f GB", Double(used) / 1_073_741_824, Double(total) / 1_073_741_824) : ""
+    }
+}
+
+// MARK: - 2b. Dedicated Battery & Power Efficiency Pane
+
+private struct BatteryAnalyticsPane: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        Form {
+            // Section 1: Detailed Battery KPIs, 24h Charts & Sleep Status
+            Section {
+                BatterySectionView(
+                    battery: state.snapshot.battery,
+                    samples: state.batteryHistory.samples,
+                    screenOnHours: state.screenOnHours,
+                    summary: state.batterySummary,
+                    idleReport: state.batteryIdleReport,
+                    preventers: state.sleepPreventers,
+                    sleepDiagnosis: state.sleepDiagnosis,
+                    sleepDiagnosisRunning: state.sleepDiagnosisRunning,
+                    onRunSleepDiagnosis: { state.runSleepDiagnosis() },
+                    now: state.snapshot.date
+                )
+            } header: {
+                HStack(spacing: 8) {
+                    Text("バッテリーと24時間履歴")
+                    Spacer()
+                    Button {
+                        state.refreshHeavyDashboardData(forcePowerlog: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("バッテリー履歴とアプリ別エネルギーを再集計")
+                }
+            }
+
+            // Section 2: Full Per-App Power Efficiency Ranking (W & %/hr)
+            Section {
+                AppPowerRateSectionView(
+                    powerRates: state.appPowerRates,
+                    batteryCapacityWh: state.snapshot.battery?.nominalCapacityWh,
+                    windowHours: $state.energyWindowHours,
+                    compact: false
+                )
+            } header: {
+                Text("アプリの電力効率（時間あたりの消費）")
+            }
+
+            // Section 3: Total Energy & Sleep Culprits
+            Section {
+                AppEnergySectionView(
+                    items: state.appEnergyItems,
+                    idleReport: state.idleDrainReport,
+                    windowHours: $state.energyWindowHours
+                )
+            } header: {
+                Text("アプリ別の消費とスリープ中稼働")
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

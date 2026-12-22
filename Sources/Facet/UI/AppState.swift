@@ -9,6 +9,7 @@ import AntiSleepCore
 enum SettingsTab: String, CaseIterable, Identifiable {
     case dashboard = "概要"
     case performance = "パフォーマンス"
+    case battery = "バッテリー"
     case keys = "キーとジェスチャー"
     case mouse = "ウィンドウとマウス"
     case menuBar = "メニューバー"
@@ -21,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard:   return "square.grid.2x2.fill"
         case .performance: return "gauge.with.dots.needle.33percent"
+        case .battery:     return "battery.100percent.bolt"
         case .keys:        return "keyboard"
         case .mouse:       return "computermouse.fill"
         case .menuBar:     return "menubar.rectangle"
@@ -32,6 +34,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard:   return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
         case .performance: return (Color(red: 0.16, green: 0.74, blue: 0.56), Color(red: 0.08, green: 0.56, blue: 0.44))
+        case .battery:     return (Color(red: 0.24, green: 0.78, blue: 0.36), Color(red: 0.11, green: 0.60, blue: 0.26))
         case .keys:        return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
         case .mouse:       return (Color(red: 0.68, green: 0.36, blue: 0.96), Color(red: 0.52, green: 0.20, blue: 0.84))
         case .menuBar:     return (Color(red: 0.16, green: 0.72, blue: 0.70), Color(red: 0.08, green: 0.54, blue: 0.56))
@@ -52,7 +55,7 @@ final class AppState: ObservableObject {
         didSet {
             updateSamplingCadence()
             updateForceTouchLiveGate()
-            if selectedTab == .performance && isSettingsWindowVisible {
+            if (selectedTab == .performance || selectedTab == .battery) && isSettingsWindowVisible {
                 sampleOnce()
                 refreshHeavyDashboardData(forcePowerlog: false)
             }
@@ -407,7 +410,7 @@ final class AppState: ObservableObject {
         isSettingsWindowVisible = visible
         updateSamplingCadence()
         updateForceTouchLiveGate()
-        if visible && selectedTab == .performance {
+        if visible && (selectedTab == .performance || selectedTab == .battery) {
             sampleOnce()
             refreshHeavyDashboardData(forcePowerlog: Date().timeIntervalSince(lastPowerlogFetch) > 45)
         }
@@ -435,9 +438,10 @@ final class AppState: ObservableObject {
         let needsFast = (isSettingsWindowVisible && selectedTab == .performance)
             || isPopoverVisible
             || (config.menuBarMode == .expanded)
+        let viewingBattery = isSettingsWindowVisible && selectedTab == .battery
         // When no live UI is visible, macOS Powerlog already logs history at zero cost,
         // so a 5-minute heartbeat keeps memory & wakeups virtually zero.
-        let desired: TimeInterval = needsFast ? 2.0 : 300.0
+        let desired: TimeInterval = needsFast ? 2.0 : (viewingBattery ? 10.0 : 300.0)
         guard abs(desired - monitorInterval) > 0.1 || monitorTimer == nil else { return }
 
         monitorTimer?.invalidate()
@@ -448,7 +452,7 @@ final class AppState: ObservableObject {
             }
         }
         // Allow macOS timer coalescing to save significant wakeups & energy
-        timer.tolerance = needsFast ? 0.4 : 30.0
+        timer.tolerance = needsFast ? 0.4 : (viewingBattery ? 2.0 : 30.0)
         monitorTimer = timer
     }
 
@@ -481,8 +485,8 @@ final class AppState: ObservableObject {
             refreshPermissionsIfNeeded()
         }
 
-        if isSettingsWindowVisible && selectedTab == .performance {
-            if Date().timeIntervalSince(lastTopMemFetch) >= 4.0 {
+        if isSettingsWindowVisible && (selectedTab == .performance || selectedTab == .battery) {
+            if selectedTab == .performance && Date().timeIntervalSince(lastTopMemFetch) >= 4.0 {
                 refreshTopMemoryProcesses()
             }
             if Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
