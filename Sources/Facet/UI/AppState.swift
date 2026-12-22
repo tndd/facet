@@ -68,10 +68,12 @@ final class AppState: ObservableObject {
     @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
     @Published var appEnergyTotalJoules: Double = 0
+    @Published var idleDrainReport: IdleDrainReport = IdleDrainReport()
+    @Published var batteryIdleReport: IdleDrainReport = IdleDrainReport()
     @Published var sleepPreventers: [SleepPreventer] = []
     @Published var sleepDiagnosis: SleepLogSummary?
     @Published var sleepDiagnosisRunning: Bool = false
-    @Published var energyWindowHours: Double = 12.0 {
+    @Published var energyWindowHours: Double = 24.0 {
         didSet {
             if energyWindowHours != oldValue {
                 refreshPowerlogData(includeBatteryBackfill: false)
@@ -432,10 +434,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// `pmset -g assertions` is cheap, so current sleep preventers ride the regular refresh.
+    /// `pmset -g assertions` is cheap, so actionable sleep preventers ride the regular refresh.
     private func refreshSleepPreventers() {
         samplerQueue.async { [weak self] in
-            let preventers = SleepDiagnostics.readPreventers()
+            let preventers = SleepDiagnostics.readActionablePreventers()
             DispatchQueue.main.async {
                 self?.sleepPreventers = preventers
             }
@@ -504,9 +506,10 @@ final class AppState: ObservableObject {
             combined[k] = v
         }
         for (k, v) in liveScreenOnMap where k >= minKey && k <= curKey {
-            // Merge live awake minutes with Powerlog so the current hour grows smoothly even before WAL flush
+            // Take the larger of Powerlog vs live-tracked minutes instead of summing both
+            // so hours already flushed to Powerlog are never double-counted.
             let base = combined[k] ?? 0
-            combined[k] = min(60.0, max(base, base + v))
+            combined[k] = min(60.0, max(base, v))
         }
         screenOnHours = combined
             .sorted { $0.key < $1.key }
@@ -548,14 +551,18 @@ final class AppState: ObservableObject {
         let hours = energyWindowHours
         samplerQueue.async { [weak self] in
             let now = Date()
-            let backfill = includeBatteryBackfill ? PowerlogReader.readBatteryBackfill(now: now, hours: 36.0) : nil
-            let energy = PowerlogReader.readTopAppEnergy(hours: hours, limit: 8, now: now) { bundleID in
+            let pl = PowerlogReader.readDashboardSnapshot(
+                includeBatteryBackfill: includeBatteryBackfill,
+                energyHours: hours,
+                limit: 8,
+                now: now
+            ) { bundleID in
                 Self.resolveAppDisplay(forBundleID: bundleID)
             }
 
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let backfill {
+                if let backfill = pl.battery {
                     self.batteryHistory.mergeBackfill(backfill.samples, now: now)
                     if let d = backfill.lastChargedDate, let p = backfill.lastChargedPercent {
                         self.cachedLastCharged = (d, p)
@@ -574,8 +581,12 @@ final class AppState: ObservableObject {
                     self.powerlogScreenOnMap = map
                     self.rebuildScreenOnHours(now: now)
                 }
-                self.appEnergyItems = energy.items
-                self.appEnergyTotalJoules = energy.totalJoules
+                self.appEnergyItems = pl.energy.items
+                self.appEnergyTotalJoules = pl.energy.totalJoules
+                self.idleDrainReport = pl.idleReport
+                if hours >= 24.0 || self.batteryIdleReport.stretches.isEmpty {
+                    self.batteryIdleReport = pl.idleReport
+                }
                 if self.isPopoverVisible {
                     self.onStatusVisualsChanged?()
                 }
@@ -591,9 +602,30 @@ final class AppState: ObservableObject {
                 ?? url.deletingPathExtension().lastPathComponent
             return (display, url.path)
         }
-        // Friendly fallback names for common macOS system services
-        if bundleID.contains("Kotoeri") { return ("日本語入力（ことえり）", nil) }
-        if bundleID.contains("weather.widget") { return ("天気ウィジェット", nil) }
+        // Friendly fallback names for common macOS system services & daemons
+        let knownServices: [(match: String, label: String)] = [
+            ("Kotoeri", "日本語入力（ことえり）"),
+            ("weather.widget", "天気ウィジェット"),
+            ("com.openssh.sshd", "SSH (sshd)"),
+            ("com.apple.WindowServer", "WindowServer"),
+            ("com.apple.audio.coreaudiod", "オーディオ (coreaudiod)"),
+            ("com.apple.kernel_task", "macOS カーネル"),
+            ("com.apple.Spotlight", "Spotlight 検索"),
+            ("com.apple.mdworker", "Spotlight 検索"),
+            ("com.apple.corespotlightd", "Spotlight 検索"),
+            ("com.apple.airportd", "Wi-Fi 通信"),
+            ("DriverKit-AppleBCMWLAN", "Wi-Fi 通信"),
+            ("XprotectFramework", "XProtect（セキュリティ）"),
+            ("com.apple.mobileassetd", "システムアセット更新"),
+            ("com.apple.softwareupdated", "ソフトウェアアップデート"),
+            ("com.apple.backupd", "Time Machine"),
+            ("com.apple.installd", "インストーラ"),
+            ("com.apple.dasd", "システムスケジューラ"),
+            ("com.apple.opendirectoryd", "OpenDirectory")
+        ]
+        for entry in knownServices where bundleID.contains(entry.match) {
+            return (entry.label, nil)
+        }
         let lastSegment = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
         return (lastSegment, nil)
     }
