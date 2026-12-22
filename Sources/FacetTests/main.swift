@@ -441,13 +441,29 @@ do {
     let sJa = FuzzyMatcher.score(query: "設定", target: "システム設定") ?? -1
     check(sJa > 0, "FuzzyMatcher matches Japanese localized names")
 
-    // Frecency ranking
+    // Alfred-style recency & query latching ranking
     let frec = FrecencyStore()
     let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-    frec.recordUse(id: "app:Safari", now: t0)
+    // Chrome launched recently beats Chess even though Chess is a prefix match for "ch"
+    frec.recordUse(id: "app:Chrome", query: "ch", now: t0)
+    let chessScore = (FuzzyMatcher.score(query: "ch", target: "Chess") ?? 0) + frec.bonus(for: "app:Chess", query: "ch", now: t0.addingTimeInterval(60))
+    let chromeScore = (FuzzyMatcher.score(query: "ch", target: "Google Chrome") ?? 0) + frec.bonus(for: "app:Chrome", query: "ch", now: t0.addingTimeInterval(60))
+    check(chromeScore > chessScore, "Recent query latch promotes Google Chrome above Chess for 'ch'")
+
+    // Non-cumulative: even if Chrome was used many times in the past, picking Chess most recently for 'ch' puts Chess back on top
+    for i in 1...10 {
+        frec.recordUse(id: "app:Chrome", query: "ch", now: t0.addingTimeInterval(Double(-86_400 * (35 + i))))
+    }
+    frec.recordUse(id: "app:Chrome", query: "ch", now: t0.addingTimeInterval(-3600))
+    frec.recordUse(id: "app:Chess", query: "ch", now: t0.addingTimeInterval(120))
+    let chessScoreAfter = (FuzzyMatcher.score(query: "ch", target: "Chess") ?? 0) + frec.bonus(for: "app:Chess", query: "ch", now: t0.addingTimeInterval(180))
+    let chromeScoreAfter = (FuzzyMatcher.score(query: "ch", target: "Google Chrome") ?? 0) + frec.bonus(for: "app:Chrome", query: "ch", now: t0.addingTimeInterval(180))
+    check(chessScoreAfter > chromeScoreAfter, "Recency-based latch lets newer choice beat older cumulative launches")
+
+    // Global recency without exact query latch
+    frec.recordUse(id: "app:OldApp", now: t0.addingTimeInterval(-86_400 * 40))
     frec.recordUse(id: "app:Safari", now: t0.addingTimeInterval(60))
-    frec.recordUse(id: "app:OldApp", now: t0.addingTimeInterval(-86_400 * 20))
-    check(frec.bonus(for: "app:Safari", now: t0.addingTimeInterval(120)) > frec.bonus(for: "app:OldApp", now: t0.addingTimeInterval(120)), "Frecency favors frequent recent launches")
+    check(frec.bonus(for: "app:Safari", now: t0.addingTimeInterval(120)) > frec.bonus(for: "app:OldApp", now: t0.addingTimeInterval(120)), "Global recency favors recently used apps over stale entries")
 
     // Clipboard history store (dedup, whitespace skip, size guard, search, cap)
     let cb = ClipboardHistoryStore(maxItems: 10)

@@ -390,7 +390,7 @@ final class LauncherViewModel: ObservableObject {
                 case .application:   kindBonus = 120
                 case .systemSetting: kindBonus = 0
                 }
-                let total = s + kindBonus + frecency.bonus(for: app.id, now: now)
+                let total = s + kindBonus + frecency.bonus(for: app.id, query: term, now: now)
                 scored.append((.app(app), total))
             }
         }
@@ -398,7 +398,7 @@ final class LauncherViewModel: ObservableObject {
         for cmd in Self.builtInCommands {
             let candidates = [cmd.title] + cmd.keywords
             if let s = FuzzyMatcher.bestScore(query: term, candidates: candidates) {
-                let total = s + 60 + frecency.bonus(for: cmd.id, now: now)
+                let total = s + 60 + frecency.bonus(for: cmd.id, query: term, now: now)
                 scored.append((.command(cmd), total))
             }
         }

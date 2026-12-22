@@ -353,7 +353,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
         switch item {
         case .app(let app):
-            viewModel.frecency.recordUse(id: app.id)
+            viewModel.frecency.recordUse(id: app.id, query: viewModel.query)
             hide(restoreFocus: false)
             switch app.kind {
             case .application:
@@ -391,7 +391,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             )
 
         case .command(let cmd):
-            viewModel.frecency.recordUse(id: cmd.id)
+            viewModel.frecency.recordUse(id: cmd.id, query: viewModel.query)
             hide(restoreFocus: false)
             switch cmd.action {
             case .openFacetSettings:
