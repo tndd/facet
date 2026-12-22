@@ -102,6 +102,7 @@ final class AppState: ObservableObject {
     @Published var drawerBusy: Bool = false
     @Published var drawerStatusMessage: String?
     @Published var conflictingApps: [String] = []
+    @Published var launcherHotkeyConflicts: [String] = []
 
     @Published var capturingRuleID: UUID?
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
@@ -427,6 +428,15 @@ final class AppState: ObservableObject {
             }
         }
         conflictingApps = found
+        refreshLauncherHotkeyConflicts()
+    }
+
+    func refreshLauncherHotkeyConflicts() {
+        guard config.launcher.enabled else {
+            launcherHotkeyConflicts = []
+            return
+        }
+        launcherHotkeyConflicts = ShortcutConflictDetector.conflicts(for: config.launcher.hotkey)
     }
 
     func terminateConflictingApps() {
@@ -940,6 +950,7 @@ final class AppState: ObservableObject {
         appIndexService.update(includeSystemSettings: cfg.includeSystemSettings)
         clipboardMonitor.update(enabled: cfg.enabled && cfg.clipboardEnabled, maxItems: cfg.clipboardMaxItems)
         syncLauncherHotKeys()
+        refreshLauncherHotkeyConflicts()
     }
 
     func syncLauncherHotKeys() {
