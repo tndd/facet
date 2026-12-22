@@ -93,6 +93,23 @@ final class ForceTouchMonitor {
         }
     }
 
+    /// Pauses hardware multitouch callbacks while the display or system is asleep.
+    func pauseForSleep() {
+        facet_multitouch_stop()
+        lock.lock()
+        activeFingers = 0
+        currentStage = 0
+        currentPressure = 0.0
+        stage1HighPressureSince = nil
+        armed = true
+        lock.unlock()
+    }
+
+    /// Resumes hardware multitouch callbacks after waking from display/system sleep.
+    func resumeFromSleep() {
+        start()
+    }
+
     func stop() {
         facet_multitouch_stop()
         attachedDeviceCount = 0

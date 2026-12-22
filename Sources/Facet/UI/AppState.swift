@@ -120,6 +120,7 @@ final class AppState: ObservableObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var isSettingsWindowVisible = false
     private var isPopoverVisible = false
+    private var isDisplayOrSystemAsleep = false
     private var lastPowerlogFetch: Date = .distantPast
     private var lastTopMemFetch: Date = .distantPast
     private var cachedLastCharged: (date: Date, percent: Int)?
@@ -202,7 +203,41 @@ final class AppState: ObservableObject {
         refreshPowerlogData(includeBatteryBackfill: true)
         updateSamplingCadence()
 
-        // Re-backfill battery history after waking from sleep so overnight sleep-drain summary updates right away
+        // Pause background timers & multitouch while display/system sleeps; resume cleanly on wake.
+        for sleepNotif in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            workspaceObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: sleepNotif,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.isDisplayOrSystemAsleep = true
+                        self.updateSamplingCadence()
+                        self.forceTouchMonitor.pauseForSleep()
+                        self.batteryHistory.flush()
+                    }
+                }
+            )
+        }
+
+        workspaceObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.screensDidWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isDisplayOrSystemAsleep = false
+                    self.forceTouchMonitor.resumeFromSleep()
+                    self.updateSamplingCadence()
+                    self.sampleOnce()
+                }
+            }
+        )
+
         workspaceObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification,
@@ -210,8 +245,12 @@ final class AppState: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
+                    guard let self else { return }
+                    self.isDisplayOrSystemAsleep = false
+                    self.forceTouchMonitor.resumeFromSleep()
+                    self.updateSamplingCadence()
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    self?.refreshPowerlogData(includeBatteryBackfill: true)
+                    self.refreshPowerlogData(includeBatteryBackfill: true)
                 }
             }
         )
@@ -226,16 +265,10 @@ final class AppState: ObservableObject {
             return
         }
 
-        // Reconcile AntiSleep protection every 2 seconds (AntiSleep pattern)
+        // Start AntiSleep protection only if configured; powerTimer runs on demand while active.
         if config.antiSleepOnLaunch {
             setAntiSleepEnabled(true)
         }
-        powerTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.reconcileAntiSleep()
-            }
-        }
-        powerTimer?.tolerance = 1.5
 
         // Reconcile saved MenuDrawer hidden icons on launch, app launch/quit, and display changes
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -276,7 +309,10 @@ final class AppState: ObservableObject {
 
     func shutdownServices() async {
         monitorTimer?.invalidate()
+        monitorTimer = nil
         powerTimer?.invalidate()
+        powerTimer = nil
+        batteryHistory.flush()
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             NotificationCenter.default.removeObserver(obs)
@@ -388,10 +424,19 @@ final class AppState: ObservableObject {
     }
 
     func updateSamplingCadence() {
+        if isDisplayOrSystemAsleep {
+            monitorTimer?.invalidate()
+            monitorTimer = nil
+            monitorInterval = 0
+            return
+        }
+
         let needsFast = (isSettingsWindowVisible && selectedTab == .performance)
             || isPopoverVisible
             || (config.menuBarMode == .expanded)
-        let desired: TimeInterval = needsFast ? 2.0 : 30.0
+        // When no live UI is visible, macOS Powerlog already logs history at zero cost,
+        // so a 5-minute heartbeat keeps memory & wakeups virtually zero.
+        let desired: TimeInterval = needsFast ? 2.0 : 300.0
         guard abs(desired - monitorInterval) > 0.1 || monitorTimer == nil else { return }
 
         monitorTimer?.invalidate()
@@ -402,8 +447,24 @@ final class AppState: ObservableObject {
             }
         }
         // Allow macOS timer coalescing to save significant wakeups & energy
-        timer.tolerance = needsFast ? 0.35 : 5.0
+        timer.tolerance = needsFast ? 0.4 : 30.0
         monitorTimer = timer
+    }
+
+    private func updatePowerTimer() {
+        guard !isStaging && antiSleepState.enabled else {
+            powerTimer?.invalidate()
+            powerTimer = nil
+            return
+        }
+        guard powerTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.reconcileAntiSleep()
+            }
+        }
+        timer.tolerance = 1.5
+        powerTimer = timer
     }
 
     private func updateForceTouchLiveGate() {
@@ -414,7 +475,10 @@ final class AppState: ObservableObject {
     private func onMonitorTick() {
         sampleTickCounter += 1
         sampleOnce()
-        refreshPermissionsIfNeeded()
+        // Avoid polling TCC every tick once Accessibility permission is granted and tap is active.
+        if !accessibilityTrusted || !tapActive {
+            refreshPermissionsIfNeeded()
+        }
 
         if isSettingsWindowVisible && selectedTab == .performance {
             if Date().timeIntervalSince(lastTopMemFetch) >= 4.0 {
@@ -655,6 +719,7 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 self.antiSleepState = state
                 self.helperAvailable = PowerHelper.availablePath() != nil
+                self.updatePowerTimer()
                 self.onStatusVisualsChanged?()
             }
         }

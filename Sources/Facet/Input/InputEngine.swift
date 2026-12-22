@@ -26,6 +26,7 @@ final class InputEngine {
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var tapCapturesMouseMoved = false
     private var bypassForDrawer = false
     private var captureHandler: ((UInt16) -> Void)?
     private var frontmostIsGecko = false
@@ -48,6 +49,11 @@ final class InputEngine {
         self.config = config
         lock.unlock()
         functionKeyMapper.apply(config: config)
+        let wantsMouseMoved = config.windowControl.moveEnabled || config.windowControl.resizeEnabled
+        if eventTap != nil && wantsMouseMoved != tapCapturesMouseMoved {
+            stop()
+            _ = start()
+        }
     }
 
     func setBypassForDrawer(_ bypassing: Bool) {
@@ -84,11 +90,14 @@ final class InputEngine {
         if eventTap != nil { return true }
         guard AXIsProcessTrusted() else { return false }
 
+        let wantsMouseMoved = currentConfig.windowControl.moveEnabled || currentConfig.windowControl.resizeEnabled
         var mask: CGEventMask = 0
         mask |= (1 << CGEventType.flagsChanged.rawValue)
         mask |= (1 << CGEventType.keyDown.rawValue)
         mask |= (1 << CGEventType.keyUp.rawValue)
-        mask |= (1 << CGEventType.mouseMoved.rawValue)
+        if wantsMouseMoved {
+            mask |= (1 << CGEventType.mouseMoved.rawValue)
+        }
         mask |= (1 << CGEventType.leftMouseDown.rawValue)
         mask |= (1 << CGEventType.leftMouseDragged.rawValue)
         mask |= (1 << CGEventType.leftMouseUp.rawValue)
@@ -115,6 +124,7 @@ final class InputEngine {
 
         guard let tap else { return false }
         eventTap = tap
+        tapCapturesMouseMoved = wantsMouseMoved
 
         // Track frontmost app via notification (O(1) bool read in CGEventTap, zero per-scroll IPC)
         updateFrontmostGeckoFlag(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
@@ -167,6 +177,14 @@ final class InputEngine {
 
         if event.getIntegerValueField(.eventSourceUserData) == SystemActions.syntheticEventTag {
             return Unmanaged.passUnretained(event)
+        }
+
+        // Zero-allocation fast-path for 120Hz mouse moves when no modifier is held and no drag is active.
+        if type == .mouseMoved {
+            let activeMods = event.flags.intersection([.maskControl, .maskAlternate, .maskCommand, .maskShift])
+            if activeMods.isEmpty && currentHoverIntent == .none && !windowController.isActive {
+                return Unmanaged.passUnretained(event)
+            }
         }
 
         lock.lock()
