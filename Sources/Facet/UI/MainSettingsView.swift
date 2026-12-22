@@ -1295,20 +1295,20 @@ private struct LauncherSettingsPane: View {
                     HStack {
                         Text("ウィンドウサイズ")
                         Spacer()
-                        Text("\(Int((state.config.launcher.windowScale * 100).rounded()))%")
+                        Text("\(Int((state.config.launcher.uiScale * 100).rounded()))%")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(.secondary)
-                        if abs(state.config.launcher.windowScale - 1.2) > 0.01 {
-                            Button("標準 (120%)") {
-                                state.config.launcher.windowScale = 1.2
+                        if abs(state.config.launcher.uiScale - 1.0) > 0.01 {
+                            Button("標準 (100%)") {
+                                state.config.launcher.uiScale = 1.0
                             }
                             .buttonStyle(.link)
                             .font(.system(size: 11))
                         }
                     }
                     Slider(
-                        value: $state.config.launcher.windowScale,
-                        in: 0.85...1.6,
+                        value: $state.config.launcher.uiScale,
+                        in: 0.75...1.4,
                         step: 0.05
                     )
                     .disabled(!state.config.launcher.enabled)

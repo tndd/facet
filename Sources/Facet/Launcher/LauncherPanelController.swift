@@ -22,6 +22,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private var panel: LauncherPanel?
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
+    private var anchorCenterX: CGFloat?
+    private var anchorTopY: CGFloat?
+    private var anchorMinY: CGFloat = 40
+    private var isRepositioning = false
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -67,7 +71,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
         let panel = ensurePanel()
         viewModel.prepareForOpen(initialMode: mode)
-        positionPanel(panel)
+        captureAnchorForCurrentScreen()
+        positionPanel(panel, forceLayout: true)
         installKeyMonitor()
 
         let forceASCII = getConfig().forceAsciiInputSource
@@ -78,9 +83,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
 
-        // Ensure SwiftUI's TextField receives first responder cleanly after panel orders front
+        // Ensure SwiftUI's TextField receives first responder & top-edge stays pinned after initial render
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, panel.isVisible else { return }
+            self.positionPanel(panel, forceLayout: true)
             panel.makeKeyAndOrderFront(nil)
             if forceASCII {
                 self.inputSourceSwitcher.switchToASCIIAndRememberCurrent()
@@ -96,6 +102,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         viewModel.cleanupOnClose()
         inputSourceSwitcher.restorePreviousIfNeeded()
         panel?.orderOut(nil)
+        anchorCenterX = nil
+        anchorTopY = nil
 
         if restoreFocus, let prev = previousApp, prev.bundleIdentifier != Bundle.main.bundleIdentifier {
             prev.activate()
@@ -112,6 +120,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    func windowDidResize(_ notification: Notification) {
+        guard isVisible, !isRepositioning, let panel else { return }
+        reanchorTopEdge(of: panel)
+    }
+
     // MARK: - Panel Construction & Positioning
 
     private func ensurePanel() -> LauncherPanel {
@@ -120,7 +133,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: LauncherView(vm: viewModel, isStaging: isStaging))
         hosting.sizingOptions = [.preferredContentSize]
 
-        let scale = CGFloat(viewModel.windowScale)
+        let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
         let width = round(660 * scale)
         let created = LauncherPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: round(320 * scale)),
@@ -142,22 +155,53 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         return created
     }
 
-    private func positionPanel(_ panel: NSPanel) {
+    private func captureAnchorForCurrentScreen() {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
             ?? NSScreen.main
             ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
+        anchorCenterX = visible.midX
+        anchorTopY = visible.maxY - min(180, visible.height * 0.18)
+        anchorMinY = visible.minY + 40
+    }
 
-        let scale = CGFloat(viewModel.windowScale)
-        let width = round(660 * scale)
-        let estimatedListHeight = CGFloat(viewModel.maxVisibleResults) * round(46 * scale) + round(12 * scale)
-        let height = round(102 * scale) + (viewModel.effectiveMode == .clipboard ? round(320 * scale) : estimatedListHeight)
-        let x = visible.midX - width / 2.0
-        // Position comfortably in the upper third of the active display (classic Spotlight/Alfred spot)
-        let topY = visible.maxY - min(180, visible.height * 0.18)
-        let y = max(visible.minY + 40, topY - height)
-        panel.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+    private func positionPanel(_ panel: NSPanel, forceLayout: Bool) {
+        if anchorCenterX == nil || anchorTopY == nil {
+            captureAnchorForCurrentScreen()
+        }
+        guard let centerX = anchorCenterX, let topY = anchorTopY else { return }
+
+        if forceLayout {
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
+        let fallbackWidth = round(660 * scale)
+        let fallbackListHeight = CGFloat(viewModel.maxVisibleResults) * round(48 * scale) + round(12 * scale)
+        let fallbackHeight = round(106 * scale) + (viewModel.effectiveMode == .clipboard ? round(320 * scale) : fallbackListHeight)
+
+        let measured = panel.contentView?.fittingSize ?? .zero
+        let width = measured.width > 100 ? round(measured.width) : fallbackWidth
+        let height = measured.height > 100 ? round(measured.height) : fallbackHeight
+
+        let x = round(centerX - width / 2.0)
+        let y = round(max(anchorMinY, topY - height))
+
+        isRepositioning = true
+        panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: false)
+        isRepositioning = false
+    }
+
+    private func reanchorTopEdge(of panel: NSPanel) {
+        guard let centerX = anchorCenterX, let topY = anchorTopY else { return }
+        let frame = panel.frame
+        let x = round(centerX - frame.width / 2.0)
+        let y = round(max(anchorMinY, topY - frame.height))
+        guard abs(frame.origin.x - x) > 0.5 || abs(frame.origin.y - y) > 0.5 else { return }
+        isRepositioning = true
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        isRepositioning = false
     }
 
     // MARK: - IME-Safe Local Key Monitor

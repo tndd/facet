@@ -7,7 +7,10 @@ struct LauncherView: View {
     let isStaging: Bool
     @FocusState private var searchFocused: Bool
 
-    private var s: CGFloat { CGFloat(vm.windowScale) }
+    /// Physical baseline multiplier so `vm.windowScale == 1.0` (100%) matches the refined comfortable size.
+    static let baseScale: CGFloat = 1.2
+
+    private var s: CGFloat { CGFloat(vm.windowScale) * Self.baseScale }
 
     private var standardListHeight: CGFloat {
         let rowCount = max(min(vm.maxVisibleResults, 12), 3)

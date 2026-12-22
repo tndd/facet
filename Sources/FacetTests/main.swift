@@ -465,7 +465,7 @@ do {
     let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
     check(decodedLegacy.menuBarMode == .hidden && decodedLegacy.launcher == LauncherConfig(), "Legacy AppConfig JSON decodes cleanly with default LauncherConfig")
     check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
-    check(abs(decodedLegacy.launcher.windowScale - 1.2) < 0.001, "Default windowScale is 1.2")
+    check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
     check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
 }
 

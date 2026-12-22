@@ -227,7 +227,8 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     public var enabled: Bool = true
     public var hotkey: LauncherHotkey = .optionSpace
     public var maxVisibleResults: Int = 5
-    public var windowScale: Double = 1.2
+    /// Normalized display scale where `1.0` (100%) is the standard comfortable launcher size.
+    public var uiScale: Double = 1.0
     public var forceAsciiInputSource: Bool = true
     public var clipboardEnabled: Bool = true
     public var clipboardHotkey: ClipboardHotkey = .optionShiftV
@@ -242,8 +243,8 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         hotkey = try c.decodeIfPresent(LauncherHotkey.self, forKey: .hotkey) ?? .optionSpace
         maxVisibleResults = max(3, min(12, try c.decodeIfPresent(Int.self, forKey: .maxVisibleResults) ?? 5))
-        let rawScale = try c.decodeIfPresent(Double.self, forKey: .windowScale) ?? 1.2
-        windowScale = max(0.85, min(1.6, rawScale))
+        let rawScale = try c.decodeIfPresent(Double.self, forKey: .uiScale) ?? 1.0
+        uiScale = max(0.75, min(1.4, rawScale))
         forceAsciiInputSource = try c.decodeIfPresent(Bool.self, forKey: .forceAsciiInputSource) ?? true
         clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
         clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV

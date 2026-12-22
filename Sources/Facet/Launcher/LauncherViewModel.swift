@@ -111,7 +111,7 @@ final class LauncherViewModel: ObservableObject {
             }
         }
     }
-    @Published var windowScale: Double = 1.2
+    @Published var windowScale: Double = 1.0
 
     let appIndex: AppIndexService
     let fileSearch: SpotlightFileSearch
@@ -187,14 +187,14 @@ final class LauncherViewModel: ObservableObject {
         clipboardMonitor: ClipboardMonitor,
         frecency: FrecencyStore,
         maxVisibleResults: Int = 5,
-        windowScale: Double = 1.2
+        windowScale: Double = 1.0
     ) {
         self.appIndex = appIndex
         self.fileSearch = fileSearch
         self.clipboardMonitor = clipboardMonitor
         self.frecency = frecency
         self.maxVisibleResults = max(3, min(12, maxVisibleResults))
-        self.windowScale = max(0.85, min(1.6, windowScale))
+        self.windowScale = max(0.75, min(1.4, windowScale))
     }
 
     var selectedResult: LauncherResultKind? {
