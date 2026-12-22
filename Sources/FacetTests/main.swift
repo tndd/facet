@@ -190,6 +190,93 @@ do {
 
     let liveBackfill = PowerlogReader.readBatteryBackfill()
     check(liveBackfill.screenOnHours.allSatisfy { (0...60).contains($0.minutes) }, "Screen-On hourly minutes stay within 0...60")
+
+    // Backlight interval splitting & hourly screen-on bucketing
+    let h0 = 1_800_000_000.0 - (1_800_000_000.0.truncatingRemainder(dividingBy: 3600.0)) // exact clock hour
+    let blEvents: [PowerlogReader.BacklightEvent] = [
+        .init(timestamp: h0 + 1800, active: true),  // 00:30 screen ON
+        .init(timestamp: h0 + 5400, active: false), // 01:30 screen OFF (60 min total across 2 hours)
+        .init(timestamp: h0 + 12600, active: true)  // 03:30 screen ON (2h idle stretch 01:30-03:30)
+    ]
+    let onIntervals = PowerlogReader.buildBacklightIntervals(
+        events: blEvents,
+        windowStart: h0,
+        windowEnd: h0 + 14400,
+        initialActive: false,
+        wantActive: true
+    )
+    check(onIntervals.count == 2 && abs((onIntervals[0].1 - onIntervals[0].0) - 3600) < 0.01, "buildBacklightIntervals splits ON segments cleanly")
+    let hourly = PowerlogReader.hourlyScreenOnBuckets(from: onIntervals, windowStart: h0, windowEnd: h0 + 14400)
+    check(hourly.count == 3, "hourlyScreenOnBuckets produces 3 active clock hours")
+    check(abs(hourly[0].minutes - 30.0) < 0.01 && abs(hourly[1].minutes - 30.0) < 0.01 && abs(hourly[2].minutes - 30.0) < 0.01, "hourlyScreenOnBuckets distributes minutes accurately across hour boundaries")
+
+    // Foreground screen-on usage: FrontmostApp x Backlight=1 (excludes screen-off and loginwindow)
+    let fmEvents: [PowerlogReader.FrontmostEvent] = [
+        .init(timestamp: h0 + 1800, bundleID: "dev.arch.browser"),
+        .init(timestamp: h0 + 4800, bundleID: "dev.zed.Zed"),       // 01:20 switch to Zed (10m before screen off)
+        .init(timestamp: h0 + 5400, bundleID: "com.apple.loginwindow"),
+        .init(timestamp: h0 + 12600, bundleID: "dev.arch.browser")  // 03:30 back to Arch for 30m
+    ]
+    let fgMap = PowerlogReader.foregroundSecondsByBundle(
+        events: fmEvents,
+        screenOnIntervals: onIntervals,
+        windowStart: h0,
+        windowEnd: h0 + 14400,
+        initialBundle: "com.apple.loginwindow"
+    )
+    check(abs((fgMap["dev.arch.browser"] ?? 0) - 4800.0) < 0.01, "Foreground usage sums Arch across active segments (50m + 30m = 80m)")
+    check(abs((fgMap["dev.zed.Zed"] ?? 0) - 600.0) < 0.01, "Foreground usage captures Zed 10m before screen off")
+    check(fgMap["com.apple.loginwindow"] == nil, "Foreground usage excludes loginwindow")
+
+    // LaunchdName normalization (UUID stripping & application.<bundle> extraction)
+    let normSshd = PowerlogReader.normalizeProcessKey(bundleID: nil, launchdName: "com.openssh.sshd.44728784-9B61-4E59-A051-6612537802CD")
+    check(normSshd?.key == "com.openssh.sshd" && normSshd?.bundleID == nil, "normalizeProcessKey collapses UUID-suffixed sshd jobs")
+    let normApp = PowerlogReader.normalizeProcessKey(bundleID: nil, launchdName: "application.dev.arch.browser.19179264.19179274")
+    check(normApp?.key == "dev.arch.browser" && normApp?.bundleID == "dev.arch.browser", "normalizeProcessKey extracts bundle ID from launchd application prefix")
+
+    // Idle culprit analysis: detects runaway app during display-off stretch even without Entering Sleep
+    let offIntervals = PowerlogReader.buildBacklightIntervals(
+        events: blEvents,
+        windowStart: h0,
+        windowEnd: h0 + 14400,
+        initialActive: false,
+        wantActive: false
+    )
+    let batPts: [(ts: Double, level: Int, charging: Bool)] = [
+        (h0 + 5300, 70, false),
+        (h0 + 12600, 62, false) // -8% over 2h display-off
+    ]
+    let coalRows: [PowerlogReader.CoalitionIntervalRow] = [
+        // Active interval (should NOT count toward idle drain)
+        .init(start: h0 + 1800, end: h0 + 5400, bundleID: "dev.zed.Zed", launchdName: nil, energyJoules: 400, gpuJoules: 5, cpuSeconds: 200, idleWakeups: 100),
+        // Runaway browser during display-off 01:30 -> 03:30
+        .init(start: h0 + 5400, end: h0 + 12600, bundleID: "dev.arch.browser", launchdName: nil, energyJoules: 320, gpuJoules: 20, cpuSeconds: 450, idleWakeups: 25000),
+        // Background sshd with UUID suffix during same display-off stretch
+        .init(start: h0 + 5400, end: h0 + 12600, bundleID: nil, launchdName: "com.openssh.sshd.44728784-9B61-4E59-A051-6612537802CD", energyJoules: 80, gpuJoules: 0, cpuSeconds: 90, idleWakeups: 50)
+    ]
+    let idleReport = PowerlogReader.analyzeIdleStretches(
+        screenOffIntervals: offIntervals,
+        batteryPoints: batPts,
+        coalitionRows: coalRows,
+        windowHours: 24.0
+    ) { key in (key, nil) }
+    check(idleReport.hasAnomaly, "Idle report flags anomalous drain stretch")
+    check(idleReport.stretches.count == 2 && idleReport.stretches[0].drainPercent == 8 && idleReport.worstStretch?.drainPercent == 8, "Idle report captures 2h -8% display-off stretch (newest first)")
+    check(idleReport.culprits.first?.bundleID == "dev.arch.browser" && idleReport.culprits.first?.tag == "起床回数多", "Idle report identifies runaway Arch browser as top culprit")
+    check(idleReport.culprits.contains(where: { $0.id == "com.openssh.sshd" }), "Idle report also includes non-BundleId background daemons")
+
+    // Short display-off stretches (< 30 min) are ignored
+    let shortIdle = PowerlogReader.analyzeIdleStretches(
+        screenOffIntervals: [(h0, h0 + 900)],
+        batteryPoints: batPts,
+        coalitionRows: coalRows,
+        windowHours: 24.0
+    ) { ($0, nil) }
+    check(shortIdle.stretches.isEmpty && !shortIdle.hasAnomaly, "Idle report ignores display-off stretches shorter than 30 minutes")
+
+    // Live dashboard snapshot sanity check
+    let liveSnap = PowerlogReader.readDashboardSnapshot(energyHours: 24.0) { ($0, nil) }
+    check(liveSnap.idleReport.windowHours == 24.0, "Live dashboard snapshot returns valid idle report")
 }
 
 // 6. AntiSleepCore parser & switch state machine
@@ -235,6 +322,7 @@ do {
     check(preventers.count == 2, "assertions parser keeps only sleep-preventing assertions")
     check(preventers.first?.processName == "bluetoothd" && preventers.first?.heldSeconds == 9, "assertions parser reads process & held duration")
     check(preventers.last?.reason == "Powerd - Prevent sleep while display is on", "assertions parser reads named reason")
+    check(preventers.last?.isSystemDisplayAwakeNoise == true && preventers.first?.isSystemDisplayAwakeNoise == false, "powerd display-on assertion is classified as system noise while real preventers remain actionable")
 
     let logNow = DateFormatter()
     logNow.locale = Locale(identifier: "en_US_POSIX")
