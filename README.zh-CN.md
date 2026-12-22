@@ -1,0 +1,133 @@
+<p align="center">
+  <img src="Resources/AppIcon.png" width="128" height="128" alt="Facet App Icon" />
+</p>
+
+<h1 align="center">Facet</h1>
+
+<p align="center">
+  集启动器、剪贴板历史、输入映射、窗口与鼠标控制、菜单栏收纳、系统监控与防休眠于一体的轻量级 macOS 原生常驻工具
+</p>
+
+<p align="center">
+  <a href="README.md">日本語</a> · <a href="README.en.md">English</a> · <a href="README.zh-CN.md"><b>简体中文</b></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-14.0%2B-black?logo=apple" alt="macOS 14.0+" />
+  <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.9+" />
+  <img src="https://img.shields.io/badge/Dependencies-Zero-brightgreen" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/License-GPLv3-blue" alt="GPLv3 License" />
+</p>
+
+---
+
+## 理念
+
+在 macOS 上想要一套顺手的日常体验，往往需要同时运行 **5～8 个常驻应用**：启动器、剪贴板历史、输入法切换、滚轮修正、菜单栏收纳、系统监控、防休眠工具……  
+Facet 将它们整合进一个 **单进程、零外部 Swift 依赖、无需屏幕录制权限** 的原生应用（Swift / AppKit + SwiftUI），从而统一权限管理、减少快捷键冲突并降低待机能耗。
+
+---
+
+## 主要功能
+
+### 1. 快速启动器与剪贴板历史
+- **低功耗应用启动器**（`⌥ Space` / `⌘ Space` / `⌃ Space`）：
+  - 基于 `kqueue` 的应用索引，待机时 CPU 占用接近于零
+  - 类 Alfred 的使用频率与最近使用排序（frecency / query-latch）
+  - 可选索引系统设置面板中的各个项目
+  - 打开时自动切换至英文输入（关闭后恢复原输入源）
+  - 可自定义窗口大小、宽度与显示条数；按 `⌘ ,` 直接打开启动器设置
+- **按需 Spotlight 文件搜索**：开头输入 `Space` 即可通过 `MDQuery` 异步搜索文件，无后台持续索引开销
+- **剪贴板历史**：输入 `cb` 或使用快捷键（`⌥ ⇧ V` / `⌘ ⇧ V`）快速唤起并自动粘贴。休眠时自动暂停轮询，并自动排除密码管理器等敏感内容
+- **真实冲突检测警告**：读取 macOS `AppleSymbolicHotKeys`（Spotlight、输入源切换等）及运行中的 Alfred / Raycast 快捷键配置，仅在实际发生冲突时显示警告
+
+### 2. 按键映射、英数/假名切换与重压手势
+- **免 Fn 的顶排功能键映射**（`hidutil` 联动）：
+  - `F4`：启动或切至指定 `.app`
+  - `F6`：切换浅色 / 深色外观
+  - `F7` / `F9`：降低 / 提高键盘背光（带原生 HUD）
+  - 可通过内置按键录制器添加或修改自定义映射
+- **左右 Command 单击切换英数／假名**：与其他按键或鼠标操作组合时自动取消；支持左右互换与单击判定时长（ms）调整
+- **三指重压（Force Touch）**：触控板 Stage 2 重压触发屏保、锁屏、外观切换或防休眠开关（带触觉反馈）
+
+### 3. 窗口操作与外接鼠标控制
+- **修饰键＋悬停移动操作窗口（无需点击）**：
+  - 按住 `Ctrl` 移动鼠标拖动窗口
+  - 按住 `Option` 移动鼠标按九宫格区域调整窗口大小
+- **仅作用于外接鼠标的滚动控制**（不影响触控板体验）：
+  - 三种模式：**按行（默认）** / **按像素** / **倍率（系统默认）**，支持方向反转
+  - 外接鼠标横向滚动切换桌面空间（Spaces），可调冷却时间
+
+### 4. 菜单栏模式与图标收纳
+- **三种显示模式**（记忆 `⌘ + 拖动` 位置）：
+  - **隐藏**：不占菜单栏空间，随时通过启动器唤起设置窗口
+  - **单图标**：四菱形极简图标（防休眠开启时变为绿色）
+  - **扩展模式**：仅显示简洁的 CPU / GPU / 内存状态条
+- **选择性图标收纳**：无需屏幕录制权限，兼容刘海屏 Mac；区分第三方与系统自带图标，支持单独收纳与恢复
+
+### 5. 系统监控与防休眠
+- **简洁点击弹窗**：显示 CPU / GPU / 内存条、剩余时间与耗电斜率摘要，以及过去 24 小时电量与亮屏使用柱状图
+- **详细监控面板**：性能（内存压力与按应用功耗）与电池（电量曲线、耗电速率与休眠诊断）
+- **防休眠（Anti-Sleep）**：阻止空闲休眠与合盖休眠（允许熄屏），并附带异常退出后自动恢复系统设置的守护进程
+
+---
+
+## 与常见常驻应用的对应关系
+
+| 领域 | 可替代 / 整合的常见应用 |
+| :--- | :--- |
+| 启动器 / 剪贴板 | Alfred / Raycast / Maccy |
+| 按键映射 / 输入法切换 | ⌘英かな / Karabiner-Elements（基础功能） |
+| 手势 / 窗口操作 | BetterTouchTool（基础功能） |
+| 鼠标滚动 | LinearMouse / Mos |
+| 菜单栏整理 | Ice / Bartender |
+| 系统监控 | Stats / iStat Menus |
+| 防休眠 | Amphetamine / KeepingYouAwake |
+
+---
+
+## 运行环境与权限
+
+- **系统**：macOS 14.0 及以上（已在 Apple Silicon 验证）
+- **工具链**：Swift 5.9+ / Command Line Tools（零外部 Swift 包依赖）
+- **所需权限**：仅需**辅助功能**（**无需**屏幕录制权限）
+
+> 若同时运行 `MenuDrawer`、`BetterTouchTool` 或 `LinearMouse`，可能与图标收纳或输入拦截发生冲突，可在设置页顶部的提示中一键退出。
+
+---
+
+## 构建、测试与安装
+
+```sh
+# 运行单元测试
+swift run FacetTests
+
+# 发布构建（生成 build/Facet.app）
+./scripts/build.sh
+
+# 安装到 /Applications/Facet.app、清理本地构建产物并启动
+./scripts/install.sh
+```
+
+`build.sh` 会自动将 git 提交数与短哈希写入 `CFBundleVersion`，并在检测到本地签名证书（`MenuDrawer Local Signing`）时进行签名（否则回退至 ad-hoc 签名）。
+
+---
+
+## 目录结构
+
+```text
+Sources/
+├── Facet/          # AppKit / SwiftUI 主应用（UI, Input, Launcher, Drawer, Power）
+├── FacetCore/      # 配置模型、英数/假名状态机、滚动/缩放/启动器逻辑
+├── MonitorCore/    # CPU / GPU / 内存 / 电池采样、Powerlog 解析与休眠诊断
+├── AntiSleepCore/  # 防休眠会话与崩溃恢复开关
+├── CMetrics/       # IOKit / Mach 底层指标采集
+├── CMultitouch/    # 触控板多点触控 / Force Touch 桥接
+└── FacetTests/     # 单元测试可执行目标
+```
+
+---
+
+## 许可证
+
+[GNU General Public License v3.0](LICENSE)（第三方组件声明见 [THIRD_PARTY.md](THIRD_PARTY.md)）。

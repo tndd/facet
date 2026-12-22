@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">日本語</a> · <a href="README.en.md"><b>English</b></a>
+  <a href="README.md">日本語</a> · <a href="README.en.md"><b>English</b></a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
