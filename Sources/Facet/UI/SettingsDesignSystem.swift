@@ -807,7 +807,7 @@ struct EikanaKeycapVisual: View {
             eikanaChip(
                 side: "左",
                 result: swapLeftRight ? "かな" : "英数",
-                tint: swapLeftRight ? .purple : .blue
+                tint: swapLeftRight ? .purple : .orange
             )
             Image(systemName: "arrow.left.arrow.right")
                 .font(.system(size: 11, weight: .medium))
@@ -815,7 +815,7 @@ struct EikanaKeycapVisual: View {
             eikanaChip(
                 side: "右",
                 result: swapLeftRight ? "英数" : "かな",
-                tint: swapLeftRight ? .blue : .purple
+                tint: swapLeftRight ? .orange : .purple
             )
         }
         .frame(maxWidth: .infinity)
