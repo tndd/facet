@@ -329,7 +329,7 @@ struct LauncherView: View {
                 keyHint("⌘↩", "Finderで表示")
             }
             keyHint("Space", "ファイル")
-            keyHint("Tab", "モード切替")
+            keyHint("Tab", vm.effectiveMode == .clipboard ? "戻る" : "履歴")
             keyHint("esc", vm.effectiveMode == .all ? "閉じる" : "戻る")
 
             Spacer()

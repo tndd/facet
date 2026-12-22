@@ -80,7 +80,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             inputSourceSwitcher.switchToASCIIAndRememberCurrent()
         }
 
-        NSApp.activate(ignoringOtherApps: true)
+        // Use makeKeyAndOrderFront WITHOUT NSApp.activate(ignoringOtherApps: true)
+        // so Facet's Settings window never jumps to the front behind the launcher!
         panel.makeKeyAndOrderFront(nil)
 
         // Ensure SwiftUI's TextField receives first responder & top-edge stays pinned after initial render
@@ -137,10 +138,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let width = round(660 * scale)
         let created = LauncherPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: round(320 * scale)),
-            styleMask: [.borderless, .fullSizeContentView],
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        created.becomesKeyOnlyIfNeeded = false
         created.contentViewController = hosting
         created.isOpaque = false
         created.backgroundColor = .clear

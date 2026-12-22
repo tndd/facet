@@ -222,9 +222,16 @@ final class LauncherViewModel: ObservableObject {
 
     func cycleTab() {
         switch activeTab {
-        case .all:       activeTab = .files
-        case .files:     activeTab = .clipboard
-        case .clipboard: activeTab = .all
+        case .all, .files:
+            fileSearch.cancel()
+            cachedFileHits = []
+            lastFileQueryTerm = ""
+            isSearchingFiles = false
+            query = ""
+            activeTab = .clipboard
+            selectedIndex = 0
+        case .clipboard:
+            returnToAllMode()
         }
     }
 
