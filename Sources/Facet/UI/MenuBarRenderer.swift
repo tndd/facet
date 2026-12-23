@@ -8,6 +8,17 @@ extension NSColor {
     static let facetAntiSleepActive = NSColor(calibratedRed: 0.14, green: 0.80, blue: 0.42, alpha: 1.0)
 }
 
+private let cachedParagraphStyles: [NSTextAlignment: NSParagraphStyle] = {
+    var map: [NSTextAlignment: NSParagraphStyle] = [:]
+    for align in [NSTextAlignment.left, .center, .right, .natural] {
+        let p = NSMutableParagraphStyle()
+        p.alignment = align
+        p.lineBreakMode = .byTruncatingTail
+        map[align] = p.copy() as? NSParagraphStyle ?? p
+    }
+    return map
+}()
+
 func facetDrawText(
     _ value: String,
     _ rect: NSRect,
@@ -17,9 +28,12 @@ func facetDrawText(
     align: NSTextAlignment = .left,
     mono: Bool = false
 ) {
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.alignment = align
-    paragraph.lineBreakMode = .byTruncatingTail
+    let paragraph = cachedParagraphStyles[align] ?? {
+        let p = NSMutableParagraphStyle()
+        p.alignment = align
+        p.lineBreakMode = .byTruncatingTail
+        return p
+    }()
     let font = mono ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
     (value as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
 }

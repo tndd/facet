@@ -144,6 +144,7 @@ final class ControlCenterPillButton: FlippedNSView {
 
         let fg: NSColor = isActive ? activeTint : .labelColor
         let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
         let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
             .withSymbolConfiguration(symbolConfig)
 
@@ -156,18 +157,8 @@ final class ControlCenterPillButton: FlippedNSView {
         let startX = max(8, (bounds.width - totalW) / 2)
 
         if let img {
-            let tinted = img.copy() as? NSImage ?? img
-            tinted.isTemplate = true
             let iconRect = NSRect(x: startX, y: (bounds.height - 13) / 2, width: 13, height: 13)
-            NSGraphicsContext.saveGraphicsState()
-            let rep = NSImage(size: iconRect.size, flipped: false) { r in
-                tinted.draw(in: r)
-                fg.set()
-                r.fill(using: .sourceAtop)
-                return true
-            }
-            rep.draw(in: iconRect)
-            NSGraphicsContext.restoreGraphicsState()
+            img.draw(in: iconRect)
         }
 
         let textRect = NSRect(

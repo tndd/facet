@@ -1,0 +1,296 @@
+import Foundation
+import MonitorCore
+import AntiSleepCore
+
+func runMonitorAndPowerTests() {
+    // 5. MonitorCore live sampling + CPU math + Powerlog / Sleep Summary
+    do {
+        let c1 = CPUCounter(active: 100, idle: 300)
+        let c2 = CPUCounter(active: 150, idle: 350)
+        check(abs((c2.usage(since: c1) ?? 0) - 0.5) < 0.0001, "CPUCounter delta math accurate")
+        let sampler = Sampler()
+        _ = sampler.sample()
+        let snap = sampler.sample()
+        check(snap.memoryTotal > 0 && snap.memoryUsed > 0, "Live Mach memory stats readable")
+        check(snap.memoryApp > 0 && snap.memoryWired > 0, "Memory app/wired breakdown readable")
+        check(!snap.chipName.isEmpty, "Chip name readable")
+        let procs = Sampler.topMemoryProcesses(limit: 4)
+        check(!procs.isEmpty && procs[0].bytes > 0, "Top memory processes grouped and readable")
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // O(N+M) mergeBackfill deduplication & sleep-tag refinement
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("facet-test-bat-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        let hist = BatteryHistory(url: tmpURL)
+        hist.record(BatterySample(date: now.addingTimeInterval(-3600), level: 0.70, charging: false, isSleep: false))
+        hist.mergeBackfill([
+            BatterySample(date: now.addingTimeInterval(-3640), level: 0.70, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-7200), level: 0.75, charging: false, isSleep: true)
+        ], now: now)
+        check(hist.samples.count == 2 && hist.samples[1].isSleep == true, "mergeBackfill deduplicates within 90s and refines sleep tag")
+
+        let mockSamples = [
+            BatterySample(date: now.addingTimeInterval(-10 * 3600), level: 0.55, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-8 * 3600),  level: 0.54, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-6 * 3600),  level: 0.53, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-4 * 3600),  level: 0.52, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-1 * 3600),  level: 0.45, charging: false, isSleep: false)
+        ]
+        let filled = BatteryHistory.bucketsFilled(mockSamples, now: now)
+        check(filled.count >= 20, "bucketsFilled interpolates smoothly across sleep DarkWake gaps")
+        let summary = BatteryHistory.summarize(mockSamples, lastChargedDate: now.addingTimeInterval(-20 * 3600), lastChargedPercent: 80, now: now)
+        check(summary.sleepDrainPercent == 10 && summary.sleepRatingLabel == "標準", "Sleep drain summary counts the drop up to the wake sample (-10%, not just sleep-tagged points)")
+
+        let sparseSummary = BatteryHistory.summarize([
+            BatterySample(date: now.addingTimeInterval(-9 * 3600), level: 1.00, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.90, charging: false, isSleep: false)
+        ], now: now)
+        check(sparseSummary.sleepDrainPercent == 10, "Sleep drain summary counts a sparse sleep run ending at the wake sample")
+
+        let maskedSummary = BatteryHistory.summarize([
+            BatterySample(date: now.addingTimeInterval(-20 * 3600), level: 0.80, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-13 * 3600), level: 0.79, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-12.5 * 3600), level: 0.79, charging: false, isSleep: false),
+            BatterySample(date: now.addingTimeInterval(-6 * 3600), level: 0.79, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-2.5 * 3600), level: 0.78, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.73, charging: false, isSleep: false)
+        ], now: now)
+        check(maskedSummary.sleepDrainPercent == 6, "Sleep drain summary picks the largest drain, not the longest run")
+
+        let blipSummary = BatteryHistory.summarize([
+            BatterySample(date: now.addingTimeInterval(-5 * 3600), level: 1.00, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-4 * 3600), level: 0.95, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-3 * 3600), level: 0.945, charging: false, isSleep: false),
+            BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.94, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.90, charging: false, isSleep: true)
+        ], now: now)
+        check(blipSummary.sleepDrainPercent == 10, "Sleep drain summary bridges a single non-sleep point inside a night")
+
+        let realWakeSummary = BatteryHistory.summarize([
+            BatterySample(date: now.addingTimeInterval(-10 * 3600), level: 0.80, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-9 * 3600), level: 0.78, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-8 * 3600), level: 0.77, charging: false, isSleep: false),
+            BatterySample(date: now.addingTimeInterval(-7 * 3600), level: 0.74, charging: false, isSleep: false),
+            BatterySample(date: now.addingTimeInterval(-6 * 3600), level: 0.74, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-2 * 3600), level: 0.72, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-1 * 3600), level: 0.71, charging: false, isSleep: false)
+        ], now: now)
+        check(realWakeSummary.sleepDrainPercent == 3, "Sleep drain summary does not bridge a real wake")
+
+        let samplePmset = """
+        2026-12-04 20:06:24 +0900 DarkWake\tUsing BATT (Charge:53%) 15 secs
+        2026-12-04 22:08:30 +0900 Sleep\tEntering Sleep Using Batt (Charge:52%) 3654 secs
+        2026-12-04 23:00:00 +0900 Wake\tUsing AC (Charge:77%)
+        """
+        let refDate = ISO8601DateFormatter().date(from: "2026-12-05T05:00:00+09:00")!
+        let parsed = PowerlogReader.parsePmsetLog(samplePmset, now: refDate, hours: 24)
+        check(parsed.samples.count == 3 && parsed.lastChargedPercent == 77, "pmset log fallback parses battery & last AC charge")
+
+        let liveBackfill = PowerlogReader.readBatteryBackfill()
+        check(liveBackfill.screenOnHours.allSatisfy { (0...60).contains($0.minutes) }, "Screen-On hourly minutes stay within 0...60")
+
+        let h0 = 1_800_000_000.0 - (1_800_000_000.0.truncatingRemainder(dividingBy: 3600.0))
+        let blEvents: [PowerlogReader.BacklightEvent] = [
+            .init(timestamp: h0 + 1800, active: true),
+            .init(timestamp: h0 + 5400, active: false),
+            .init(timestamp: h0 + 12600, active: true)
+        ]
+        let onIntervals = PowerlogReader.buildBacklightIntervals(
+            events: blEvents,
+            windowStart: h0,
+            windowEnd: h0 + 14400,
+            initialActive: false,
+            wantActive: true
+        )
+        check(onIntervals.count == 2 && abs((onIntervals[0].1 - onIntervals[0].0) - 3600) < 0.01, "buildBacklightIntervals splits ON segments cleanly")
+        let hourly = PowerlogReader.hourlyScreenOnBuckets(from: onIntervals, windowStart: h0, windowEnd: h0 + 14400)
+        check(hourly.count == 3, "hourlyScreenOnBuckets produces 3 active clock hours")
+        check(abs(hourly[0].minutes - 30.0) < 0.01 && abs(hourly[1].minutes - 30.0) < 0.01 && abs(hourly[2].minutes - 30.0) < 0.01, "hourlyScreenOnBuckets distributes minutes accurately across hour boundaries")
+
+        let fmEvents: [PowerlogReader.FrontmostEvent] = [
+            .init(timestamp: h0 + 1800, bundleID: "dev.arch.browser"),
+            .init(timestamp: h0 + 4800, bundleID: "dev.zed.Zed"),
+            .init(timestamp: h0 + 5400, bundleID: "com.apple.loginwindow"),
+            .init(timestamp: h0 + 12600, bundleID: "dev.arch.browser")
+        ]
+        let fgMap = PowerlogReader.foregroundSecondsByBundle(
+            events: fmEvents,
+            screenOnIntervals: onIntervals,
+            windowStart: h0,
+            windowEnd: h0 + 14400,
+            initialBundle: "com.apple.loginwindow"
+        )
+        check(abs((fgMap["dev.arch.browser"] ?? 0) - 4800.0) < 0.01, "Foreground usage sums Arch across active segments (50m + 30m = 80m)")
+        check(abs((fgMap["dev.zed.Zed"] ?? 0) - 600.0) < 0.01, "Foreground usage captures Zed 10m before screen off")
+        check(fgMap["com.apple.loginwindow"] == nil, "Foreground usage excludes loginwindow")
+
+        let normSshd = PowerlogReader.normalizeProcessKey(bundleID: nil, launchdName: "com.openssh.sshd.44728784-9B61-4E59-A051-6612537802CD")
+        check(normSshd?.key == "com.openssh.sshd" && normSshd?.bundleID == nil, "normalizeProcessKey collapses UUID-suffixed sshd jobs")
+        let normApp = PowerlogReader.normalizeProcessKey(bundleID: nil, launchdName: "application.dev.arch.browser.19179264.19179274")
+        check(normApp?.key == "dev.arch.browser" && normApp?.bundleID == "dev.arch.browser", "normalizeProcessKey extracts bundle ID from launchd application prefix")
+
+        let offIntervals = PowerlogReader.buildBacklightIntervals(
+            events: blEvents,
+            windowStart: h0,
+            windowEnd: h0 + 14400,
+            initialActive: false,
+            wantActive: false
+        )
+        let batPts: [(ts: Double, level: Int, charging: Bool)] = [
+            (h0 + 5300, 70, false),
+            (h0 + 12600, 62, false)
+        ]
+        let coalRows: [PowerlogReader.CoalitionIntervalRow] = [
+            .init(start: h0 + 1800, end: h0 + 5400, bundleID: "dev.zed.Zed", launchdName: nil, energyJoules: 400, gpuJoules: 5, cpuSeconds: 200, idleWakeups: 100),
+            .init(start: h0 + 5400, end: h0 + 12600, bundleID: "dev.arch.browser", launchdName: nil, energyJoules: 320, gpuJoules: 20, cpuSeconds: 450, idleWakeups: 25000),
+            .init(start: h0 + 5400, end: h0 + 12600, bundleID: nil, launchdName: "com.openssh.sshd.44728784-9B61-4E59-A051-6612537802CD", energyJoules: 80, gpuJoules: 0, cpuSeconds: 90, idleWakeups: 50)
+        ]
+        let idleReport = PowerlogReader.analyzeIdleStretches(
+            screenOffIntervals: offIntervals,
+            batteryPoints: batPts,
+            coalitionRows: coalRows,
+            windowHours: 24.0
+        ) { key in (key, nil) }
+        check(idleReport.hasAnomaly, "Idle report flags anomalous drain stretch")
+        check(idleReport.stretches.count == 2 && idleReport.stretches[0].drainPercent == 8 && idleReport.worstStretch?.drainPercent == 8, "Idle report captures 2h -8% display-off stretch (newest first)")
+        check(idleReport.culprits.first?.bundleID == "dev.arch.browser" && idleReport.culprits.first?.tag == "起床回数多", "Idle report identifies runaway Arch browser as top culprit")
+        check(idleReport.culprits.contains(where: { $0.id == "com.openssh.sshd" }), "Idle report also includes non-BundleId background daemons")
+
+        let shortIdle = PowerlogReader.analyzeIdleStretches(
+            screenOffIntervals: [(h0, h0 + 900)],
+            batteryPoints: batPts,
+            coalitionRows: coalRows,
+            windowHours: 24.0
+        ) { ($0, nil) }
+        check(shortIdle.stretches.isEmpty && !shortIdle.hasAnomaly, "Idle report ignores display-off stretches shorter than 30 minutes")
+
+        let rateFg: [String: [(Double, Double)]] = [
+            "dev.arch.browser": [(h0, h0 + 600)],
+            "app.zen-browser.zen": [(h0 + 600, h0 + 1200)],
+            "com.apple.Safari": [(h0 + 1200, h0 + 1260)]
+        ]
+        let rateRows: [PowerlogReader.CoalitionIntervalRow] = [
+            .init(start: h0, end: h0 + 600, bundleID: "dev.arch.browser", launchdName: nil, energyJoules: 120, gpuJoules: 10, cpuSeconds: 180, idleWakeups: 10),
+            .init(start: h0 + 600, end: h0 + 3600, bundleID: "dev.arch.browser", launchdName: nil, energyJoules: 600, gpuJoules: 0, cpuSeconds: 600, idleWakeups: 10),
+            .init(start: h0 + 600, end: h0 + 1200, bundleID: "app.zen-browser.zen", launchdName: nil, energyJoules: 60, gpuJoules: 5, cpuSeconds: 90, idleWakeups: 10),
+            .init(start: h0 + 1200, end: h0 + 1260, bundleID: "com.apple.Safari", launchdName: nil, energyJoules: 60, gpuJoules: 0, cpuSeconds: 40, idleWakeups: 10)
+        ]
+        let rates = PowerlogReader.computeForegroundPowerRates(
+            foregroundIntervalsByBundle: rateFg,
+            coalitionRows: rateRows,
+            minForegroundSeconds: 180.0
+        ) { ($0, nil) }
+        check(rates.count == 2, "Foreground power rates exclude short (<3m) cold-launch bursts")
+        check(rates[0].bundleID == "dev.arch.browser" && abs(rates[0].watts - 0.20) < 0.001, "Foreground power rate isolates foreground draw (0.20 W) without background inflation")
+        check(rates[1].bundleID == "app.zen-browser.zen" && abs(rates[1].watts - 0.10) < 0.001, "Foreground power rate ranks heavier app ahead of more efficient app")
+        check(rates[0].isBrowser && rates[1].isBrowser && !AppPowerRateItem.isBrowserBundleID("dev.zed.Zed"), "Browser bundle ID detection identifies browsers accurately")
+        check(abs((rates[0].batteryPercentPerHour(capacityWh: 50.0) ?? 0) - 0.4) < 0.001, "Battery %/hr conversion computes (W / Wh) * 100")
+
+        var slopePts: [(ts: Double, level: Double, charging: Bool)] = []
+        let slopeNow = Date(timeIntervalSince1970: 1_800_000_000)
+        for day in 1...8 {
+            let baseTs = slopeNow.timeIntervalSince1970 - Double(day) * 86_400.0
+            for step in 0...12 {
+                let t = baseTs + Double(step) * 300.0
+                let lvl = 80.0 - (6.0 * (Double(step) * 300.0 / 3600.0))
+                slopePts.append((ts: t, level: lvl, charging: false))
+            }
+        }
+        let latestStart = slopeNow.timeIntervalSince1970 - 3600.0
+        for step in 0...12 {
+            let t = latestStart + Double(step) * 300.0
+            let lvl = 60.0 - (12.0 * (Double(step) * 300.0 / 3600.0))
+            slopePts.append((ts: t, level: lvl, charging: false))
+        }
+        let slopeStats = PowerlogReader.computeDrainSlopeStats(points: slopePts, now: slopeNow)
+        check(abs((slopeStats.recentRatePerHour ?? 0) - 12.0) < 0.1, "OLS drain slope accurately measures 12.0%/hr recent active discharge")
+        check(abs((slopeStats.baselineMedian ?? 0) - 6.0) < 0.2, "30-day baseline median accurately reflects 6.0%/hr normal usage")
+        check(slopeStats.rating == .high && (slopeStats.deltaPercentVsMedian ?? 0) >= 90, "2x baseline drain slope is rated .high with ~+100% delta")
+        check(slopeStats.isLiveSession, "Session ending at now is flagged as live discharging")
+        check(slopeStats.localSlope(for: Date(timeIntervalSince1970: latestStart + 900)) != nil, "Local 15-min slot slope is populated for 24h chart hover")
+
+        let liveSnap = PowerlogReader.readDashboardSnapshot(energyHours: 24.0) { ($0, nil) }
+        check(liveSnap.idleReport.windowHours == 24.0, "Live dashboard snapshot returns valid idle report")
+    }
+
+    // 6. AntiSleepCore parser & switch state machine
+    do {
+        check(SleepSettingParser.parse(" SleepDisabled        1\n") == true, "Parses SleepDisabled 1")
+        check(SleepSettingParser.parse(" SleepDisabled        0\n") == false, "Parses SleepDisabled 0")
+
+        final class MockBackend: PowerBackend {
+            var idle = false
+            var sleepDisabled = false
+            var recovery = false
+            func acquireIdleAssertion() -> Bool { idle = true; return true }
+            func releaseIdleAssertion() -> Bool { idle = false; return true }
+            func conflictingAppIsRunning() -> Bool { false }
+            func readSleepDisabled() -> Bool? { sleepDisabled }
+            func armRecovery(restoring original: Bool) -> Bool { recovery = true; return true }
+            func disarmRecovery() -> Bool { recovery = false; return true }
+            func setSleepDisabled(_ disabled: Bool) -> Bool { sleepDisabled = disabled; return true }
+            func lidIsClosed() -> Bool? { false }
+            func turnDisplaysOff() -> Bool { true }
+        }
+        let backend = MockBackend()
+        let sw = ProtectionSwitch { ProtectionSession(backend: backend) }
+        let sOn = sw.setEnabled(true)
+        check(sOn.confirmedFull && backend.sleepDisabled && backend.idle, "ProtectionSwitch ON activates idle & lid protection")
+        let sOff = sw.setEnabled(false)
+        check(!sOff.enabled && !backend.sleepDisabled && !backend.idle && !backend.recovery, "ProtectionSwitch OFF restores clean state")
+    }
+
+    // 7. SleepDiagnostics parsers (pmset assertions & log)
+    do {
+        let assertionsSample = """
+        2026-12-21 13:03:10 +0900
+        Assertion status system-wide:
+           PreventUserIdleSystemSleep     1
+        Listed by owning process:
+           pid 558(bluetoothd): [0x00073b7f0001a4a7] 00:00:09 PreventUserIdleSystemSleep named: "com.apple.BTStack"
+           pid 509(powerd): [0x000732200001a2a3] 00:40:07 PreventUserIdleSystemSleep named: "Powerd - Prevent sleep while display is on"
+           pid 566(WindowServer): [0x0006a8ea0009a677] 00:00:00 UserIsActive named: "com.apple.iohideventsystem.queue.tickle"
+        No kernel assertions.
+        """
+        let preventers = SleepDiagnostics.parseAssertions(assertionsSample)
+        check(preventers.count == 2, "assertions parser keeps only sleep-preventing assertions")
+        check(preventers.first?.processName == "bluetoothd" && preventers.first?.heldSeconds == 9, "assertions parser reads process & held duration")
+        check(preventers.last?.reason == "Powerd - Prevent sleep while display is on", "assertions parser reads named reason")
+        check(preventers.last?.isSystemDisplayAwakeNoise == true && preventers.first?.isSystemDisplayAwakeNoise == false, "powerd display-on assertion is classified as system noise while real preventers remain actionable")
+
+        let logNow = DateFormatter()
+        logNow.locale = Locale(identifier: "en_US_POSIX")
+        logNow.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+        let refNow = logNow.date(from: "2026-12-21 12:30:00 +0900")!
+        let logSample = """
+        2026-12-20 23:30:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:71%) 3600 secs
+        2026-12-21 00:52:06 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:65%) 5 secs
+        2026-12-21 01:52:06 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:64%) 6 secs
+        2026-12-21 02:41:54 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to smc.70070000 wifibt SMC.OutboxNotEmpty bluetooth-pcie/ Using BATT (Charge:64%) 6 secs
+        2026-12-21 03:00:00 +0900 Wake Requests       [*process=powerd request=CSPNEvaluation deltaSecs=3653 wakeAt=2026-12-21 04:00:00] [process=dasd request=TimerPlugin deltaSecs=942 wakeAt=2026-12-21 03:15:00] [process=powerd request=UserWake deltaSecs=7200 wakeAt=2026-12-21 05:00:00]
+        2026-12-21 08:51:51 +0900 Wake                Wake from Deep Idle [CDNVA] : due to smc.70070000 lid SMC.OutboxNotEmpty/HID Activity Using BATT (Charge:62%)
+        2026-12-19 08:51:51 +0900 DarkWake            DarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:50%) 5 secs
+        """
+        let summary = SleepDiagnostics.parseLog(logSample, now: refNow, hours: 24.0)
+        check(summary.darkWakeCount == 3, "log parser counts DarkWakes inside the window only")
+        check(summary.darkWakeReasons.first?.label == "定期メンテナンス" && summary.darkWakeReasons.first?.count == 2, "log parser labels RTC maintenance DarkWakes")
+        check(summary.darkWakeReasons.last?.label == "Bluetooth", "log parser labels Bluetooth DarkWakes")
+        check(summary.fullWakeCount == 1, "log parser counts full wakes")
+        check(summary.wakeRequesters.count == 2 && summary.wakeRequesters.first?.process == "powerd", "log parser tallies wake requesters")
+        check(summary.intervals.count == 1, "log parser builds one sleep interval across DarkWakes")
+        if let iv = summary.intervals.first {
+            check(iv.startPercent == 71 && iv.endPercent == 62 && iv.drainPercent == 9, "sleep interval drain is start minus end charge")
+            check(abs(iv.durationHours - 9.36) < 0.01 && abs(iv.drainPerHour - 0.96) < 0.01, "sleep interval rate is drain per hour")
+        }
+
+        let shortAndAC = """
+        2026-12-21 09:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 900 secs
+        2026-12-21 09:15:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to smc.70070000 lid Using BATT (Charge:62%)
+        2026-12-21 10:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 3600 secs
+        2026-12-21 11:00:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to Notification Using AC (Charge:75%)
+        """
+        let summary2 = SleepDiagnostics.parseLog(shortAndAC, now: refNow, hours: 24.0)
+        check(summary2.intervals.isEmpty, "log parser drops short stretches and stretches ending on AC")
+    }
+}

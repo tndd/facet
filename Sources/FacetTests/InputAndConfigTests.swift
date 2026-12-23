@@ -1,0 +1,84 @@
+import Foundation
+import CoreGraphics
+import FacetCore
+
+func runInputAndConfigTests() throws {
+    // 1. EikanaStateMachine tests
+    do {
+        let sm = EikanaStateMachine()
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 1.0, maxTapDuration: 0.4) == nil, "Left Cmd press returns nil")
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 1.12, maxTapDuration: 0.4) == .eisu, "Left Cmd quick release -> eisu")
+
+        check(sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 2.0, maxTapDuration: 0.4) == nil, "Right Cmd press returns nil")
+        check(sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: false, otherModifiersPresent: false, now: 2.10, maxTapDuration: 0.4) == .kana, "Right Cmd quick release -> kana")
+
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 3.0, maxTapDuration: 0.4)
+        sm.cancelCurrentTap()
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 3.1, maxTapDuration: 0.4) == nil, "Cmd+Key cancels tap")
+
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 4.0, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 4.6, maxTapDuration: 0.4) == nil, "Long hold cancels tap")
+
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 5.0, maxTapDuration: 0.4, swapLeftRight: true)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 5.05, maxTapDuration: 0.4, swapLeftRight: true) == .kana, "Swapped Left Cmd -> kana")
+    }
+
+    // 2. WindowResizeGeometry tests
+    do {
+        let win = CGRect(x: 100, y: 100, width: 600, height: 400)
+        check(ResizeAnchor.detect(cursor: CGPoint(x: 120, y: 120), in: win) == ResizeAnchor(horizontal: .left, vertical: .top), "Top-left zone detected")
+        check(ResizeAnchor.detect(cursor: CGPoint(x: 680, y: 480), in: win) == ResizeAnchor(horizontal: .right, vertical: .bottom), "Bottom-right zone detected")
+        check(ResizeAnchor.detect(cursor: CGPoint(x: 400, y: 300), in: win) == ResizeAnchor(horizontal: .right, vertical: .bottom), "Center zone defaults to bottom-right")
+
+        let resizedTL = WindowResizeGeometry.resizedFrame(initial: win, anchor: ResizeAnchor(horizontal: .left, vertical: .top), delta: CGSize(width: 50, height: 40))
+        check(resizedTL == CGRect(x: 150, y: 140, width: 550, height: 360), "Top-left drag shrinks preserving bottom-right")
+
+        let clamped = WindowResizeGeometry.resizedFrame(initial: win, anchor: ResizeAnchor(horizontal: .left, vertical: .top), delta: CGSize(width: 900, height: 900))
+        check(clamped.width == 180 && clamped.height == 120 && clamped.maxX == win.maxX && clamped.maxY == win.maxY, "Min size clamp keeps opposite edge fixed")
+    }
+
+    // 3. ScrollProcessor tests (LinearMouse 3 modes + Horizontal Spaces)
+    do {
+        let sp = ScrollProcessor()
+        var cfg = ScrollConfig()
+        check(cfg.scrollUnitMode == .byLines && cfg.scrollLines == 3.0, "Default scroll mode is By Lines (3 lines)")
+
+        let tp = sp.process(isContinuousTrackpad: true, deltaY: -5, deltaX: 12, now: 1.0, config: cfg)
+        check(!tp.consumeEvent && tp.trigger == .none && tp.verticalDelta == -5 && tp.horizontalDelta == 12, "Trackpad passes through untouched")
+
+        let mvLines = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.1, config: cfg)
+        check(!mvLines.consumeEvent && mvLines.unitMode == .byLines && mvLines.verticalDelta == -3.0, "By Lines mode produces -3 lines")
+
+        check(ScrollProcessor.isGeckoBundleID("app.zen-browser.zen"), "Zen Browser detected as Gecko")
+        check(ScrollProcessor.isGeckoBundleID("org.mozilla.firefox"), "Firefox detected as Gecko")
+        check(!ScrollProcessor.isGeckoBundleID("com.apple.Safari"), "Safari not detected as Gecko")
+        let mvGecko = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.15, config: cfg, targetIsGecko: true)
+        check(!mvGecko.consumeEvent && mvGecko.unitMode == .byPixels && mvGecko.verticalDelta == -72.0, "Gecko adapts 3 lines -> -72 px continuous")
+
+        cfg.scrollUnitMode = .byPixels
+        cfg.scrollPixels = 40.0
+        let mvPx = sp.process(isContinuousTrackpad: false, deltaY: 1, deltaX: 0, now: 1.2, config: cfg)
+        check(!mvPx.consumeEvent && mvPx.unitMode == .byPixels && mvPx.verticalDelta == -40.0, "By Pixels mode produces -40 px")
+
+        cfg.scrollUnitMode = .multiplier
+        cfg.mouseScrollSpeed = 2.0
+        let mvMul = sp.process(isContinuousTrackpad: false, deltaY: 2, deltaX: 0, now: 1.3, config: cfg)
+        check(!mvMul.consumeEvent && mvMul.unitMode == .multiplier && mvMul.verticalDelta == -4.0, "Multiplier mode scales delta")
+
+        let h1 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: -1, now: 2.0, config: cfg)
+        check(h1.consumeEvent && h1.trigger == .switchSpaceRight, "Horizontal tilt triggers Space Right")
+        let h2 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: -1, now: 2.1, config: cfg)
+        check(h2.consumeEvent && h2.trigger == .none, "Horizontal tilt debounced inside cooldown")
+        let h3 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: 1, now: 2.5, config: cfg)
+        check(h3.consumeEvent && h3.trigger == .switchSpaceLeft, "Horizontal tilt fires again after cooldown")
+    }
+
+    // 4. AppConfig Codable & Defaults tests
+    do {
+        let def = AppConfig()
+        check(def.keyBindings.count == 4, "Default 4 key bindings (F4, F6, F7, F9)")
+        let encoded = try JSONEncoder().encode(def)
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: encoded)
+        check(decoded == def, "AppConfig round-trips cleanly via JSON")
+    }
+}
