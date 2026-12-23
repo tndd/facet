@@ -345,10 +345,23 @@ struct LauncherView: View {
                 Divider().opacity(0.35)
                 HStack(spacing: round(8 * s)) {
                     if let app = entry.sourceAppName {
-                        Label(app, systemImage: "app.dashed")
-                            .font(.system(size: round(11 * s)))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: round(5 * s)) {
+                            if let nsImage = vm.icon(for: selected) {
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: round(14 * s), height: round(14 * s))
+                            } else {
+                                Image(systemName: "app.dashed")
+                                    .font(.system(size: round(11 * s)))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(app)
+                                .font(.system(size: round(11 * s)))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer()
                     Text("\(entry.characterCount)文字 · \(entry.lineCount)行")
