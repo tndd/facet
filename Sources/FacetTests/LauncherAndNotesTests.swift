@@ -1,0 +1,182 @@
+import Foundation
+import FacetCore
+
+func runLauncherAndNotesTests() throws {
+    // 8. LauncherCore: Query Parser, FuzzyMatcher, FrecencyStore, ClipboardHistoryStore, backward-compatible AppConfig
+    do {
+        let qAll = ParsedLauncherQuery.parse("safari")
+        check(qAll.mode == .all && qAll.term == "safari" && !qAll.explicitPrefix, "Plain query parses as .all")
+        let qQuote = ParsedLauncherQuery.parse("'README")
+        check(qQuote.mode == .files && qQuote.term == "README" && qQuote.explicitPrefix, "Leading quote enters file mode")
+        let qSpace = ParsedLauncherQuery.parse(" Package.swift")
+        check(qSpace.mode == .files && qSpace.term == "Package.swift" && qSpace.explicitPrefix, "Leading space enters file mode")
+        let qSpaceOnly = ParsedLauncherQuery.parse(" ")
+        check(qSpaceOnly.mode == .files && qSpaceOnly.term == "" && qSpaceOnly.explicitPrefix, "Single leading space enters file mode immediately")
+        let qF = ParsedLauncherQuery.parse("f invoice")
+        check(qF.mode == .files && qF.term == "invoice" && qF.explicitPrefix, "Leading 'f ' enters file mode")
+        let qCb = ParsedLauncherQuery.parse("cb token")
+        check(qCb.mode == .clipboard && qCb.term == "token" && qCb.explicitPrefix, "Leading 'cb ' enters clipboard mode")
+        let qCbOnly = ParsedLauncherQuery.parse("cb")
+        check(qCbOnly.mode == .clipboard && qCbOnly.term == "" && qCbOnly.explicitPrefix, "Bare 'cb' enters clipboard mode")
+        let qNote = ParsedLauncherQuery.parse("k buy milk")
+        check(qNote.mode == .note && qNote.term == "buy milk" && qNote.explicitPrefix, "Leading 'k ' enters note mode preserving body")
+        let qNoteEmpty = ParsedLauncherQuery.parse("k ")
+        check(qNoteEmpty.mode == .note && qNoteEmpty.term == "" && qNoteEmpty.explicitPrefix, "Bare 'k ' enters note mode with empty body")
+        let qKeepWord = ParsedLauncherQuery.parse("keep")
+        check(qKeepWord.mode == .all && qKeepWord.term == "keep", "Word 'keep' without space after k stays in .all mode")
+        let qOldN = ParsedLauncherQuery.parse("n notes")
+        check(qOldN.mode == .all && qOldN.term == "n notes", "Former 'n ' prefix no longer conflicts with Notes search")
+
+        let sExact = FuzzyMatcher.score(query: "Safari", target: "Safari") ?? -1
+        let sPrefix = FuzzyMatcher.score(query: "saf", target: "Safari") ?? -1
+        let sAcronym = FuzzyMatcher.score(query: "am", target: "Activity Monitor") ?? -1
+        let sSubseq = FuzzyMatcher.score(query: "sfr", target: "Safari") ?? -1
+        let sNone = FuzzyMatcher.score(query: "xyz", target: "Safari")
+        check(sExact > sPrefix && sPrefix > sSubseq && sAcronym > 0 && sNone == nil, "FuzzyMatcher ranks exact > prefix > subsequence and matches acronyms")
+        let sJa = FuzzyMatcher.score(query: "設定", target: "システム設定") ?? -1
+        check(sJa > 0, "FuzzyMatcher matches Japanese localized names")
+
+        let frec = FrecencyStore()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        frec.recordUse(id: "app:Chrome", query: "ch", now: t0)
+        let chessScore = (FuzzyMatcher.score(query: "ch", target: "Chess") ?? 0) + frec.bonus(for: "app:Chess", query: "ch", now: t0.addingTimeInterval(60))
+        let chromeScore = (FuzzyMatcher.score(query: "ch", target: "Google Chrome") ?? 0) + frec.bonus(for: "app:Chrome", query: "ch", now: t0.addingTimeInterval(60))
+        check(chromeScore > chessScore, "Recent query latch promotes Google Chrome above Chess for 'ch'")
+
+        for i in 1...10 {
+            frec.recordUse(id: "app:Chrome", query: "ch", now: t0.addingTimeInterval(Double(-86_400 * (35 + i))))
+        }
+        frec.recordUse(id: "app:Chrome", query: "ch", now: t0.addingTimeInterval(-3600))
+        frec.recordUse(id: "app:Chess", query: "ch", now: t0.addingTimeInterval(120))
+        let chessScoreAfter = (FuzzyMatcher.score(query: "ch", target: "Chess") ?? 0) + frec.bonus(for: "app:Chess", query: "ch", now: t0.addingTimeInterval(180))
+        let chromeScoreAfter = (FuzzyMatcher.score(query: "ch", target: "Google Chrome") ?? 0) + frec.bonus(for: "app:Chrome", query: "ch", now: t0.addingTimeInterval(180))
+        check(chessScoreAfter > chromeScoreAfter, "Recency-based latch lets newer choice beat older cumulative launches")
+
+        frec.recordUse(id: "app:OldApp", now: t0.addingTimeInterval(-86_400 * 40))
+        frec.recordUse(id: "app:Safari", now: t0.addingTimeInterval(60))
+        check(frec.bonus(for: "app:Safari", now: t0.addingTimeInterval(120)) > frec.bonus(for: "app:OldApp", now: t0.addingTimeInterval(120)), "Global recency favors recently used apps over stale entries")
+
+        let cb = ClipboardHistoryStore(maxItems: 10)
+        check(!cb.record(text: "   \n\t  "), "Clipboard skips whitespace-only strings")
+        check(!cb.record(text: String(repeating: "a", count: ClipboardHistoryStore.maxStoredBytes + 1)), "Clipboard skips oversized >256KB text")
+        check(cb.record(text: "hello world", sourceAppName: "Terminal", now: t0), "Clipboard records valid text")
+        check(!cb.record(text: "hello world", sourceAppName: "Terminal", now: t0.addingTimeInterval(1)), "Clipboard ignores duplicate top entry")
+        check(cb.record(text: "second item", sourceAppName: "Safari", now: t0.addingTimeInterval(2)), "Clipboard prepends new item")
+        check(cb.record(text: "hello world", sourceAppName: "Notes", now: t0.addingTimeInterval(3)), "Re-copying older item moves it back to top")
+        check(cb.entries.count == 2 && cb.entries[0].text == "hello world" && cb.entries[0].sourceAppName == "Notes", "Clipboard deduplicates and refreshes metadata")
+        check(cb.search(query: "safari").count == 1 && cb.search(query: "hello").count == 1, "Clipboard search matches text and source app")
+
+        let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
+        check(decodedLegacy.menuBarMode == .hidden && decodedLegacy.launcher == LauncherConfig(), "Legacy AppConfig JSON decodes cleanly with default LauncherConfig")
+        check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
+        check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
+        check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
+
+        check(LauncherPathUtilities.abbreviatePath("/Users/alice/Documents", homeDirectory: "/Users/alice") == "~/Documents", "abbreviatePath collapses home directory prefix")
+        check(LauncherPathUtilities.abbreviatePath("/Users/alice", homeDirectory: "/Users/alice") == "~", "abbreviatePath collapses exact home directory")
+        check(SpotlightQueryHelper.escapeQueryLiteral("foo*bar'baz\"") == #"foo\*bar\'baz\""#, "escapeQueryLiteral escapes Spotlight wildcards and quotes")
+        check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/node_modules/pkg/index.js"), "isNoisyPath filters node_modules")
+        check(!SpotlightQueryHelper.isNoisyPath("/Users/alice/Documents/notes.md"), "isNoisyPath keeps normal user paths")
+        let exactRank = SpotlightQueryHelper.rankFileHit(name: "README.md", path: "/Users/alice/README.md", isDirectory: false, lowerTerm: "readme.md")
+        let deepRank = SpotlightQueryHelper.rankFileHit(name: "my_readme.md", path: "/Users/alice/a/b/c/d/my_readme.md", isDirectory: false, lowerTerm: "readme.md")
+        check(exactRank > deepRank, "rankFileHit prefers exact & shallow matches")
+    }
+
+    // 9. NotesCore: hashtag parser, backward-compatible snapshot decoding, archive/trash/label scopes, NotesDocument
+    do {
+        let mdText = """
+        # 前提
+        これは C# と https://example.com#top の話。
+        #AI と #Prompt、さらに #医療。
+        """
+        check(NoteTagParser.extractTags(from: mdText) == ["AI", "Prompt", "医療"], "NoteTagParser extracts #tags while ignoring Markdown headings, C#, and URL fragments")
+
+        let quick = NoteTagParser.parseQuickNote("牛乳を買う #買い物 #今日")
+        check(quick.body == "牛乳を買う" && quick.tags == ["買い物", "今日"], "parseQuickNote extracts tags and cleans trailing hashtags from body")
+        let tagOnly = NoteTagParser.parseQuickNote("#買い物")
+        check(tagOnly.body == "#買い物" && tagOnly.tags == ["買い物"], "parseQuickNote preserves body when input is only hashtags")
+        check(NoteTagParser.trailingTagPrefix(in: "メモ #Pr") == "Pr", "trailingTagPrefix detects live hashtag prefix")
+        check(NoteTagParser.trailingTagPrefix(in: "メモ #") == "", "trailingTagPrefix detects bare '#' trigger")
+        check(NoteTagParser.trailingTagPrefix(in: "メモ # ") == nil, "trailingTagPrefix ignores '# ' with space")
+
+        let legacyNoteJSON = #"""
+        [
+          {
+            "id": "11111111-1111-1111-1111-111111111111",
+            "title": "買い物",
+            "body": "牛乳と卵",
+            "color": "yellow",
+            "isPinned": true,
+            "isFloating": false,
+            "updatedAt": "2026-12-22T10:00:00Z"
+          },
+          {
+            "id": "22222222-2222-2222-2222-222222222222",
+            "title": "",
+            "body": "未知カラーテスト",
+            "color": "future_color_v9",
+            "isPinned": false,
+            "isFloating": true,
+            "updatedAt": "2026-12-23T01:00:00Z"
+          }
+        ]
+        """#.data(using: .utf8)!
+        let decodedSnapshot = try NotesSnapshot.decodeFlexible(from: legacyNoteJSON)
+        check(decodedSnapshot.notes.count == 2, "NotesSnapshot decodes legacy v1 notes.json array")
+        check(decodedSnapshot.notes[0].createdAt == decodedSnapshot.notes[0].updatedAt, "Missing createdAt defaults to updatedAt")
+        check(decodedSnapshot.notes[1].color == .neutral, "Unknown NoteColor rawValue safely falls back to .neutral")
+        check(decodedSnapshot.notes[0].plainTextForClipboard == "買い物\n\n牛乳と卵", "plainTextForClipboard joins title and body")
+        check(decodedSnapshot.notes[1].plainTextForClipboard == "未知カラーテスト", "plainTextForClipboard omits empty title")
+
+        let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t2 = t1.addingTimeInterval(600)
+        let t3 = t1.addingTimeInterval(1200)
+        let notes = [
+            NoteItem(title: "Old Pin", body: "alpha", color: .yellow, labels: ["AI"], isPinned: true, isFloating: false, updatedAt: t1),
+            NoteItem(title: "New Pin", body: "beta", color: .blue, labels: ["AI", "Prompt"], isPinned: true, isFloating: true, updatedAt: t3),
+            NoteItem(title: "Other A", body: "alpha item", color: .neutral, labels: ["Link"], isPinned: false, isFloating: false, updatedAt: t2),
+            NoteItem(title: "Archived AI", body: "old research", color: .green, labels: ["AI"], isPinned: false, isFloating: false, isArchived: true, updatedAt: t2),
+            NoteItem(title: "Trashed Note", body: "delete me", color: .yellow, labels: ["AI"], isPinned: false, isFloating: false, isArchived: false, trashedAt: t3, updatedAt: t1)
+        ]
+
+        let mainScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .notes)
+        check(mainScope.pinned.map(\.title) == ["New Pin", "Old Pin"], "Notes scope sorts pinned newest-first and excludes archive/trash")
+        check(mainScope.others.map(\.title) == ["Other A"], "Notes scope excludes archived and trashed notes")
+
+        let labelAI = NoteQueryEngine.filterAndPartition(notes: notes, scope: .label("ai"))
+        check(labelAI.pinned.count == 2 && labelAI.archived.map(\.title) == ["Archived AI"] && labelAI.totalCount == 3, "Label scope matches case-insensitively, partitions archived separately, and excludes trash")
+
+        let archiveScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .archive)
+        check(archiveScope.others.map(\.title) == ["Archived AI"], "Archive scope shows only archived non-trashed notes")
+
+        let trashScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .trash)
+        check(trashScope.others.map(\.title) == ["Trashed Note"], "Trash scope shows only trashed notes")
+
+        let tagSearch = NoteQueryEngine.filterAndPartition(notes: notes, scope: .notes, searchText: "#prompt")
+        check(tagSearch.pinned.map(\.title) == ["New Pin"] && tagSearch.totalCount == 1, "Search supports '#label' matching")
+
+        let floatingScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .floating)
+        check(floatingScope.others.map(\.title) == ["New Pin"], "Floating scope shows active floating notes only")
+
+        let yellowScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .color(.yellow))
+        check(yellowScope.pinned.map(\.title) == ["Old Pin"] && yellowScope.totalCount == 1, "Color scope filters non-trashed notes by color")
+
+        let greenScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .color(.green))
+        check(greenScope.archived.map(\.title) == ["Archived AI"] && greenScope.totalCount == 1, "Color scope places archived matching notes in archived section")
+
+        check(NoteTagParser.strippingTrailingTagPrefix(from: "メモ #Pr") == "メモ", "strippingTrailingTagPrefix removes trailing hashtag token")
+        check(NoteTagParser.strippingTrailingTagPrefix(from: "メモ 通常") == "メモ 通常", "strippingTrailingTagPrefix leaves non-tag text untouched")
+        check(NoteTagParser.deduplicatedLabels(["#AI", "ai", "Prompt", " "]) == ["AI", "Prompt"], "deduplicatedLabels normalizes and deduplicates case-insensitively")
+
+        var doc = NotesDocument()
+        let created = doc.createNote(title: "議事録", body: "決定事項 #Work", color: .blue, labels: ["work", "Project"], isPinned: true, now: t1)
+        check(doc.activeNotesCount == 1 && doc.allLabels == ["Project", "work"], "NotesDocument registers canonical labels on createNote")
+        check(doc.syncInlineHashtags(for: created.id) == false, "syncInlineHashtags avoids duplicate case-insensitive label")
+        check(doc.renameLabel(from: "work", to: "仕事") && doc.note(id: created.id)?.labels == ["仕事", "Project"], "NotesDocument renames labels across managed list and notes")
+        let archOutcome = doc.toggleArchive(id: created.id)
+        check(archOutcome?.archiving == true && doc.archivedCount == 1 && doc.note(id: created.id)?.isPinned == false, "Archiving unpins and updates archivedCount")
+        let trashedPrev = doc.moveToTrash(id: created.id, now: t2)
+        check(trashedPrev != nil && doc.trashedCount == 1 && doc.restoreFromTrash(id: created.id) && doc.trashedCount == 0, "Trash and restore lifecycle preserves note state")
+    }
+}
