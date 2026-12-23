@@ -577,6 +577,21 @@ do {
 
     let greenScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .color(.green))
     check(greenScope.archived.map(\.title) == ["Archived AI"] && greenScope.totalCount == 1, "Color scope places archived matching notes in archived section")
+
+    // NotesDocument domain engine & trailing tag stripping
+    check(NoteTagParser.strippingTrailingTagPrefix(from: "メモ #Pr") == "メモ", "strippingTrailingTagPrefix removes trailing hashtag token")
+    check(NoteTagParser.strippingTrailingTagPrefix(from: "メモ 通常") == "メモ 通常", "strippingTrailingTagPrefix leaves non-tag text untouched")
+    check(NoteTagParser.deduplicatedLabels(["#AI", "ai", "Prompt", " "]) == ["AI", "Prompt"], "deduplicatedLabels normalizes and deduplicates case-insensitively")
+
+    var doc = NotesDocument()
+    let created = doc.createNote(title: "議事録", body: "決定事項 #Work", color: .blue, labels: ["work", "Project"], isPinned: true, now: t1)
+    check(doc.activeNotesCount == 1 && doc.allLabels == ["Project", "work"], "NotesDocument registers canonical labels on createNote")
+    check(doc.syncInlineHashtags(for: created.id) == false, "syncInlineHashtags avoids duplicate case-insensitive label")
+    check(doc.renameLabel(from: "work", to: "仕事") && doc.note(id: created.id)?.labels == ["仕事", "Project"], "NotesDocument renames labels across managed list and notes")
+    let archOutcome = doc.toggleArchive(id: created.id)
+    check(archOutcome?.archiving == true && doc.archivedCount == 1 && doc.note(id: created.id)?.isPinned == false, "Archiving unpins and updates archivedCount")
+    let trashedPrev = doc.moveToTrash(id: created.id, now: t2)
+    check(trashedPrev != nil && doc.trashedCount == 1 && doc.restoreFromTrash(id: created.id) && doc.trashedCount == 0, "Trash and restore lifecycle preserves note state")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")
