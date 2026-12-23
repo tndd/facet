@@ -111,13 +111,8 @@ final class ClipboardMonitor {
         }
     }
 
-    /// Writes the chosen entry back to the system pasteboard and optionally triggers Cmd+V in the target app.
-    func copyAndOptionallyPaste(
-        _ entry: ClipboardEntry,
-        autoPaste: Bool,
-        targetApp: NSRunningApplication?,
-        actions: SystemActions
-    ) {
+    /// Writes the chosen entry back to the system pasteboard without pasting.
+    func copyOnly(_ entry: ClipboardEntry) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(entry.text, forType: .string)
@@ -130,6 +125,16 @@ final class ClipboardMonitor {
             sourceBundleID: entry.sourceBundleID
         )
         onChanged?()
+    }
+
+    /// Writes the chosen entry back to the system pasteboard and optionally triggers Cmd+V in the target app.
+    func copyAndOptionallyPaste(
+        _ entry: ClipboardEntry,
+        autoPaste: Bool,
+        targetApp: NSRunningApplication?,
+        actions: SystemActions
+    ) {
+        copyOnly(entry)
 
         if let targetApp, targetApp.bundleIdentifier != Bundle.main.bundleIdentifier {
             targetApp.activate()

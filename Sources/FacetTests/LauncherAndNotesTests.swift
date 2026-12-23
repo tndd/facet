@@ -78,6 +78,7 @@ func runLauncherAndNotesTests() throws {
         check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
         check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
         check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
+        check(decodedLegacy.launcher.autoPasteClipboard == false, "Default autoPasteClipboard is false (copy-only)")
 
         check(LauncherPathUtilities.abbreviatePath("/Users/alice/Documents", homeDirectory: "/Users/alice") == "~/Documents", "abbreviatePath collapses home directory prefix")
         check(LauncherPathUtilities.abbreviatePath("/Users/alice", homeDirectory: "/Users/alice") == "~", "abbreviatePath collapses exact home directory")
