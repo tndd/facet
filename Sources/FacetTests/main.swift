@@ -430,12 +430,14 @@ do {
     check(qCb.mode == .clipboard && qCb.term == "token" && qCb.explicitPrefix, "Leading 'cb ' enters clipboard mode")
     let qCbOnly = ParsedLauncherQuery.parse("cb")
     check(qCbOnly.mode == .clipboard && qCbOnly.term == "" && qCbOnly.explicitPrefix, "Bare 'cb' enters clipboard mode")
-    let qNote = ParsedLauncherQuery.parse("n buy milk")
-    check(qNote.mode == .note && qNote.term == "buy milk" && qNote.explicitPrefix, "Leading 'n ' enters note mode preserving body")
-    let qNoteEmpty = ParsedLauncherQuery.parse("n ")
-    check(qNoteEmpty.mode == .note && qNoteEmpty.term == "" && qNoteEmpty.explicitPrefix, "Bare 'n ' enters note mode with empty body")
-    let qNoteWord = ParsedLauncherQuery.parse("notes")
-    check(qNoteWord.mode == .all && qNoteWord.term == "notes", "Word starting with 'n' without space stays in .all mode")
+    let qNote = ParsedLauncherQuery.parse("k buy milk")
+    check(qNote.mode == .note && qNote.term == "buy milk" && qNote.explicitPrefix, "Leading 'k ' enters note mode preserving body")
+    let qNoteEmpty = ParsedLauncherQuery.parse("k ")
+    check(qNoteEmpty.mode == .note && qNoteEmpty.term == "" && qNoteEmpty.explicitPrefix, "Bare 'k ' enters note mode with empty body")
+    let qKeepWord = ParsedLauncherQuery.parse("keep")
+    check(qKeepWord.mode == .all && qKeepWord.term == "keep", "Word 'keep' without space after k stays in .all mode")
+    let qOldN = ParsedLauncherQuery.parse("n notes")
+    check(qOldN.mode == .all && qOldN.term == "n notes", "Former 'n ' prefix no longer conflicts with Notes search")
 
     // Fuzzy matcher ranking
     let sExact = FuzzyMatcher.score(query: "Safari", target: "Safari") ?? -1
@@ -491,9 +493,25 @@ do {
     check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
 }
 
-// 9. NotesCore: backward-compatible JSON decoding, color fallback, single-pass filtering & partitioning
+// 9. NotesCore: hashtag parser, backward-compatible snapshot decoding, archive/trash/label scopes
 do {
-    // Legacy NoteItem JSON without createdAt + unknown future color falls back gracefully
+    // Hashtag parser (ignores Markdown `# Heading`, `C#`, URL fragments)
+    let mdText = """
+    # 前提
+    これは C# と https://example.com#top の話。
+    #AI と #Prompt、さらに #医療。
+    """
+    check(NoteTagParser.extractTags(from: mdText) == ["AI", "Prompt", "医療"], "NoteTagParser extracts #tags while ignoring Markdown headings, C#, and URL fragments")
+
+    let quick = NoteTagParser.parseQuickNote("牛乳を買う #買い物 #今日")
+    check(quick.body == "牛乳を買う" && quick.tags == ["買い物", "今日"], "parseQuickNote extracts tags and cleans trailing hashtags from body")
+    let tagOnly = NoteTagParser.parseQuickNote("#買い物")
+    check(tagOnly.body == "#買い物" && tagOnly.tags == ["買い物"], "parseQuickNote preserves body when input is only hashtags")
+    check(NoteTagParser.trailingTagPrefix(in: "メモ #Pr") == "Pr", "trailingTagPrefix detects live hashtag prefix")
+    check(NoteTagParser.trailingTagPrefix(in: "メモ #") == "", "trailingTagPrefix detects bare '#' trigger")
+    check(NoteTagParser.trailingTagPrefix(in: "メモ # ") == nil, "trailingTagPrefix ignores '# ' with space")
+
+    // Legacy v1 [NoteItem] JSON decodes seamlessly via NotesSnapshot.decodeFlexible
     let legacyNoteJSON = #"""
     [
       {
@@ -516,38 +534,43 @@ do {
       }
     ]
     """#.data(using: .utf8)!
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    let decodedNotes = try decoder.decode([NoteItem].self, from: legacyNoteJSON)
-    check(decodedNotes.count == 2, "NotesCore decodes legacy notes.json array")
-    check(decodedNotes[0].createdAt == decodedNotes[0].updatedAt, "Missing createdAt defaults to updatedAt")
-    check(decodedNotes[1].color == .neutral, "Unknown NoteColor rawValue safely falls back to .neutral")
-    check(decodedNotes[0].plainTextForClipboard == "買い物\n\n牛乳と卵", "plainTextForClipboard joins title and body")
-    check(decodedNotes[1].plainTextForClipboard == "未知カラーテスト", "plainTextForClipboard omits empty title")
+    let decodedSnapshot = try NotesSnapshot.decodeFlexible(from: legacyNoteJSON)
+    check(decodedSnapshot.notes.count == 2, "NotesSnapshot decodes legacy v1 notes.json array")
+    check(decodedSnapshot.notes[0].createdAt == decodedSnapshot.notes[0].updatedAt, "Missing createdAt defaults to updatedAt")
+    check(decodedSnapshot.notes[1].color == .neutral, "Unknown NoteColor rawValue safely falls back to .neutral")
+    check(decodedSnapshot.notes[0].plainTextForClipboard == "買い物\n\n牛乳と卵", "plainTextForClipboard joins title and body")
+    check(decodedSnapshot.notes[1].plainTextForClipboard == "未知カラーテスト", "plainTextForClipboard omits empty title")
 
-    // Single-pass filter & partition engine
+    // Single-pass filter & partition engine across Notes / Label / Archive / Trash / Floating scopes
     let t1 = Date(timeIntervalSince1970: 1_800_000_000)
     let t2 = t1.addingTimeInterval(600)
     let t3 = t1.addingTimeInterval(1200)
     let notes = [
-        NoteItem(title: "Old Pin", body: "alpha", color: .yellow, isPinned: true, isFloating: false, updatedAt: t1),
-        NoteItem(title: "New Pin", body: "beta", color: .blue, isPinned: true, isFloating: true, updatedAt: t3),
-        NoteItem(title: "Other A", body: "alpha item", color: .neutral, isPinned: false, isFloating: false, updatedAt: t2),
-        NoteItem(title: "Other B", body: "gamma", color: .yellow, isPinned: false, isFloating: true, updatedAt: t1)
+        NoteItem(title: "Old Pin", body: "alpha", color: .yellow, labels: ["AI"], isPinned: true, isFloating: false, updatedAt: t1),
+        NoteItem(title: "New Pin", body: "beta", color: .blue, labels: ["AI", "Prompt"], isPinned: true, isFloating: true, updatedAt: t3),
+        NoteItem(title: "Other A", body: "alpha item", color: .neutral, labels: ["Link"], isPinned: false, isFloating: false, updatedAt: t2),
+        NoteItem(title: "Archived AI", body: "old research", color: .green, labels: ["AI"], isPinned: false, isFloating: false, isArchived: true, updatedAt: t2),
+        NoteItem(title: "Trashed Note", body: "delete me", color: .yellow, labels: ["AI"], isPinned: false, isFloating: false, isArchived: false, trashedAt: t3, updatedAt: t1)
     ]
 
-    let all = NoteQueryEngine.filterAndPartition(notes: notes)
-    check(all.pinned.map(\.title) == ["New Pin", "Old Pin"], "Pinned notes sorted newest-first")
-    check(all.others.map(\.title) == ["Other A", "Other B"], "Other notes sorted newest-first")
+    let mainScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .notes)
+    check(mainScope.pinned.map(\.title) == ["New Pin", "Old Pin"], "Notes scope sorts pinned newest-first and excludes archive/trash")
+    check(mainScope.others.map(\.title) == ["Other A"], "Notes scope excludes archived and trashed notes")
 
-    let searchAlpha = NoteQueryEngine.filterAndPartition(notes: notes, searchText: "ALPHA")
-    check(searchAlpha.pinned.count == 1 && searchAlpha.others.count == 1 && searchAlpha.totalCount == 2, "Case-insensitive search matches title and body across pinned/others")
+    let labelAI = NoteQueryEngine.filterAndPartition(notes: notes, scope: .label("ai"))
+    check(labelAI.pinned.count == 2 && labelAI.archived.map(\.title) == ["Archived AI"] && labelAI.totalCount == 3, "Label scope matches case-insensitively, partitions archived separately, and excludes trash")
 
-    let yellowOnly = NoteQueryEngine.filterAndPartition(notes: notes, colorFilter: .yellow)
-    check(yellowOnly.pinned.count == 1 && yellowOnly.others.count == 1, "Color filter narrows both sections accurately")
+    let archiveScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .archive)
+    check(archiveScope.others.map(\.title) == ["Archived AI"], "Archive scope shows only archived non-trashed notes")
 
-    let floatingOnly = NoteQueryEngine.filterAndPartition(notes: notes, floatingOnly: true)
-    check(floatingOnly.pinned.map(\.title) == ["New Pin"] && floatingOnly.others.map(\.title) == ["Other B"], "Floating-only filter keeps only floating notes")
+    let trashScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .trash)
+    check(trashScope.others.map(\.title) == ["Trashed Note"], "Trash scope shows only trashed notes")
+
+    let tagSearch = NoteQueryEngine.filterAndPartition(notes: notes, scope: .notes, searchText: "#prompt")
+    check(tagSearch.pinned.map(\.title) == ["New Pin"] && tagSearch.totalCount == 1, "Search supports '#label' matching")
+
+    let floatingScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .floating)
+    check(floatingScope.others.map(\.title) == ["New Pin"], "Floating scope shows active floating notes only")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")
