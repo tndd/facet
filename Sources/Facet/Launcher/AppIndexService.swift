@@ -55,24 +55,33 @@ final class AppIndexService {
     }
 
     func start(includeSystemSettings: Bool) {
-        self.includeSystemSettings = includeSystemSettings
-        setupDirectoryWatchers()
-        scheduleRescan(delay: 0)
+        scanQueue.async { [weak self] in
+            guard let self else { return }
+            self.includeSystemSettings = includeSystemSettings
+            self.setupDirectoryWatchersOnQueue()
+            self.scheduleRescanOnQueue(delay: 0)
+        }
     }
 
     func update(includeSystemSettings: Bool) {
-        guard self.includeSystemSettings != includeSystemSettings else { return }
-        self.includeSystemSettings = includeSystemSettings
-        scheduleRescan(delay: 0.05)
+        scanQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.includeSystemSettings != includeSystemSettings else { return }
+            self.includeSystemSettings = includeSystemSettings
+            self.scheduleRescanOnQueue(delay: 0.05)
+        }
     }
 
     func stop() {
-        rescanWorkItem?.cancel()
-        rescanWorkItem = nil
-        for source in watchers {
-            source.cancel()
+        scanQueue.async { [weak self] in
+            guard let self else { return }
+            self.rescanWorkItem?.cancel()
+            self.rescanWorkItem = nil
+            for source in self.watchers {
+                source.cancel()
+            }
+            self.watchers.removeAll()
         }
-        watchers.removeAll()
         iconCache.removeAllObjects()
     }
 
@@ -96,7 +105,7 @@ final class AppIndexService {
 
     // MARK: - kqueue Directory Watchers (0% idle CPU)
 
-    private func setupDirectoryWatchers() {
+    private func setupDirectoryWatchersOnQueue() {
         guard watchers.isEmpty else { return }
         let userApps = (NSHomeDirectory() as NSString).appendingPathComponent("Applications")
         let watchedDirs = ["/Applications", userApps]
@@ -110,7 +119,7 @@ final class AppIndexService {
                 queue: scanQueue
             )
             source.setEventHandler { [weak self] in
-                self?.scheduleRescan(delay: 1.2)
+                self?.scheduleRescanOnQueue(delay: 1.2)
             }
             source.setCancelHandler {
                 close(fd)
@@ -120,28 +129,25 @@ final class AppIndexService {
         }
     }
 
-    private func scheduleRescan(delay: TimeInterval) {
-        scanQueue.async { [weak self] in
+    private func scheduleRescanOnQueue(delay: TimeInterval) {
+        rescanWorkItem?.cancel()
+        let includeSettings = includeSystemSettings
+        let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.rescanWorkItem?.cancel()
-            let includeSettings = self.includeSystemSettings
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                let scanned = Self.scanAll(includeSystemSettings: includeSettings)
-                self.lock.lock()
-                self.items = scanned
-                self.lock.unlock()
-                let count = scanned.count
-                DispatchQueue.main.async {
-                    self.onIndexUpdated?(count)
-                }
+            let scanned = Self.scanAll(includeSystemSettings: includeSettings)
+            self.lock.lock()
+            self.items = scanned
+            self.lock.unlock()
+            let count = scanned.count
+            DispatchQueue.main.async {
+                self.onIndexUpdated?(count)
             }
-            self.rescanWorkItem = work
-            if delay <= 0 {
-                self.scanQueue.async(execute: work)
-            } else {
-                self.scanQueue.asyncAfter(deadline: .now() + delay, execute: work)
-            }
+        }
+        rescanWorkItem = work
+        if delay <= 0 {
+            scanQueue.async(execute: work)
+        } else {
+            scanQueue.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 
