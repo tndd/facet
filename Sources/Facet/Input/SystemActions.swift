@@ -15,17 +15,12 @@ final class SystemActions {
     private typealias SLSSetAppearanceFn = @convention(c) (Bool) -> Void
     private typealias SACLockScreenFn = @convention(c) () -> Void
 
-    private lazy var skyLightHandle: UnsafeMutableRawPointer? = {
-        dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
-    }()
+    private let spaceSwitchQueue = DispatchQueue(label: "facet.actions.spaceSwitch", qos: .userInteractive)
 
-    private lazy var loginHandle: UnsafeMutableRawPointer? = {
-        dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY)
-    }()
-
-    private lazy var coreBrightnessHandle: UnsafeMutableRawPointer? = {
-        dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY)
-    }()
+    // Thread-safe static dlopen handles (initialized once via dispatch_once semantics)
+    private static let skyLightHandle: UnsafeMutableRawPointer? = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+    private static let loginHandle: UnsafeMutableRawPointer? = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY)
+    private static let coreBrightnessHandle: UnsafeMutableRawPointer? = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY)
 
     func perform(_ action: CuratedAction) {
         switch action {
@@ -68,7 +63,7 @@ final class SystemActions {
 
     // MARK: - Appearance (Light / Dark Mode)
     private func toggleSystemAppearance() {
-        if let handle = skyLightHandle,
+        if let handle = Self.skyLightHandle,
            let getSym = dlsym(handle, "SLSGetAppearanceThemeLegacy"),
            let setSym = dlsym(handle, "SLSSetAppearanceThemeLegacy") {
             let getTheme = unsafeBitCast(getSym, to: SLSGetAppearanceFn.self)
@@ -90,7 +85,7 @@ final class SystemActions {
     // MARK: - Keyboard Backlight
     private func adjustKeyboardBacklight(delta: Float, fallbackKeyType: Int) {
         // Prefer CoreBrightness KeyboardBrightnessClient on Apple Silicon macOS 14/15
-        if coreBrightnessHandle != nil,
+        if Self.coreBrightnessHandle != nil,
            let cls = NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type {
             let client = cls.init()
             let getSel = NSSelectorFromString("brightnessForKeyboard:")
@@ -141,7 +136,7 @@ final class SystemActions {
     }
 
     private func lockScreen() {
-        if let handle = loginHandle, let sym = dlsym(handle, "SACLockScreenImmediate") {
+        if let handle = Self.loginHandle, let sym = dlsym(handle, "SACLockScreenImmediate") {
             let fn = unsafeBitCast(sym, to: SACLockScreenFn.self)
             fn()
             return
@@ -153,7 +148,7 @@ final class SystemActions {
     /// Explicitly pulses Ctrl + Arrow with hardware arrow flags (.maskControl | .maskSecondaryFn | .maskNumericPad)
     /// so macOS Dock / WindowServer Symbolic HotKeys (79/81) trigger reliably across all apps.
     private func switchSpace(directionKeyCode: CGKeyCode) {
-        DispatchQueue.global(qos: .userInteractive).async {
+        spaceSwitchQueue.async {
             let src = CGEventSource(stateID: .hidSystemState)
             let arrowFlags: CGEventFlags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
             guard let ctrlDown = CGEvent(keyboardEventSource: src, virtualKey: 59, keyDown: true),
