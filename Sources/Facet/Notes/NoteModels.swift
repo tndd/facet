@@ -1,36 +1,22 @@
 import SwiftUI
 import Foundation
 import Combine
+import FacetCore
 
-enum NoteColor: String, Codable, CaseIterable, Identifiable, Sendable {
-    case neutral
-    case yellow
-    case green
-    case blue
-    case pink
-    case purple
+// MARK: - Refined Google Keep-Inspired Palette (Light & Dark)
 
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .neutral: return "標準"
-        case .yellow:  return "イエロー"
-        case .green:   return "グリーン"
-        case .blue:    return "ブルー"
-        case .pink:    return "ピンク"
-        case .purple:  return "パープル"
-        }
-    }
-
-    var dotColor: Color {
+extension NoteColor {
+    /// Saturated swatch dot used in color pickers and filter pills.
+    var swatchColor: Color {
         switch self {
         case .neutral: return Color(nsColor: .tertiaryLabelColor)
-        case .yellow:  return Color(red: 0.96, green: 0.78, blue: 0.24)
-        case .green:   return Color(red: 0.34, green: 0.76, blue: 0.44)
-        case .blue:    return Color(red: 0.35, green: 0.64, blue: 0.96)
-        case .pink:    return Color(red: 0.94, green: 0.45, blue: 0.60)
-        case .purple:  return Color(red: 0.68, green: 0.48, blue: 0.92)
+        case .coral:   return Color(red: 0.93, green: 0.44, blue: 0.36)
+        case .yellow:  return Color(red: 0.95, green: 0.76, blue: 0.20)
+        case .green:   return Color(red: 0.33, green: 0.74, blue: 0.43)
+        case .teal:    return Color(red: 0.22, green: 0.72, blue: 0.70)
+        case .blue:    return Color(red: 0.34, green: 0.62, blue: 0.96)
+        case .purple:  return Color(red: 0.65, green: 0.46, blue: 0.92)
+        case .pink:    return Color(red: 0.92, green: 0.44, blue: 0.62)
         }
     }
 
@@ -38,51 +24,69 @@ enum NoteColor: String, Codable, CaseIterable, Identifiable, Sendable {
         let isDark = scheme == .dark
         switch self {
         case .neutral:
-            return isDark ? Color(white: 0.16) : Color.white
+            return isDark ? Color(red: 0.165, green: 0.169, blue: 0.184) : Color.white
+        case .coral:
+            return isDark ? Color(red: 0.255, green: 0.153, blue: 0.145) : Color(red: 0.992, green: 0.914, blue: 0.898)
         case .yellow:
-            return isDark ? Color(red: 0.28, green: 0.24, blue: 0.11) : Color(red: 1.00, green: 0.97, blue: 0.80)
+            return isDark ? Color(red: 0.239, green: 0.212, blue: 0.118) : Color(red: 1.000, green: 0.969, blue: 0.824)
         case .green:
-            return isDark ? Color(red: 0.12, green: 0.24, blue: 0.16) : Color(red: 0.88, green: 0.97, blue: 0.90)
+            return isDark ? Color(red: 0.133, green: 0.216, blue: 0.157) : Color(red: 0.898, green: 0.965, blue: 0.906)
+        case .teal:
+            return isDark ? Color(red: 0.118, green: 0.216, blue: 0.224) : Color(red: 0.886, green: 0.965, blue: 0.961)
         case .blue:
-            return isDark ? Color(red: 0.12, green: 0.20, blue: 0.30) : Color(red: 0.87, green: 0.94, blue: 1.00)
-        case .pink:
-            return isDark ? Color(red: 0.29, green: 0.14, blue: 0.20) : Color(red: 1.00, green: 0.90, blue: 0.93)
+            return isDark ? Color(red: 0.129, green: 0.188, blue: 0.263) : Color(red: 0.894, green: 0.945, blue: 0.996)
         case .purple:
-            return isDark ? Color(red: 0.22, green: 0.15, blue: 0.30) : Color(red: 0.94, green: 0.90, blue: 1.00)
+            return isDark ? Color(red: 0.192, green: 0.153, blue: 0.263) : Color(red: 0.941, green: 0.914, blue: 0.992)
+        case .pink:
+            return isDark ? Color(red: 0.247, green: 0.149, blue: 0.196) : Color(red: 0.992, green: 0.910, blue: 0.945)
         }
     }
 
-    func cardBorder(for scheme: ColorScheme) -> Color {
+    func cardBorder(for scheme: ColorScheme, isHovered: Bool = false, isEmphasized: Bool = false) -> Color {
         let isDark = scheme == .dark
         switch self {
         case .neutral:
-            return isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)
+            if isEmphasized {
+                return Color.accentColor.opacity(isDark ? 0.65 : 0.55)
+            }
+            if isHovered {
+                return isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
+            }
+            return isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.085)
         default:
-            return dotColor.opacity(isDark ? 0.38 : 0.42)
+            let alpha: Double
+            if isEmphasized {
+                alpha = isDark ? 0.70 : 0.65
+            } else if isHovered {
+                alpha = isDark ? 0.52 : 0.50
+            } else {
+                alpha = isDark ? 0.28 : 0.30
+            }
+            return swatchColor.opacity(alpha)
         }
     }
-}
 
-struct NoteItem: Identifiable, Codable, Equatable, Sendable {
-    var id: UUID = UUID()
-    var title: String = ""
-    var body: String = ""
-    var color: NoteColor = .neutral
-    var isPinned: Bool = false
-    var isFloating: Bool = false
-    var updatedAt: Date = Date()
+    static func boardCanvasBackground(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.118, green: 0.122, blue: 0.133)
+            : Color(red: 0.965, green: 0.969, blue: 0.976)
+    }
 
-    var isEmpty: Bool {
-        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    static func toolbarSurface(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.137, green: 0.141, blue: 0.155)
+            : Color(red: 0.985, green: 0.987, blue: 0.992)
     }
 }
+
+// MARK: - NoteStore
 
 @MainActor
 final class NoteStore: ObservableObject {
     @Published private(set) var notes: [NoteItem] = []
 
     let storageDirectoryURL: URL
+    var storageFileURL: URL { fileURL }
     private let fileURL: URL
     private var saveWorkItem: DispatchWorkItem?
 
@@ -95,23 +99,30 @@ final class NoteStore: ObservableObject {
         load()
     }
 
-    var sortedNotes: [NoteItem] {
-        notes.sorted { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            return lhs.updatedAt > rhs.updatedAt
-        }
-    }
-
-    var pinnedNotes: [NoteItem] {
-        sortedNotes.filter(\.isPinned)
-    }
-
-    var otherNotes: [NoteItem] {
-        sortedNotes.filter { !$0.isPinned }
+    var pinnedCount: Int {
+        notes.reduce(0) { $0 + ($1.isPinned ? 1 : 0) }
     }
 
     var floatingNotes: [NoteItem] {
         notes.filter(\.isFloating)
+    }
+
+    var usedColors: [NoteColor] {
+        let present = Set(notes.map(\.color))
+        return NoteColor.allCases.filter { present.contains($0) }
+    }
+
+    func partitionedNotes(
+        searchText: String = "",
+        colorFilter: NoteColor? = nil,
+        floatingOnly: Bool = false
+    ) -> PartitionedNotes {
+        NoteQueryEngine.filterAndPartition(
+            notes: notes,
+            searchText: searchText,
+            colorFilter: colorFilter,
+            floatingOnly: floatingOnly
+        )
     }
 
     func note(id: UUID) -> NoteItem? {
@@ -122,10 +133,11 @@ final class NoteStore: ObservableObject {
     func createNote(
         title: String = "",
         body: String = "",
-        color: NoteColor = .yellow,
+        color: NoteColor = .neutral,
         isPinned: Bool = false,
         isFloating: Bool = false
     ) -> NoteItem {
+        let now = Date()
         let item = NoteItem(
             id: UUID(),
             title: title,
@@ -133,46 +145,66 @@ final class NoteStore: ObservableObject {
             color: color,
             isPinned: isPinned,
             isFloating: isFloating,
-            updatedAt: Date()
+            createdAt: now,
+            updatedAt: now
         )
         notes.insert(item, at: 0)
         scheduleSave()
         return item
     }
 
-    func updateNote(_ id: UUID, mutate: (inout NoteItem) -> Void) {
+    @discardableResult
+    func duplicateNote(id: UUID) -> NoteItem? {
+        guard let original = note(id: id) else { return nil }
+        return createNote(
+            title: original.title,
+            body: original.body,
+            color: original.color,
+            isPinned: original.isPinned,
+            isFloating: false
+        )
+    }
+
+    func updateNote(_ id: UUID, touchUpdatedAt: Bool = true, mutate: (inout NoteItem) -> Void) {
         guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
-        mutate(&notes[idx])
-        notes[idx].updatedAt = Date()
+        var copy = notes[idx]
+        mutate(&copy)
+        guard copy != notes[idx] else { return }
+        if touchUpdatedAt {
+            copy.updatedAt = Date()
+        }
+        notes[idx] = copy
         scheduleSave()
     }
 
     func deleteNote(id: UUID) {
+        let before = notes.count
         notes.removeAll { $0.id == id }
-        scheduleSave()
+        if notes.count != before {
+            scheduleSave()
+        }
     }
 
     func clearAll() {
+        guard !notes.isEmpty else { return }
         notes.removeAll()
         scheduleSave()
     }
 
     func togglePin(id: UUID) {
-        updateNote(id) { $0.isPinned.toggle() }
+        updateNote(id, touchUpdatedAt: false) { $0.isPinned.toggle() }
     }
 
     func toggleFloating(id: UUID) {
-        updateNote(id) { $0.isFloating.toggle() }
+        updateNote(id, touchUpdatedAt: false) { $0.isFloating.toggle() }
     }
 
     func setFloating(id: UUID, _ floating: Bool) {
-        guard let idx = notes.firstIndex(where: { $0.id == id }), notes[idx].isFloating != floating else { return }
-        notes[idx].isFloating = floating
-        scheduleSave()
+        updateNote(id, touchUpdatedAt: false) { $0.isFloating = floating }
     }
 
     func setColor(id: UUID, color: NoteColor) {
-        updateNote(id) { $0.color = color }
+        updateNote(id, touchUpdatedAt: false) { $0.color = color }
     }
 
     func flush() {
@@ -191,6 +223,9 @@ final class NoteStore: ObservableObject {
         if let decoded = try? decoder.decode([NoteItem].self, from: data) {
             notes = decoded
         } else {
+            // Back up unreadable file before starting clean so user data is never silently lost
+            let backupURL = storageDirectoryURL.appendingPathComponent("notes.corrupted-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.copyItem(at: fileURL, to: backupURL)
             notes = []
         }
     }
