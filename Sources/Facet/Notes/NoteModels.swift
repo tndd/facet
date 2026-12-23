@@ -111,12 +111,11 @@ final class NoteStore: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private var toastDismissWorkItem: DispatchWorkItem?
 
-    init(isStaging: Bool) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(isStaging ? "Facet-Staging" : "Facet", isDirectory: true)
+    init(fileURL: URL) {
+        let base = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.storageDirectoryURL = base
-        self.fileURL = base.appendingPathComponent("notes.json")
+        self.fileURL = fileURL
         load()
     }
 

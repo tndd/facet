@@ -35,13 +35,19 @@ private final class NotesBoardWindow: NSWindow {
 @MainActor
 final class NotesBoardWindowController {
     private let store: NoteStore
+    private let defaults: UserDefaults
+    private let frameAutosaveName: String
     private let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
 
-    private static let frameAutosaveName = "FacetNotesBoardWindowV2"
-
-    init(store: NoteStore) {
+    init(
+        store: NoteStore,
+        defaults: UserDefaults = .standard,
+        frameAutosaveName: String = "FacetNotesBoardWindowV2"
+    ) {
         self.store = store
+        self.defaults = defaults
+        self.frameAutosaveName = frameAutosaveName
     }
 
     func owns(_ candidate: NSWindow) -> Bool {
@@ -75,8 +81,8 @@ final class NotesBoardWindowController {
         win.minSize = NSSize(width: 680, height: 460)
         win.isReleasedWhenClosed = false
 
-        let restored = win.setFrameUsingName(Self.frameAutosaveName)
-        win.setFrameAutosaveName(Self.frameAutosaveName)
+        let restored = win.setFrameUsingName(frameAutosaveName)
+        win.setFrameAutosaveName(frameAutosaveName)
         if !restored {
             win.center()
         }
@@ -92,6 +98,7 @@ final class NotesBoardWindowController {
         }
 
         let view = NotesBoardView(store: store, commandBus: commandBus)
+            .defaultAppStorage(defaults)
         win.contentView = NSHostingView(rootView: view)
         self.window = win
         return win

@@ -17,7 +17,12 @@ struct RestorePosition {
         return frames.allSatisfy { $0.minX >= divider.maxX - 1 }
     }
 
+    private let defaults: UserDefaults
     private var boundary: NSStatusItem?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
     private var selected: [CGWindowID: MenuIcon] = [:]
     private var positions: [CGWindowID: RestorePosition] = [:]
     private var originalOrder: [CGWindowID] = []
@@ -33,8 +38,8 @@ struct RestorePosition {
     var isCollapsed: Bool { boundary.map { $0.length > 100 } ?? false }
 
     private var savedKeys: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: "facet.drawer.selectedIdentities") ?? []) }
-        set { UserDefaults.standard.set(newValue.sorted(), forKey: "facet.drawer.selectedIdentities") }
+        get { Set(defaults.stringArray(forKey: "facet.drawer.selectedIdentities") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "facet.drawer.selectedIdentities") }
     }
 
     func items() -> [MenuIcon] {
