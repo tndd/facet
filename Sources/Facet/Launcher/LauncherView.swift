@@ -79,15 +79,6 @@ struct LauncherView: View {
                     .font(.system(size: round(18 * s), weight: .medium))
                     .foregroundStyle(headerAccent)
                     .frame(width: round(24 * s))
-
-                if let badge = modeHeaderBadge {
-                    Text(badge)
-                        .font(.system(size: round(11 * s), weight: .semibold))
-                        .foregroundStyle(headerAccent)
-                        .padding(.horizontal, round(7.5 * s))
-                        .padding(.vertical, round(3 * s))
-                        .background(headerAccent.opacity(0.14), in: Capsule())
-                }
             }
 
             if vm.effectiveMode == .note {
@@ -121,6 +112,16 @@ struct LauncherView: View {
                 .buttonStyle(.plain)
                 .padding(.top, vm.effectiveMode == .note ? round(4 * s) : 0)
             }
+
+            if let badge = modeHeaderBadge {
+                Text(badge)
+                    .font(.system(size: round(11 * s), weight: .semibold))
+                    .foregroundStyle(headerAccent)
+                    .padding(.horizontal, round(8 * s))
+                    .padding(.vertical, round(3.5 * s))
+                    .background(headerAccent.opacity(0.14), in: Capsule())
+                    .fixedSize()
+            }
         }
         .padding(.horizontal, round(16 * s))
         .padding(.vertical, round(13 * s))
@@ -147,13 +148,6 @@ struct LauncherView: View {
             }
 
             HStack(spacing: round(10 * s)) {
-                Text("メモ")
-                    .font(.system(size: round(10.5 * s), weight: .semibold))
-                    .foregroundStyle(headerAccent)
-                    .padding(.horizontal, round(7 * s))
-                    .padding(.vertical, round(2.5 * s))
-                    .background(headerAccent.opacity(0.14), in: Capsule())
-
                 HStack(spacing: round(5 * s)) {
                     ForEach(NoteColor.allCases) { color in
                         let isSelected = vm.quickNoteColor == color
@@ -235,8 +229,8 @@ struct LauncherView: View {
 
     private var modeHeaderBadge: String? {
         switch vm.effectiveMode {
-        case .files:     return "ファイル"
-        case .clipboard: return "履歴"
+        case .files:     return "ドキュメント"
+        case .clipboard: return "クリップボード"
         case .all, .note: return nil
         }
     }
@@ -244,8 +238,8 @@ struct LauncherView: View {
     private var placeholderText: String {
         switch vm.effectiveMode {
         case .all:       return "アプリを検索"
-        case .files:     return "ファイルを検索"
-        case .clipboard: return "履歴を検索"
+        case .files:     return "ドキュメントを検索"
+        case .clipboard: return "クリップボードを検索"
         case .note:      return "メモを入力…（#タグ で分類）"
         }
     }
@@ -382,7 +376,7 @@ struct LauncherView: View {
             Image(systemName: "doc.on.clipboard")
                 .font(.system(size: round(24 * s)))
                 .foregroundStyle(.tertiary)
-            Text(isStoreEmpty ? "クリップボード履歴はまだありません" : "一致する履歴がありません")
+            Text(isStoreEmpty ? "クリップボードはまだ空です" : "一致するクリップボード項目がありません")
                 .font(.system(size: round(13 * s), weight: .medium))
                 .foregroundStyle(.secondary)
             Text("テキストをコピー（⌘C）すると自動でここに蓄積されます")

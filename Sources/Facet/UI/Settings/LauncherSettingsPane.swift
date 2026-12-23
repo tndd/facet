@@ -45,7 +45,7 @@ struct LauncherSettingsPane: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("履歴を開く") {
+                    Button("クリップボードを開く") {
                         state.toggleLauncher(mode: .clipboard)
                     }
                     .controlSize(.small)
@@ -53,7 +53,7 @@ struct LauncherSettingsPane: View {
             } header: {
                 Text("動作確認")
             } footer: {
-                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ即切替できます。")
+                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード、k / m でメモへ即切替できます。")
             }
 
             Section {
