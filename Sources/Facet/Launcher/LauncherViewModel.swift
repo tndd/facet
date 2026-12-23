@@ -345,18 +345,13 @@ final class LauncherViewModel: ObservableObject {
     func recomputeResults() {
         let parsed = ParsedLauncherQuery.parse(query, forcedMode: activeTab == .all ? nil : activeTab)
 
-        // When entering note mode via "k " prefix, promote to sticky .note mode and strip "k " from the field.
-        if activeTab == .all && parsed.mode == .note {
+        // When entering a sub-mode via explicit prefix (" ", "'", "f ", "cb", "cb ", "clip ", "k "),
+        // promote to that sticky mode and strip the prefix cleanly from the search box.
+        if activeTab == .all && parsed.explicitPrefix && parsed.mode != .all {
             isBatchUpdating = true
-            activeTab = .note
+            activeTab = parsed.mode
             query = parsed.term
             isBatchUpdating = false
-            effectiveMode = .note
-            fileSearch.cancel()
-            isSearchingFiles = false
-            results = []
-            selectedIndex = 0
-            return
         }
 
         effectiveMode = parsed.mode
@@ -390,7 +385,22 @@ final class LauncherViewModel: ObservableObject {
                 if term == lastFileQueryTerm {
                     results = Array(cachedFileHits.prefix(maxVisibleResults).map { .file($0) })
                 } else {
-                    triggerSpotlightSearch(term: term, limit: fileLimit)
+                    // Instant 0ms local refinement while Spotlight refreshes in the background
+                    if let cached = fileSearch.cachedResults(for: term) {
+                        cachedFileHits = cached
+                        lastFileQueryTerm = term
+                        isSearchingFiles = false
+                        results = Array(cached.prefix(maxVisibleResults).map { .file($0) })
+                    } else {
+                        if !lastFileQueryTerm.isEmpty && term.lowercased().hasPrefix(lastFileQueryTerm.lowercased()) {
+                            let lower = term.lowercased()
+                            let narrowed = cachedFileHits.filter { $0.name.lowercased().contains(lower) }
+                            if !narrowed.isEmpty {
+                                results = Array(narrowed.prefix(maxVisibleResults).map { .file($0) })
+                            }
+                        }
+                        triggerSpotlightSearch(term: term, limit: fileLimit)
+                    }
                 }
                 clampSelection()
             }
@@ -409,7 +419,7 @@ final class LauncherViewModel: ObservableObject {
         isSearchingFiles = true
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.search(term: term, limit: limit, debounceMs: 90) { [weak self] hits in
+        fileSearch.search(term: term, limit: limit, debounceMs: 15) { [weak self] hits in
             Task { @MainActor in
                 guard let self else { return }
                 guard self.query == expectedQuery, self.activeTab == expectedTab else { return }
