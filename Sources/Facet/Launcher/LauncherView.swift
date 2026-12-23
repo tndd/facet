@@ -16,7 +16,7 @@ struct LauncherView: View {
     private var panelWidth: CGFloat { round(Self.baseWidth * s * CGFloat(vm.widthScale)) }
 
     private var hasBodyContent: Bool {
-        if vm.effectiveMode == .clipboard {
+        if vm.effectiveMode == .clipboard || vm.effectiveMode == .note {
             return true
         }
         return !vm.results.isEmpty
@@ -36,6 +36,8 @@ struct LauncherView: View {
 
                 if vm.effectiveMode == .clipboard {
                     clipboardSplitBody
+                } else if vm.effectiveMode == .note {
+                    noteModeHintBar
                 } else {
                     standardListBody
                 }
@@ -54,22 +56,50 @@ struct LauncherView: View {
         .onAppear {
             searchFocused = true
         }
+        .onChange(of: vm.effectiveMode) { _, _ in
+            searchFocused = true
+            DispatchQueue.main.async {
+                searchFocused = true
+            }
+        }
     }
 
     // MARK: - Search Header
 
     private var searchHeader: some View {
-        HStack(spacing: round(10 * s)) {
-            Image(systemName: headerSymbol)
-                .font(.system(size: round(18 * s), weight: .medium))
-                .foregroundStyle(headerAccent)
-                .frame(width: round(24 * s))
+        HStack(alignment: vm.effectiveMode == .note ? .top : .center, spacing: round(10 * s)) {
+            if vm.effectiveMode == .note {
+                ZStack {
+                    RoundedRectangle(cornerRadius: round(7 * s), style: .continuous)
+                        .fill(headerAccent.opacity(0.16))
+                    Image(systemName: headerSymbol)
+                        .font(.system(size: round(14 * s), weight: .semibold))
+                        .foregroundStyle(headerAccent)
+                }
+                .frame(width: round(26 * s), height: round(26 * s))
+                .padding(.top, round(1 * s))
+            } else {
+                Image(systemName: headerSymbol)
+                    .font(.system(size: round(18 * s), weight: .medium))
+                    .foregroundStyle(headerAccent)
+                    .frame(width: round(24 * s))
+            }
 
-            TextField(placeholderText, text: $vm.query)
-                .textFieldStyle(.plain)
-                .font(.system(size: round(20 * s), weight: .regular))
-                .focused($searchFocused)
-                .disableAutocorrection(true)
+            if vm.effectiveMode == .note {
+                TextField(placeholderText, text: $vm.query, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: round(17 * s), weight: .regular))
+                    .lineLimit(1...10)
+                    .focused($searchFocused)
+                    .disableAutocorrection(true)
+                    .padding(.top, round(1 * s))
+            } else {
+                TextField(placeholderText, text: $vm.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: round(20 * s), weight: .regular))
+                    .focused($searchFocused)
+                    .disableAutocorrection(true)
+            }
 
             if vm.isSearchingFiles {
                 ProgressView()
@@ -84,10 +114,97 @@ struct LauncherView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, vm.effectiveMode == .note ? round(4 * s) : 0)
             }
         }
         .padding(.horizontal, round(16 * s))
         .padding(.vertical, round(13 * s))
+    }
+
+    private var noteModeHintBar: some View {
+        let detectedTags = NoteTagParser.extractTags(from: vm.query)
+        return VStack(alignment: .leading, spacing: round(6 * s)) {
+            if !detectedTags.isEmpty {
+                HStack(spacing: round(5 * s)) {
+                    Image(systemName: "tag")
+                        .font(.system(size: round(9.5 * s), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(detectedTags, id: \.self) { tag in
+                        Text("#\(tag)")
+                            .font(.system(size: round(10 * s), weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.88))
+                            .padding(.horizontal, round(6.5 * s))
+                            .padding(.vertical, round(2 * s))
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                    }
+                    Spacer()
+                }
+            }
+
+            HStack(spacing: round(10 * s)) {
+                Text("メモ")
+                    .font(.system(size: round(10.5 * s), weight: .semibold))
+                    .foregroundStyle(headerAccent)
+                    .padding(.horizontal, round(7 * s))
+                    .padding(.vertical, round(2.5 * s))
+                    .background(headerAccent.opacity(0.14), in: Capsule())
+
+                HStack(spacing: round(5 * s)) {
+                    ForEach(NoteColor.allCases) { color in
+                        let isSelected = vm.quickNoteColor == color
+                        Button {
+                            vm.quickNoteColor = color
+                            searchFocused = true
+                        } label: {
+                            Circle()
+                                .fill(color == .neutral ? Color.primary.opacity(0.22) : color.swatchColor)
+                                .frame(width: round(10 * s), height: round(10 * s))
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            isSelected ? Color.primary.opacity(0.85) : Color.primary.opacity(0.16),
+                                            lineWidth: isSelected ? 1.5 : 0.6
+                                        )
+                                )
+                                .scaleEffect(isSelected ? 1.15 : 1.0)
+                                .frame(width: round(15 * s), height: round(15 * s))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(color.label)
+                    }
+                }
+
+                Spacer(minLength: round(6 * s))
+
+                HStack(spacing: round(8 * s)) {
+                    noteKeyHint(key: "#タグ", label: "分類")
+                    noteKeyHint(key: "↩", label: "保存")
+                    noteKeyHint(key: "⌘↩", label: "改行")
+                    noteKeyHint(key: "Esc", label: "戻る")
+                }
+            }
+        }
+        .padding(.horizontal, round(16 * s))
+        .padding(.vertical, round(8 * s))
+    }
+
+    private func noteKeyHint(key: String, label: String) -> some View {
+        HStack(spacing: round(3.5 * s)) {
+            Text(key)
+                .font(.system(size: round(9.5 * s), weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, round(5 * s))
+                .padding(.vertical, round(1.5 * s))
+                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: round(4 * s), style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: round(4 * s), style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
+            Text(label)
+                .font(.system(size: round(10 * s), weight: .medium))
+                .foregroundStyle(.tertiary)
+        }
     }
 
     private var headerSymbol: String {
@@ -95,6 +212,7 @@ struct LauncherView: View {
         case .all:       return "magnifyingglass"
         case .files:     return "doc.text.magnifyingglass"
         case .clipboard: return "doc.on.clipboard"
+        case .note:      return "square.and.pencil"
         }
     }
 
@@ -103,6 +221,10 @@ struct LauncherView: View {
         case .all:       return .accentColor
         case .files:     return .orange
         case .clipboard: return .teal
+        case .note:
+            return vm.quickNoteColor == .neutral
+                ? Color(red: 0.94, green: 0.72, blue: 0.14)
+                : vm.quickNoteColor.swatchColor
         }
     }
 
@@ -111,6 +233,7 @@ struct LauncherView: View {
         case .all:       return "アプリを検索"
         case .files:     return "ファイルを検索"
         case .clipboard: return "履歴を検索"
+        case .note:      return "メモを入力…（#タグ で分類）"
         }
     }
 
@@ -261,6 +384,7 @@ struct LauncherView: View {
         case .all:       return "magnifyingglass"
         case .files:     return "doc.text.magnifyingglass"
         case .clipboard: return "doc.on.clipboard"
+        case .note:      return "square.and.pencil"
         }
     }
 
@@ -277,6 +401,8 @@ struct LauncherView: View {
             return vm.clipboardMonitor.store.entries.isEmpty
                 ? "クリップボード履歴はまだありません"
                 : "一致する履歴がありません"
+        case .note:
+            return "メモを入力して Return で保存"
         }
     }
 
@@ -285,6 +411,7 @@ struct LauncherView: View {
         case .all:       return "先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ切替"
         case .files:     return "ホーム配下（~/Library 除く）を OS の Spotlight 索引から省電力検索"
         case .clipboard: return "テキストをコピー（⌘C）すると自動でここに蓄積されます"
+        case .note:      return "⌘↩ / ⇧↩ で改行、↩ でそのまま保存して閉じます"
         }
     }
 
@@ -305,18 +432,18 @@ private struct LauncherRowView: View {
     var body: some View {
         HStack(spacing: round(10 * scale)) {
             rowIcon
-                .frame(width: round((compact ? 24 : 30) * scale), height: round((compact ? 24 : 30) * scale))
+                .frame(width: round((compact ? 24 : 32) * scale), height: round((compact ? 24 : 32) * scale))
 
             VStack(alignment: .leading, spacing: round(1.5 * scale)) {
                 Text(item.title)
-                    .font(.system(size: round((compact ? 12.5 : 13.5) * scale), weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: round((compact ? 13 : 15) * scale), weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .white : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text(showRevealInFinder ? "Finder で開く" : item.subtitle)
-                    .font(.system(size: round(10.5 * scale), weight: showRevealInFinder ? .medium : .regular))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.86) : (showRevealInFinder ? accent : Color.secondary))
+                    .font(.system(size: round((compact ? 9.5 : 9.5) * scale), weight: showRevealInFinder ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.80) : (showRevealInFinder ? accent : Color.secondary.opacity(0.82)))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

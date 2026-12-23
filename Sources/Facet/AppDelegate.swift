@@ -206,6 +206,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         clipboardItem.target = self
         menu.addItem(clipboardItem)
 
+        let notesItem = NSMenuItem(
+            title: "メモボードを開く",
+            action: #selector(menuOpenNotesBoard),
+            keyEquivalent: ""
+        )
+        notesItem.target = self
+        menu.addItem(notesItem)
+
         menu.addItem(.separator())
 
         let openItem = NSMenuItem(title: "メニュー・設定を開く…", action: #selector(menuOpenSettings), keyEquivalent: ",")
@@ -261,30 +269,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
+        // Standard Edit menu ensures Cmd+C / V / X / A / Z work reliably across all TextField & TextEditor views
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "編集")
+        editMenu.addItem(withTitle: "取り消す", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "やり直す", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "カット", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
         NSApp.mainMenu = mainMenu
 
         // Local monitor guarantees Cmd+W / Cmd+Q work reliably in .accessory (LSUIElement) windows
-        // and works identically in both EISUU and KANA input modes, strictly gated to when settingsWindow is open.
+        // and works identically in both EISUU and KANA input modes.
         localShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             guard self.state.capturingRuleID == nil else { return event }
-            guard let win = self.settingsWindow, win.isVisible else { return event }
-            let isInSettingsWindow = (event.window === win) || (event.window?.sheetParent === win)
-            guard isInSettingsWindow else { return event }
+            guard let targetWindow = event.window else { return event }
+
+            let isSettings = self.isWindowOrSheet(targetWindow, of: self.settingsWindow)
+            let isAuxiliary = self.state.isClosableAuxiliaryWindow(targetWindow)
+            guard isSettings || isAuxiliary else { return event }
 
             let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
             guard mods == .command else { return event }
 
             let key = event.charactersIgnoringModifiers?.lowercased()
             if key == "w" || event.keyCode == 13 {
-                if let sheet = event.window, sheet.sheetParent === win {
-                    win.endSheet(sheet)
+                if let parent = targetWindow.sheetParent {
+                    parent.endSheet(targetWindow)
                 } else {
-                    win.performClose(nil)
+                    targetWindow.performClose(nil)
                 }
                 return nil
             }
-            if key == "q" || event.keyCode == 12 {
+            if isSettings && (key == "q" || event.keyCode == 12) {
                 NSApp.terminate(nil)
                 return nil
             }
@@ -292,17 +317,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
+    private func isWindowOrSheet(_ candidate: NSWindow, of root: NSWindow?) -> Bool {
+        guard let root, root.isVisible else { return false }
+        return candidate === root || candidate.sheetParent === root
+    }
+
     private var isSettingsWindowFocused: Bool {
-        guard let win = settingsWindow, win.isVisible else { return false }
-        return NSApp.keyWindow === win || NSApp.keyWindow?.sheetParent === win
+        guard let keyWin = NSApp.keyWindow else { return false }
+        return isWindowOrSheet(keyWin, of: settingsWindow)
     }
 
     @objc private func handleCloseWindowShortcut(_ sender: Any?) {
-        guard isSettingsWindowFocused, let win = settingsWindow else { return }
-        if let keyWin = NSApp.keyWindow, keyWin.sheetParent === win {
-            win.endSheet(keyWin)
+        guard let keyWin = NSApp.keyWindow else { return }
+        let isClosable = isWindowOrSheet(keyWin, of: settingsWindow)
+            || state.isClosableAuxiliaryWindow(keyWin)
+        guard isClosable else { return }
+        if let parent = keyWin.sheetParent {
+            parent.endSheet(keyWin)
         } else {
-            win.performClose(nil)
+            keyWin.performClose(nil)
         }
     }
 
@@ -313,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     @objc private func menuToggleLauncher() { state.toggleLauncher(mode: .all) }
     @objc private func menuOpenClipboard() { state.toggleLauncher(mode: .clipboard) }
+    @objc private func menuOpenNotesBoard() { state.openNotesBoard() }
     @objc private func menuOpenSettings() { openSettingsWindow(tab: nil) }
     @objc private func menuToggleAntiSleep() { state.toggleAntiSleep() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
