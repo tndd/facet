@@ -26,7 +26,6 @@ private final class LauncherPanel: NSPanel {
 final class LauncherPanelController: NSObject, NSWindowDelegate {
     let viewModel: LauncherViewModel
     private let actions: SystemActions
-    private let isStaging: Bool
     private let getConfig: () -> LauncherConfig
     private let onOpenFacetSettings: () -> Void
     private let onSaveQuickNote: (String, NoteColor) -> Void
@@ -47,7 +46,6 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     init(
         viewModel: LauncherViewModel,
         actions: SystemActions,
-        isStaging: Bool,
         getConfig: @escaping () -> LauncherConfig,
         onOpenFacetSettings: @escaping () -> Void,
         onSaveQuickNote: @escaping (String, NoteColor) -> Void = { _, _ in },
@@ -55,7 +53,6 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     ) {
         self.viewModel = viewModel
         self.actions = actions
-        self.isStaging = isStaging
         self.getConfig = getConfig
         self.onOpenFacetSettings = onOpenFacetSettings
         self.onSaveQuickNote = onSaveQuickNote
@@ -64,9 +61,6 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
         viewModel.onRequestExecute = { [weak self] item, alternate in
             self?.execute(item, alternate: alternate)
-        }
-        viewModel.onRequestClose = { [weak self] in
-            self?.hide(restoreFocus: true)
         }
         viewModel.onModeChanged = { [weak self] _ in
             self?.restoreInputFocusAfterModeChange()
@@ -153,7 +147,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private func ensurePanel() -> LauncherPanel {
         if let existing = panel { return existing }
 
-        let hosting = NSHostingController(rootView: LauncherView(vm: viewModel, isStaging: isStaging))
+        let hosting = NSHostingController(rootView: LauncherView(vm: viewModel))
         hosting.sizingOptions = [.preferredContentSize]
 
         let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
@@ -272,12 +266,6 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             let isNoteMode = self.viewModel.effectiveMode == .note
 
             switch event.keyCode {
-            case 43: // Cmd+, -> open Facet Launcher settings
-                if mods == .command {
-                    self.openSettingsFromLauncher()
-                    return nil
-                }
-
             case 53: // Esc -> return to All mode from Files/Clipboard/Note, otherwise hide launcher
                 if self.viewModel.effectiveMode != .all {
                     self.viewModel.returnToAllMode()

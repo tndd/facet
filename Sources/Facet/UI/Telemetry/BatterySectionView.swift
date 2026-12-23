@@ -8,14 +8,13 @@ private struct BatteryKPIStripView: View {
     let battery: BatteryReading?
     let summary: BatterySummary
     let idleReport: IdleDrainReport
-    var showChargePercentInFirstColumn: Bool = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             longevityStat(
-                label: showChargePercentInFirstColumn ? "残量・残り時間" : "推定残り時間",
-                value: firstColumnValue,
-                badge: firstColumnBadge,
+                label: "推定残り時間",
+                value: remainingTimeText,
+                badge: nil,
                 badgeColor: battery?.charging == true ? .green : .secondary,
                 detail: powerStateDetail
             )
@@ -45,28 +44,6 @@ private struct BatteryKPIStripView: View {
             )
         }
         .padding(.vertical, 2)
-    }
-
-    private var firstColumnValue: String {
-        if showChargePercentInFirstColumn, let b = battery {
-            return "\(Int((b.level * 100).rounded()))%"
-        }
-        return remainingTimeText
-    }
-
-    private var firstColumnBadge: String? {
-        guard showChargePercentInFirstColumn, let b = battery else { return nil }
-        if let mins = b.timeRemainingMinutes, mins > 0 {
-            let h = mins / 60
-            let m = mins % 60
-            if b.charging {
-                return h > 0 ? "満充電 \(h):\(String(format: "%02d", m))" : "満充電 \(m)分"
-            }
-            return h > 0 ? "残 \(h)h\(m)m" : "残 \(m)m"
-        }
-        if b.charging { return "充電中" }
-        if b.pluggedIn { return "AC接続" }
-        return nil
     }
 
     private var sleepDrainKPI: (value: String, badge: String?, badgeColor: Color, detail: String) {
@@ -469,8 +446,7 @@ struct BatterySectionView: View {
             BatteryKPIStripView(
                 battery: battery,
                 summary: summary,
-                idleReport: idleReport,
-                showChargePercentInFirstColumn: false
+                idleReport: idleReport
             )
 
             Divider()

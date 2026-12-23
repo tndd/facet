@@ -387,13 +387,6 @@ public final class FrecencyStore {
         return 0.4
     }
 
-    public func topIDs(limit: Int, now: Date = Date()) -> [String] {
-        records.keys
-            .sorted { bonus(for: $0, now: now) > bonus(for: $1, now: now) }
-            .prefix(limit)
-            .map { $0 }
-    }
-
     public func flush() {
         guard dirty, let fileURL else { return }
         dirty = false

@@ -42,12 +42,6 @@ final class AppIndexService {
 
     var onIndexUpdated: ((Int) -> Void)?
 
-    var indexedCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return items.count
-    }
-
     func snapshot() -> [IndexedApp] {
         lock.lock()
         defer { lock.unlock() }
@@ -97,10 +91,6 @@ final class AppIndexService {
         sized.size = NSSize(width: 32, height: 32)
         iconCache.setObject(sized, forKey: key)
         return sized
-    }
-
-    func clearIconCache() {
-        iconCache.removeAllObjects()
     }
 
     // MARK: - kqueue Directory Watchers (0% idle CPU)

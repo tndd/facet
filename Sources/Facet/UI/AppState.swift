@@ -77,7 +77,6 @@ final class AppState: ObservableObject {
     @Published var batterySlopeStats: BatteryDrainSlopeStats = BatteryDrainSlopeStats()
     @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
-    @Published var appEnergyTotalJoules: Double = 0
     @Published var appPowerRates: [AppPowerRateItem] = []
     @Published var idleDrainReport: IdleDrainReport = IdleDrainReport()
     @Published var batteryIdleReport: IdleDrainReport = IdleDrainReport()
@@ -237,7 +236,6 @@ final class AppState: ObservableObject {
         self.launcherController = LauncherPanelController(
             viewModel: launcherVM,
             actions: self.actions,
-            isStaging: staging,
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
             onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) },
             onSaveQuickNote: { [weak self] rawBody, color in
@@ -789,7 +787,6 @@ final class AppState: ObservableObject {
                     self.batterySlopeStats = slope
                 }
                 self.appEnergyItems = pl.energy.items
-                self.appEnergyTotalJoules = pl.energy.totalJoules
                 self.appPowerRates = pl.powerRates
                 self.idleDrainReport = pl.idleReport
                 if abs(hours - 24.0) < 0.1 || self.batteryIdleReport.stretches.isEmpty {

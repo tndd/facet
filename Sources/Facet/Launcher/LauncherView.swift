@@ -4,7 +4,6 @@ import FacetCore
 
 struct LauncherView: View {
     @ObservedObject var vm: LauncherViewModel
-    let isStaging: Bool
     @FocusState private var searchFocused: Bool
 
     /// Physical baseline multiplier so `vm.windowScale == 1.0` (100%) matches the refined comfortable size.
@@ -364,55 +363,20 @@ struct LauncherView: View {
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        VStack(spacing: round(6 * s)) {
-            Image(systemName: emptySymbol)
+        let isStoreEmpty = vm.clipboardMonitor.store.entries.isEmpty
+        return VStack(spacing: round(6 * s)) {
+            Image(systemName: "doc.on.clipboard")
                 .font(.system(size: round(24 * s)))
                 .foregroundStyle(.tertiary)
-            Text(emptyTitle)
+            Text(isStoreEmpty ? "クリップボード履歴はまだありません" : "一致する履歴がありません")
                 .font(.system(size: round(13 * s), weight: .medium))
                 .foregroundStyle(.secondary)
-            Text(emptySubtitle)
+            Text("テキストをコピー（⌘C）すると自動でここに蓄積されます")
                 .font(.system(size: round(11 * s)))
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
         .frame(height: round(280 * s))
-    }
-
-    private var emptySymbol: String {
-        switch vm.effectiveMode {
-        case .all:       return "magnifyingglass"
-        case .files:     return "doc.text.magnifyingglass"
-        case .clipboard: return "doc.on.clipboard"
-        case .note:      return "square.and.pencil"
-        }
-    }
-
-    private var emptyTitle: String {
-        switch vm.effectiveMode {
-        case .all:
-            return vm.isSearchingFiles ? "Spotlight でファイルを検索中…" : "一致する項目がありません"
-        case .files:
-            if vm.isSearchingFiles { return "Spotlight で検索中…" }
-            return vm.query.trimmingCharacters(in: .whitespaces).count < 2
-                ? "2文字以上でファイル検索を開始します"
-                : "一致するファイルが見つかりませんでした"
-        case .clipboard:
-            return vm.clipboardMonitor.store.entries.isEmpty
-                ? "クリップボード履歴はまだありません"
-                : "一致する履歴がありません"
-        case .note:
-            return "メモを入力して Return で保存"
-        }
-    }
-
-    private var emptySubtitle: String {
-        switch vm.effectiveMode {
-        case .all:       return "先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ切替"
-        case .files:     return "ホーム配下（~/Library 除く）を OS の Spotlight 索引から省電力検索"
-        case .clipboard: return "テキストをコピー（⌘C）すると自動でここに蓄積されます"
-        case .note:      return "⌘↩ / ⇧↩ で改行、↩ でそのまま保存して閉じます"
-        }
     }
 
 }

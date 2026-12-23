@@ -6,7 +6,6 @@ class FlippedNSView: NSView {
 }
 
 final class CardSurfaceView: FlippedNSView {
-    var solidBackground = false { didSet { needsDisplay = true } }
     var isClickable = false { didSet { window?.invalidateCursorRects(for: self) } }
     var onClick: (() -> Void)?
 
@@ -69,16 +68,9 @@ final class CardSurfaceView: FlippedNSView {
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
-        let fill: NSColor
-        if solidBackground {
-            fill = dark
-                ? NSColor(calibratedWhite: isHovered ? 0.16 : 0.13, alpha: 0.94)
-                : NSColor.white.withAlphaComponent(isHovered ? 0.98 : 0.92)
-        } else {
-            fill = dark
-                ? NSColor.white.withAlphaComponent(isHovered ? 0.08 : 0.05)
-                : NSColor.white.withAlphaComponent(isHovered ? 0.85 : 0.68)
-        }
+        let fill: NSColor = dark
+            ? NSColor(calibratedWhite: isHovered ? 0.16 : 0.13, alpha: 0.94)
+            : NSColor.white.withAlphaComponent(isHovered ? 0.98 : 0.92)
         fill.setFill()
         path.fill()
 
@@ -533,13 +525,11 @@ final class DashboardPopoverView: FlippedNSView {
         settingsButton.action = #selector(settingsTapped)
         addSubview(settingsButton)
 
-        metricsSurface.solidBackground = true
         metricsSurface.isClickable = true
         metricsSurface.onClick = { [weak self] in self?.onOpenPerformance?() }
         metricsSurface.addSubview(metricsBars)
         addSubview(metricsSurface)
 
-        chartSurface.solidBackground = true
         chartSurface.isClickable = true
         chartSurface.onClick = { [weak self] in (self?.onOpenBattery ?? self?.onOpenPerformance)?() }
         chartSurface.addSubview(dualChart)
