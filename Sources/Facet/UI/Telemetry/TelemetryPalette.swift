@@ -20,6 +20,11 @@ enum TelemetryPalette {
     static let memWired = Color(red: 0.612, green: 0.639, blue: 0.686) // #9CA3AF Pewter Gray
     static let memComp  = Color(red: 0.376, green: 0.647, blue: 0.980) // #60A5FA Soft Sky
 
+    // Shared AppKit counterparts for DashboardPopoverView so color tokens stay in sync
+    static let nsCpuTint = NSColor(calibratedRed: 0.169, green: 0.702, blue: 0.753, alpha: 1.0)
+    static let nsGpuTint = NSColor(calibratedRed: 0.388, green: 0.400, blue: 0.945, alpha: 1.0)
+    static let nsMemTint = NSColor(calibratedRed: 0.878, green: 0.569, blue: 0.271, alpha: 1.0)
+
     static let appSeries: [Color] = [
         Color(red: 0.231, green: 0.510, blue: 0.965), // #3B82F6
         Color(red: 0.169, green: 0.702, blue: 0.753), // #2BB3C0

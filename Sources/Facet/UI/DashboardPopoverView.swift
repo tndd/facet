@@ -259,7 +259,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         let rightTint: NSColor
     }
 
-    var samples: [BatterySample] = [] { didSet { needsDisplay = true } }
+    var filledBuckets: [BatteryBucket] = [] { didSet { needsDisplay = true } }
     var screenOnHours: [ScreenOnHourBucket] = [] { didSet { needsDisplay = true } }
     var quickSummary: QuickSummary? { didSet { needsDisplay = true } }
     var available = true { didSet { needsDisplay = true } }
@@ -359,7 +359,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             )
         }
 
-        for bucket in BatteryHistory.bucketsFilled(samples, now: now) {
+        for bucket in filledBuckets {
             let fraction = (bucket.start.timeIntervalSince1970 - start) / 86_400
             guard (0..<1).contains(fraction) else { continue }
             let x = batPlot.minX + batPlot.width * CGFloat(fraction)
@@ -380,7 +380,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
                 NSRect(x: x, y: batPlot.maxY + 2, width: width + 0.65, height: 1.8).fill()
             }
         }
-        if !available || samples.isEmpty {
+        if !available || filledBuckets.isEmpty {
             facetDrawText(
                 available ? "履歴を記録中" : "バッテリーなし",
                 NSRect(x: batPlot.minX + 3, y: batPlot.midY - 6, width: batPlot.width - 6, height: 14),
@@ -397,7 +397,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         let totalMins = screenOnHours
             .filter { $0.hourStart.timeIntervalSince1970 >= start && $0.hourStart.timeIntervalSince1970 < end }
             .reduce(0.0) { $0 + $1.minutes }
-        let totalStr = Self.formatDurationMinutes(totalMins)
+        let totalStr = "合計 \(TelemetryFormatting.duration(minutes: totalMins))"
 
         facetDrawText(
             "画面オンの使用状況",
@@ -437,12 +437,10 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             ).fill()
         }
 
-        // Shared X-axis hour ticks at bottom
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH"
+        // Shared X-axis hour ticks at bottom (reuses cached formatter in TelemetryFormatting)
         for i in 0...4 {
             let date = Date(timeIntervalSince1970: start + Double(i) * 21_600)
-            let label = i == 4 ? "現在" : formatter.string(from: date)
+            let label = i == 4 ? "現在" : TelemetryFormatting.hourOnly(date)
             facetDrawText(
                 label,
                 NSRect(x: scrPlot.minX + CGFloat(i) * scrPlot.width / 4 - 11, y: scrPlot.maxY + 5, width: 22, height: 12),
@@ -467,15 +465,6 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         NSColor.secondaryLabelColor.withAlphaComponent(0.15).setStroke()
         grid.stroke()
     }
-
-    private static func formatDurationMinutes(_ minutes: Double) -> String {
-        let total = Int(minutes.rounded())
-        let h = total / 60
-        let m = total % 60
-        if h > 0 && m > 0 { return "合計 \(h)時間\(m)分" }
-        if h > 0 { return "合計 \(h)時間" }
-        return "合計 \(m)分"
-    }
 }
 
 /// Control Center–styled compact click popover:
@@ -498,11 +487,6 @@ final class DashboardPopoverView: FlippedNSView {
     var onOpenBattery: (() -> Void)?
     var onToggleAntiSleep: (() -> Void)?
     var onOpenDrawerSettings: (() -> Void)?
-
-    // Natural Hardware palette colors matching Performance pane
-    private static let cpuTint = NSColor(calibratedRed: 0.169, green: 0.702, blue: 0.753, alpha: 1.0)
-    private static let gpuTint = NSColor(calibratedRed: 0.388, green: 0.400, blue: 0.945, alpha: 1.0)
-    private static let memTint = NSColor(calibratedRed: 0.878, green: 0.569, blue: 0.271, alpha: 1.0)
 
     init() {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
@@ -567,7 +551,7 @@ final class DashboardPopoverView: FlippedNSView {
 
     func update(
         snapshot: Snapshot,
-        history: BatteryHistory,
+        filledBuckets: [BatteryBucket],
         screenOnHours: [ScreenOnHourBucket],
         slopeStats: BatteryDrainSlopeStats
     ) {
@@ -584,14 +568,14 @@ final class DashboardPopoverView: FlippedNSView {
             : "—"
 
         metricsBars.rows = [
-            .init(label: "CPU", valueText: snapshot.cpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: cpuVal, tint: Self.cpuTint),
-            .init(label: "GPU", valueText: snapshot.gpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: gpuVal, tint: Self.gpuTint),
-            .init(label: "メモリ", valueText: memText, fraction: memFrac, tint: Self.memTint)
+            .init(label: "CPU", valueText: snapshot.cpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: cpuVal, tint: TelemetryPalette.nsCpuTint),
+            .init(label: "GPU", valueText: snapshot.gpu.map { String(format: "%.0f%%", $0 * 100) } ?? "—", fraction: gpuVal, tint: TelemetryPalette.nsGpuTint),
+            .init(label: "メモリ", valueText: memText, fraction: memFrac, tint: TelemetryPalette.nsMemTint)
         ]
 
         dualChart.available = snapshot.battery != nil
         dualChart.now = snapshot.date
-        dualChart.samples = history.samples
+        dualChart.filledBuckets = filledBuckets
         dualChart.screenOnHours = screenOnHours
         dualChart.quickSummary = Self.makeBatteryQuickSummary(battery: snapshot.battery, slopeStats: slopeStats)
     }

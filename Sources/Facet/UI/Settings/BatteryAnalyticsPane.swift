@@ -10,7 +10,6 @@ struct BatteryAnalyticsPane: View {
             Section {
                 BatterySectionView(
                     battery: telemetry.snapshot.battery,
-                    samples: state.batteryHistory.samples,
                     filledBuckets: telemetry.filledBatteryBuckets,
                     screenOnHours: telemetry.screenOnHours,
                     summary: analytics.batterySummary,

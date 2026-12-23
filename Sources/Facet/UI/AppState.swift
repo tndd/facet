@@ -140,6 +140,7 @@ final class AppState: ObservableObject {
         self.config = loaded
 
         self.batteryHistory = BatteryHistory(url: environment.batteryHistoryURL)
+        self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: Date(), force: true)
         self.storageEngine = StorageEngine(defaults: environment.defaults)
         self.clipboardMonitor = ClipboardMonitor(
             maxItems: loaded.launcher.clipboardMaxItems,

@@ -165,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func updatePopoverData() {
         dashboardView.update(
             snapshot: state.telemetry.snapshot,
-            history: state.batteryHistory,
+            filledBuckets: state.telemetry.filledBatteryBuckets,
             screenOnHours: state.telemetry.screenOnHours,
             slopeStats: state.analytics.batterySlopeStats
         )

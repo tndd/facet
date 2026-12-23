@@ -55,7 +55,6 @@ struct PerformanceMonitorPane: View {
             Section {
                 BatteryCompactSummaryCardView(
                     battery: telemetry.snapshot.battery,
-                    samples: state.batteryHistory.samples,
                     filledBuckets: telemetry.filledBatteryBuckets,
                     screenOnHours: telemetry.screenOnHours,
                     slopeStats: analytics.batterySlopeStats,
