@@ -91,7 +91,7 @@ public enum SleepDiagnostics {
     // MARK: - Assertions (current preventers)
 
     public static func readPreventers() -> [SleepPreventer] {
-        guard let out = runPmset(["-g", "assertions"]) else { return [] }
+        guard let out = PmsetUtilities.run(["-g", "assertions"]) else { return [] }
         return parseAssertions(out)
     }
 
@@ -151,15 +151,13 @@ public enum SleepDiagnostics {
     // MARK: - Log (wake history)
 
     public static func readLogSummary(now: Date = Date(), hours: Double = 24.0) -> SleepLogSummary? {
-        guard let out = runPmset(["-g", "log"]) else { return nil }
+        guard let out = PmsetUtilities.run(["-g", "log"]) else { return nil }
         return parseLog(out, now: now, hours: hours)
     }
 
     public static func parseLog(_ output: String, now: Date = Date(), hours: Double = 24.0) -> SleepLogSummary {
         let cutoff = now.addingTimeInterval(-hours * 3600.0)
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+        let df = PmsetUtilities.makeLogDateFormatter()
 
         var darkWakes = 0
         var fullWakes = 0
@@ -238,11 +236,7 @@ public enum SleepDiagnostics {
 
     /// Extracts the integer after "Charge:" from a log line, if present.
     static func chargePercent(in line: String) -> Int? {
-        guard let range = line.range(of: "Charge:") else { return nil }
-        let after = line[range.upperBound...].drop(while: { $0 == " " })
-        let digits = after.prefix(while: { $0.isNumber })
-        guard let pct = Int(digits), (0...100).contains(pct) else { return nil }
-        return pct
+        PmsetUtilities.chargePercent(in: Substring(line))
     }
 
     /// Turns the raw "due to ..." segment of a DarkWake line into a short label.
@@ -265,24 +259,5 @@ public enum SleepDiagnostics {
         if lower.contains("notification") { return "通知" }
         let first = segment.split(separator: " ").first.map(String.init) ?? segment
         return first.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
-    }
-
-    // MARK: - Process
-
-    private static func runPmset(_ arguments: [String]) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        proc.arguments = arguments
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
-        }
     }
 }

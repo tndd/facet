@@ -67,42 +67,12 @@ final class AppState: ObservableObject {
             }
         }
     }
-    @Published var snapshot: Snapshot = Snapshot()
-    @Published var eCoreHistory: [Double] = []
-    @Published var pCoreHistory: [Double] = []
-    @Published var gpuHistory: [Double] = []
-    @Published var powerHistory: [Double] = []
-    @Published var topMemoryProcesses: [TopMemoryProcess] = []
-    @Published var batterySummary: BatterySummary = BatterySummary()
-    @Published var batterySlopeStats: BatteryDrainSlopeStats = BatteryDrainSlopeStats()
-    @Published var screenOnHours: [ScreenOnHourBucket] = []
-    @Published var appEnergyItems: [AppEnergyItem] = []
-    @Published var appPowerRates: [AppPowerRateItem] = []
-    @Published var idleDrainReport: IdleDrainReport = IdleDrainReport()
-    @Published var batteryIdleReport: IdleDrainReport = IdleDrainReport()
-    @Published var sleepPreventers: [SleepPreventer] = []
-    @Published var sleepDiagnosis: SleepLogSummary?
-    @Published var sleepDiagnosisRunning: Bool = false
-    @Published var energyWindowHours: Double = 24.0 {
-        didSet {
-            if energyWindowHours != oldValue {
-                refreshPowerlogData(includeBatteryBackfill: false)
-            }
-        }
-    }
     @Published var antiSleepState: ProtectionSwitchState = ProtectionSwitchState(enabled: false, protection: nil)
     @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
     @Published var tapActive: Bool = false
     @Published var multitouchDevices: Int32 = 0
-    @Published var liveFingers: Int = 0
-    @Published var liveStage: Int = 0
-    @Published var livePressure: Double = 0
     @Published var helperAvailable: Bool = false
 
-    @Published var drawerIcons: [MenuIcon] = []
-    @Published var drawerHiddenIDs: Set<CGWindowID> = []
-    @Published var drawerBusy: Bool = false
-    @Published var drawerStatusMessage: String?
     @Published var conflictingApps: [String] = []
     @Published var launcherHotkeyConflicts: [String] = []
 
@@ -110,6 +80,12 @@ final class AppState: ObservableObject {
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
     @Published var launcherIndexedAppCount: Int = 0
     @Published var clipboardHistoryCount: Int = 0
+
+    /// Isolated observable stores so 2s telemetry ticks and 60Hz trackpad updates never invalidate unrelated settings panes.
+    let telemetry = LiveTelemetryStore()
+    let analytics = PowerAnalyticsStore()
+    let trackpad = TrackpadTelemetryStore()
+    let drawer = DrawerStore()
 
     /// Environment holding staging flag, isolated UserDefaults suite, and storage paths.
     let environment: AppEnvironment
@@ -164,6 +140,7 @@ final class AppState: ObservableObject {
         self.config = loaded
 
         self.batteryHistory = BatteryHistory(url: environment.batteryHistoryURL)
+        self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: Date(), force: true)
         self.storageEngine = StorageEngine(defaults: environment.defaults)
         self.clipboardMonitor = ClipboardMonitor(
             maxItems: loaded.launcher.clipboardMaxItems,
@@ -199,9 +176,13 @@ final class AppState: ObservableObject {
         }
         self.inputEngine.forceTouchMonitor = self.forceTouchMonitor
         self.forceTouchMonitor.onLiveTelemetry = { [weak self] fingers, stage, pressure in
-            self?.liveFingers = fingers
-            self?.liveStage = stage
-            self?.livePressure = pressure
+            guard let self else { return }
+            self.trackpad.liveFingers = fingers
+            self.trackpad.liveStage = stage
+            self.trackpad.livePressure = pressure
+        }
+        self.analytics.onEnergyWindowChanged = { [weak self] _ in
+            self?.refreshPowerlogData(includeBatteryBackfill: false)
         }
 
         let launcherVM = LauncherViewModel(
@@ -615,7 +596,7 @@ final class AppState: ObservableObject {
     func refreshHeavyDashboardData(forcePowerlog: Bool) {
         refreshTopMemoryProcesses()
         refreshSleepPreventers()
-        if forcePowerlog || appEnergyItems.isEmpty || Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
+        if forcePowerlog || analytics.appEnergyItems.isEmpty || Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
             refreshPowerlogData(includeBatteryBackfill: true)
         }
     }
@@ -625,21 +606,21 @@ final class AppState: ObservableObject {
         samplerQueue.async { [weak self] in
             let preventers = SleepDiagnostics.readActionablePreventers()
             DispatchQueue.main.async {
-                self?.sleepPreventers = preventers
+                self?.analytics.sleepPreventers = preventers
             }
         }
     }
 
     /// `pmset -g log` is tens of MB, so the wake-history diagnosis runs only on demand.
     func runSleepDiagnosis() {
-        guard !sleepDiagnosisRunning else { return }
-        sleepDiagnosisRunning = true
+        guard !analytics.sleepDiagnosisRunning else { return }
+        analytics.sleepDiagnosisRunning = true
         samplerQueue.async { [weak self] in
             let summary = SleepDiagnostics.readLogSummary(now: Date(), hours: 24.0)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.sleepDiagnosis = summary
-                self.sleepDiagnosisRunning = false
+                self.analytics.sleepDiagnosis = summary
+                self.analytics.sleepDiagnosisRunning = false
             }
         }
     }
@@ -650,11 +631,12 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let snap = self.sampler.sample()
             DispatchQueue.main.async {
-                self.snapshot = snap
-                self.appendPulseHistories(from: snap)
+                self.telemetry.snapshot = snap
+                self.telemetry.appendPulseHistories(from: snap)
                 self.trackLiveScreenOn(now: snap.date)
                 if let b = snap.battery {
                     self.batteryHistory.record(BatterySample(date: snap.date, level: b.level, charging: b.charging, isSleep: false))
+                    self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: snap.date)
                 }
                 if shouldNotifyVisuals {
                     self.onStatusVisualsChanged?()
@@ -697,29 +679,9 @@ final class AppState: ObservableObject {
             let base = combined[k] ?? 0
             combined[k] = min(60.0, max(base, v))
         }
-        screenOnHours = combined
+        telemetry.screenOnHours = combined
             .sorted { $0.key < $1.key }
             .map { ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: Double($0.key) * 3600.0), minutes: $0.value) }
-    }
-
-    private func appendPulseHistories(from snap: Snapshot) {
-        let maxPts = 22
-        if let e = snap.cpuEfficiency ?? snap.cpu {
-            eCoreHistory.append(e)
-            if eCoreHistory.count > maxPts { eCoreHistory.removeFirst(eCoreHistory.count - maxPts) }
-        }
-        if let p = snap.cpuPerformance ?? snap.cpu {
-            pCoreHistory.append(p)
-            if pCoreHistory.count > maxPts { pCoreHistory.removeFirst(pCoreHistory.count - maxPts) }
-        }
-        if let g = snap.gpu {
-            gpuHistory.append(g)
-            if gpuHistory.count > maxPts { gpuHistory.removeFirst(gpuHistory.count - maxPts) }
-        }
-        if let w = snap.battery?.powerWatts {
-            powerHistory.append(w)
-            if powerHistory.count > maxPts { powerHistory.removeFirst(powerHistory.count - maxPts) }
-        }
     }
 
     private func refreshTopMemoryProcesses() {
@@ -727,14 +689,14 @@ final class AppState: ObservableObject {
         samplerQueue.async { [weak self] in
             let procs = Sampler.topMemoryProcesses(limit: 4)
             DispatchQueue.main.async {
-                self?.topMemoryProcesses = procs
+                self?.telemetry.topMemoryProcesses = procs
             }
         }
     }
 
     func refreshPowerlogData(includeBatteryBackfill: Bool) {
         lastPowerlogFetch = Date()
-        let hours = energyWindowHours
+        let hours = analytics.energyWindowHours
         samplerQueue.async { [weak self] in
             let now = Date()
             let pl = PowerlogReader.readDashboardSnapshot(
@@ -750,10 +712,11 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 if let backfill = pl.battery {
                     self.batteryHistory.mergeBackfill(backfill.samples, now: now)
+                    self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: now, force: true)
                     if let d = backfill.lastChargedDate, let p = backfill.lastChargedPercent {
                         self.cachedLastCharged = (d, p)
                     }
-                    self.batterySummary = BatteryHistory.summarize(
+                    self.analytics.batterySummary = BatteryHistory.summarize(
                         self.batteryHistory.samples,
                         lastChargedDate: self.cachedLastCharged?.date,
                         lastChargedPercent: self.cachedLastCharged?.percent,
@@ -768,13 +731,13 @@ final class AppState: ObservableObject {
                     self.rebuildScreenOnHours(now: now)
                 }
                 if let slope = pl.slopeStats {
-                    self.batterySlopeStats = slope
+                    self.analytics.batterySlopeStats = slope
                 }
-                self.appEnergyItems = pl.energy.items
-                self.appPowerRates = pl.powerRates
-                self.idleDrainReport = pl.idleReport
-                if abs(hours - 24.0) < 0.1 || self.batteryIdleReport.stretches.isEmpty {
-                    self.batteryIdleReport = pl.idleReport
+                self.analytics.appEnergyItems = pl.energy.items
+                self.analytics.appPowerRates = pl.powerRates
+                self.analytics.idleDrainReport = pl.idleReport
+                if abs(hours - 24.0) < 0.1 || self.analytics.batteryIdleReport.stretches.isEmpty {
+                    self.analytics.batteryIdleReport = pl.idleReport
                 }
                 if self.isPopoverVisible {
                     self.onStatusVisualsChanged?()
@@ -866,35 +829,35 @@ final class AppState: ObservableObject {
 
     // MARK: - MenuDrawer
     func refreshDrawerList() {
-        drawerIcons = storageEngine.items()
-        drawerHiddenIDs = storageEngine.selectedIDs
-        drawerBusy = storageEngine.isBusy
+        drawer.icons = storageEngine.items()
+        drawer.hiddenIDs = storageEngine.selectedIDs
+        drawer.isBusy = storageEngine.isBusy
     }
 
     func toggleDrawerIcon(_ icon: MenuIcon) {
         let hide = !storageEngine.selectedIDs.contains(icon.id)
-        drawerStatusMessage = nil
-        drawerBusy = true
+        drawer.statusMessage = nil
+        drawer.isBusy = true
         Task {
             do {
                 try await storageEngine.setHidden(icon, hide)
-                drawerStatusMessage = hide ? "「\(icon.title)」を収納しました" : "「\(icon.title)」を取り出しました"
+                drawer.statusMessage = hide ? "「\(icon.title)」を収納しました" : "「\(icon.title)」を取り出しました"
             } catch {
-                drawerStatusMessage = error.localizedDescription
+                drawer.statusMessage = error.localizedDescription
             }
             refreshDrawerList()
         }
     }
 
     func restoreAllDrawerIcons() {
-        drawerStatusMessage = nil
-        drawerBusy = true
+        drawer.statusMessage = nil
+        drawer.isBusy = true
         Task {
             do {
                 try await storageEngine.restoreAll(keepSelection: false)
-                drawerStatusMessage = "すべてのアイコンを取り出しました"
+                drawer.statusMessage = "すべてのアイコンを取り出しました"
             } catch {
-                drawerStatusMessage = error.localizedDescription
+                drawer.statusMessage = error.localizedDescription
             }
             refreshDrawerList()
         }

@@ -50,17 +50,35 @@ public final class BatteryHistory {
     }
 
     /// Merges historical macOS Powerlog / pmset samples with Facet's own recorded samples without duplicating close timestamps.
+    /// Uses 90-second hash buckets for O(N + M) merging instead of linear O(N × M) scans.
     public func mergeBackfill(_ backfill: [BatterySample], now: Date = Date()) {
         guard !backfill.isEmpty else { return }
         let cutoff = now.addingTimeInterval(-48 * 3600)
+        let bucketWidth = 90.0
 
-        // Keep existing live-recorded samples preferentially when timestamps are within 90s,
-        // while allowing refined Powerlog sleep tags to correct historical DarkWake points.
         var merged = samples.filter { $0.date >= cutoff && $0.date <= now && $0.level.isFinite && (0...1).contains($0.level) }
+        var byBucket: [Int: [Int]] = [:]
+        byBucket.reserveCapacity(merged.count)
+        for (idx, sample) in merged.enumerated() {
+            let key = Int(floor(sample.date.timeIntervalSince1970 / bucketWidth))
+            byBucket[key, default: []].append(idx)
+        }
+
         for candidate in backfill {
             guard candidate.date >= cutoff, candidate.date <= now,
                   candidate.level.isFinite, (0...1).contains(candidate.level) else { continue }
-            if let existingIdx = merged.firstIndex(where: { abs($0.date.timeIntervalSince(candidate.date)) < 90 }) {
+            let ts = candidate.date.timeIntervalSince1970
+            let key = Int(floor(ts / bucketWidth))
+            var matchedIdx: Int?
+            outer: for neighbor in (key - 1)...(key + 1) {
+                guard let indices = byBucket[neighbor] else { continue }
+                for idx in indices where abs(merged[idx].date.timeIntervalSince1970 - ts) < bucketWidth {
+                    matchedIdx = idx
+                    break outer
+                }
+            }
+
+            if let existingIdx = matchedIdx {
                 if candidate.isSleep && !merged[existingIdx].isSleep && !merged[existingIdx].charging {
                     merged[existingIdx] = BatterySample(
                         date: merged[existingIdx].date,
@@ -70,7 +88,9 @@ public final class BatteryHistory {
                     )
                 }
             } else {
+                let newIdx = merged.count
                 merged.append(candidate)
+                byBucket[key, default: []].append(newIdx)
             }
         }
         merged.sort { $0.date < $1.date }

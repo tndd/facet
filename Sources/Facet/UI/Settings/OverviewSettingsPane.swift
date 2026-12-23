@@ -1,0 +1,215 @@
+import SwiftUI
+import AppKit
+import FacetCore
+
+struct OverviewSettingsPane: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var drawer: DrawerStore
+
+    var body: some View {
+        Form {
+            if !state.accessibilityTrusted {
+                Section {
+                    InlineAlertCard(
+                        icon: "hand.raised.fill",
+                        tint: .orange,
+                        title: "アクセシビリティの許可が必要です",
+                        message: "キー割当、ウィンドウ操作、スクロール制御、アイコン収納を有効にするにはシステム設定で許可してください。",
+                        buttonTitle: "設定を開く…"
+                    ) {
+                        state.promptAccessibilityPermission()
+                    }
+                }
+            }
+
+            if !state.conflictingApps.isEmpty {
+                Section {
+                    InlineAlertCard(
+                        icon: "exclamationmark.triangle.fill",
+                        tint: .yellow,
+                        title: "競合する常駐アプリが起動しています",
+                        message: "\(state.conflictingApps.joined(separator: "・")) と同時起動すると、アイコン収納や入力制御が干渉する場合があります。",
+                        buttonTitle: "終了する"
+                    ) {
+                        state.terminateConflictingApps()
+                    }
+                }
+            }
+
+            // Anti-Sleep Control
+            Section {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(
+                                state.antiSleepState.isActive
+                                    ? Color.green.opacity(0.16)
+                                    : Color.secondary.opacity(0.12)
+                            )
+                            .frame(width: 30, height: 30)
+                        Image(systemName: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(state.antiSleepState.isActive ? .green : .secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("スリープ防止")
+                                .font(.system(size: 13, weight: .medium))
+                            if state.antiSleepState.isActive {
+                                Text("保護中")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(antiSleepSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Toggle("", isOn: Binding(
+                        get: { state.antiSleepState.enabled },
+                        set: { state.setAntiSleepEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                .padding(.vertical, 2)
+
+                Toggle("起動時に自動でオンにする", isOn: $state.config.antiSleepOnLaunch)
+            } header: {
+                Text("スリープ防止")
+            } footer: {
+                Text(
+                    state.helperAvailable
+                        ? "オンの間はメニューバーのアイコンが緑色に変化し、画面を閉じた状態でもスリープを防止します。"
+                        : "オンの間はメニューバーのアイコンが緑色に変化し、無操作時のスリープを防止します。"
+                )
+            }
+
+            // Quick Controls (Daily Toggles)
+            Section("クイック操作") {
+                HStack(spacing: 12) {
+                    quickIconBadge(symbol: "arrow.up.arrow.down", tint: .blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("外付けマウスの縦スクロールを反転")
+                            .font(.system(size: 13))
+                        Text("トラックパッドのナチュラルな方向は維持します")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $state.config.scroll.reverseMouseVertical)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                .padding(.vertical, 1)
+
+                HStack(spacing: 12) {
+                    quickIconBadge(symbol: "hand.tap.fill", tint: .indigo)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("3本指フォースタッチ")
+                            .font(.system(size: 13))
+                        Text(state.config.forceTouch.action.displayName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $state.config.forceTouch.enabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                .padding(.vertical, 1)
+
+                HStack(spacing: 12) {
+                    quickIconBadge(symbol: "menubar.rectangle", tint: .teal)
+                    Text("メニューバー表示")
+                        .font(.system(size: 13))
+                    Spacer()
+                    Picker("", selection: $state.config.menuBarMode) {
+                        Text("非表示").tag(MenuBarMode.hidden)
+                        Text("アイコン").tag(MenuBarMode.singleIcon)
+                        Text("状態表示").tag(MenuBarMode.expanded)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 210)
+                }
+                .padding(.vertical, 1)
+            }
+
+            // Compact Status Strip + Quit Button in 1 clean row
+            Section {
+                HStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        StatusPill(
+                            label: state.tapActive ? (state.isStaging ? "プレビュー中" : "入力稼働中") : "権限待ち",
+                            isOK: state.tapActive
+                        )
+                        StatusPill(
+                            label: state.multitouchDevices > 0 ? "トラックパッド接続" : "トラックパッド未検出",
+                            isOK: state.multitouchDevices > 0
+                        )
+                        if !drawer.hiddenIDs.isEmpty {
+                            Text("収納 \(drawer.hiddenIDs.count)件")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer()
+
+                    Button(state.isStaging ? "プレビューを終了" : "Facet を終了", role: .destructive) {
+                        NSApp.terminate(nil)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func quickIconBadge(symbol: String, tint: Color) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(tint.opacity(0.14))
+                .frame(width: 26, height: 26)
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+    }
+
+    private var antiSleepSubtitle: String {
+        if let detail = state.antiSleepState.protection?.detail, state.antiSleepState.isActive {
+            return detail
+        }
+        return "Mac の自動スリープを一時的に無効にします"
+    }
+}
+
+private struct StatusPill: View {
+    let label: String
+    let isOK: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(isOK ? Color.green : Color.orange)
+                .frame(width: 6.5, height: 6.5)
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
