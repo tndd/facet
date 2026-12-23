@@ -29,7 +29,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let isStaging: Bool
     private let getConfig: () -> LauncherConfig
     private let onOpenFacetSettings: () -> Void
-    private let onSaveQuickNote: (String) -> Void
+    private let onSaveQuickNote: (String, NoteColor) -> Void
     private let onOpenNotesBoard: () -> Void
 
     private let inputSourceSwitcher = InputSourceSwitcher()
@@ -50,7 +50,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         isStaging: Bool,
         getConfig: @escaping () -> LauncherConfig,
         onOpenFacetSettings: @escaping () -> Void,
-        onSaveQuickNote: @escaping (String) -> Void = { _ in },
+        onSaveQuickNote: @escaping (String, NoteColor) -> Void = { _, _ in },
         onOpenNotesBoard: @escaping () -> Void = {}
     ) {
         self.viewModel = viewModel
@@ -67,6 +67,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
         viewModel.onRequestClose = { [weak self] in
             self?.hide(restoreFocus: true)
+        }
+        viewModel.onModeChanged = { [weak self] _ in
+            self?.restoreInputFocusAfterModeChange()
         }
     }
 
@@ -214,6 +217,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let fallbackHeight: CGFloat
         if viewModel.effectiveMode == .clipboard {
             fallbackHeight = fallbackHeaderHeight + round(320 * scale)
+        } else if viewModel.effectiveMode == .note {
+            fallbackHeight = fallbackHeaderHeight + round(38 * scale)
         } else if viewModel.results.isEmpty {
             fallbackHeight = fallbackHeaderHeight
         } else {
@@ -264,6 +269,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             }
 
             let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let isNoteMode = self.viewModel.effectiveMode == .note
 
             switch event.keyCode {
             case 43: // Cmd+, -> open Facet Launcher settings
@@ -272,7 +278,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                     return nil
                 }
 
-            case 53: // Esc -> return to All mode from Files/Clipboard, otherwise hide launcher
+            case 53: // Esc -> return to All mode from Files/Clipboard/Note, otherwise hide launcher
                 if self.viewModel.effectiveMode != .all {
                     self.viewModel.returnToAllMode()
                 } else {
@@ -280,28 +286,30 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 }
                 return nil
 
-            case 125: // Down Arrow
-                if mods.isEmpty {
+            case 125: // Down Arrow (let multiline note editor navigate lines naturally)
+                if !isNoteMode && mods.isEmpty {
                     self.viewModel.moveSelection(delta: 1)
                     return nil
                 }
 
-            case 126: // Up Arrow
-                if mods.isEmpty {
+            case 126: // Up Arrow (let multiline note editor navigate lines naturally)
+                if !isNoteMode && mods.isEmpty {
                     self.viewModel.moveSelection(delta: -1)
                     return nil
                 }
 
-            case 48: // Tab -> cycle All / Files / Clipboard
+            case 48: // Tab -> cycle All / Clipboard (ignored in note mode to protect draft text)
                 if mods.isEmpty {
-                    self.viewModel.cycleTab()
+                    if !isNoteMode {
+                        self.viewModel.cycleTab()
+                    }
                     return nil
                 }
 
             case 36, 76: // Return / Keypad Enter
-                if self.viewModel.effectiveMode == .note {
-                    if mods == .command {
-                        // Cmd+Return -> insert newline inside quick note
+                if isNoteMode {
+                    if mods == .command || mods == .shift {
+                        // Cmd+Return or Shift+Return -> insert newline inside quick note
                         if let textView = panel.firstResponder as? NSTextView {
                             textView.insertText("\n", replacementRange: textView.selectedRange())
                         } else {
@@ -312,11 +320,12 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                         // Return -> save quick note & close (no sticky, no board)
                         let body = self.viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !body.isEmpty {
-                            self.onSaveQuickNote(body)
+                            self.onSaveQuickNote(body, self.viewModel.quickNoteColor)
                         }
                         self.hide(restoreFocus: true)
                         return nil
                     }
+                    return nil
                 }
                 if mods.isEmpty {
                     self.viewModel.activateSelected(alternate: false)
@@ -336,21 +345,21 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                     return nil
                 }
 
-            case 45: // Ctrl+N -> down
-                if mods == .control {
+            case 45: // Ctrl+N -> down (let Cocoa cursor movement work in note mode)
+                if !isNoteMode && mods == .control {
                     self.viewModel.moveSelection(delta: 1)
                     return nil
                 }
 
-            case 35: // Ctrl+P -> up
-                if mods == .control {
+            case 35: // Ctrl+P -> up (let Cocoa cursor movement work in note mode)
+                if !isNoteMode && mods == .control {
                     self.viewModel.moveSelection(delta: -1)
                     return nil
                 }
 
             default:
-                // Cmd+1 .. Cmd+9 quick launch
-                if mods == .command, let digit = Self.digitIndex(for: event.keyCode) {
+                // Cmd+1 .. Cmd+9 quick launch (disabled in note mode)
+                if !isNoteMode && mods == .command, let digit = Self.digitIndex(for: event.keyCode) {
                     self.viewModel.activate(index: digit, alternate: false)
                     return nil
                 }
@@ -384,6 +393,19 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         case 28: return 7 // 8
         case 25: return 8 // 9
         default: return nil
+        }
+    }
+
+    private func restoreInputFocusAfterModeChange() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible else { return }
+            if let textField = Self.findFirstTextField(in: panel.contentView) {
+                panel.makeFirstResponder(textField)
+                if let editor = textField.currentEditor() {
+                    let end = (editor.string as NSString).length
+                    editor.selectedRange = NSRange(location: end, length: 0)
+                }
+            }
         }
     }
 

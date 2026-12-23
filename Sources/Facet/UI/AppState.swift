@@ -239,8 +239,8 @@ final class AppState: ObservableObject {
             isStaging: staging,
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
             onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) },
-            onSaveQuickNote: { [weak self] body in
-                self?.noteStore.createNote(title: "", body: body, color: .yellow, isFloating: false)
+            onSaveQuickNote: { [weak self] body, color in
+                self?.noteStore.createNote(title: "", body: body, color: color, isFloating: false)
             },
             onOpenNotesBoard: { [weak self] in self?.openNotesBoard() }
         )
@@ -309,6 +309,7 @@ final class AppState: ObservableObject {
                         self.clipboardMonitor.setAsleep(true)
                         self.launcherFrecency.flush()
                         self.batteryHistory.flush()
+                        self.noteStore.flush()
                     }
                 }
             )
@@ -987,6 +988,10 @@ final class AppState: ObservableObject {
 
     func openNotesBoard() {
         notesBoardWindowController.show()
+    }
+
+    func isClosableAuxiliaryWindow(_ window: NSWindow) -> Bool {
+        notesBoardWindowController.owns(window) || floatingNotesController.owns(window)
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

@@ -91,14 +91,14 @@ enum LauncherResultKind: Identifiable {
 final class LauncherViewModel: ObservableObject {
     @Published var query: String = "" {
         didSet {
-            if query != oldValue {
+            if query != oldValue && !isBatchUpdating {
                 recomputeResults()
             }
         }
     }
     @Published var activeTab: LauncherSearchMode = .all {
         didSet {
-            if activeTab != oldValue {
+            if activeTab != oldValue && !isBatchUpdating {
                 selectedIndex = 0
                 recomputeResults()
             }
@@ -107,7 +107,14 @@ final class LauncherViewModel: ObservableObject {
     @Published var results: [LauncherResultKind] = []
     @Published var selectedIndex: Int = 0
     @Published var isSearchingFiles: Bool = false
-    @Published var effectiveMode: LauncherSearchMode = .all
+    @Published var effectiveMode: LauncherSearchMode = .all {
+        didSet {
+            if effectiveMode != oldValue {
+                onModeChanged?(effectiveMode)
+            }
+        }
+    }
+    @Published var quickNoteColor: NoteColor = .neutral
     @Published var lastSearchDurationUs: Double = 0
     @Published var maxVisibleResults: Int = 5 {
         didSet {
@@ -127,9 +134,11 @@ final class LauncherViewModel: ObservableObject {
 
     var onRequestExecute: ((LauncherResultKind, Bool) -> Void)?
     var onRequestClose: (() -> Void)?
+    var onModeChanged: ((LauncherSearchMode) -> Void)?
 
     private var cachedFileHits: [SpotlightFileHit] = []
     private var lastFileQueryTerm: String = ""
+    private var isBatchUpdating: Bool = false
 
     static let builtInCommands: [LauncherCommand] = [
         LauncherCommand(
@@ -153,7 +162,7 @@ final class LauncherViewModel: ObservableObject {
         LauncherCommand(
             id: "cmd:facet.notesboard",
             title: "メモボードを開く",
-            subtitle: "独立ウィンドウで Keep 風付箋ボードを開く",
+            subtitle: "保存したメモの閲覧・検索・付箋表示",
             symbol: "note.text",
             tint: .yellow,
             keywords: ["note", "notes", "board", "keep", "memo", "メモ", "付箋", "付箋ボード", "メモ一覧"],
@@ -226,11 +235,13 @@ final class LauncherViewModel: ObservableObject {
         cachedFileHits = []
         lastFileQueryTerm = ""
         isSearchingFiles = false
-        query = ""
-        activeTab = initialMode
-        selectedIndex = 0
+        quickNoteColor = .neutral
         isCommandHeld = false
-        recomputeResults()
+        performBatchUpdate {
+            query = ""
+            activeTab = initialMode
+            selectedIndex = 0
+        }
     }
 
     func cleanupOnClose() {
@@ -242,28 +253,42 @@ final class LauncherViewModel: ObservableObject {
 
     func cycleTab() {
         switch activeTab {
-        case .all, .files, .note:
+        case .all, .files:
             fileSearch.cancel()
             cachedFileHits = []
             lastFileQueryTerm = ""
             isSearchingFiles = false
-            query = ""
-            activeTab = .clipboard
-            selectedIndex = 0
+            performBatchUpdate {
+                query = ""
+                activeTab = .clipboard
+                selectedIndex = 0
+            }
+        case .note:
+            // Preserve the user's draft in note mode; do not wipe text on Tab
+            break
         case .clipboard:
             returnToAllMode()
         }
     }
 
-    /// Exits Files / Clipboard sub-mode and returns cleanly to the main All launcher mode.
+    /// Exits Files / Clipboard / Note sub-mode and returns cleanly to the main All launcher mode.
     func returnToAllMode() {
         fileSearch.cancel()
         cachedFileHits = []
         lastFileQueryTerm = ""
         isSearchingFiles = false
-        query = ""
-        activeTab = .all
-        selectedIndex = 0
+        quickNoteColor = .neutral
+        performBatchUpdate {
+            query = ""
+            activeTab = .all
+            selectedIndex = 0
+        }
+    }
+
+    private func performBatchUpdate(_ updates: () -> Void) {
+        isBatchUpdating = true
+        updates()
+        isBatchUpdating = false
         recomputeResults()
     }
 
@@ -286,8 +311,11 @@ final class LauncherViewModel: ObservableObject {
 
     func activate(_ item: LauncherResultKind, alternate: Bool = false) {
         if case .command(let cmd) = item, case .openClipboardHistory = cmd.action {
-            query = ""
-            activeTab = .clipboard
+            performBatchUpdate {
+                query = ""
+                activeTab = .clipboard
+                selectedIndex = 0
+            }
             return
         }
         onRequestExecute?(item, alternate)
@@ -322,8 +350,16 @@ final class LauncherViewModel: ObservableObject {
 
         // When entering note mode via "n " prefix, promote to sticky .note mode and strip "n " from the field.
         if activeTab == .all && parsed.mode == .note {
+            isBatchUpdating = true
             activeTab = .note
             query = parsed.term
+            isBatchUpdating = false
+            effectiveMode = .note
+            fileSearch.cancel()
+            isSearchingFiles = false
+            results = []
+            selectedIndex = 0
+            lastSearchDurationUs = (ProcessInfo.processInfo.systemUptime - startTime) * 1_000_000
             return
         }
 

@@ -68,11 +68,22 @@ struct LauncherView: View {
 
     private var searchHeader: some View {
         HStack(alignment: vm.effectiveMode == .note ? .top : .center, spacing: round(10 * s)) {
-            Image(systemName: headerSymbol)
-                .font(.system(size: round(18 * s), weight: .medium))
-                .foregroundStyle(headerAccent)
-                .frame(width: round(24 * s))
-                .padding(.top, vm.effectiveMode == .note ? round(3 * s) : 0)
+            if vm.effectiveMode == .note {
+                ZStack {
+                    RoundedRectangle(cornerRadius: round(7 * s), style: .continuous)
+                        .fill(headerAccent.opacity(0.16))
+                    Image(systemName: headerSymbol)
+                        .font(.system(size: round(14 * s), weight: .semibold))
+                        .foregroundStyle(headerAccent)
+                }
+                .frame(width: round(26 * s), height: round(26 * s))
+                .padding(.top, round(1 * s))
+            } else {
+                Image(systemName: headerSymbol)
+                    .font(.system(size: round(18 * s), weight: .medium))
+                    .foregroundStyle(headerAccent)
+                    .frame(width: round(24 * s))
+            }
 
             if vm.effectiveMode == .note {
                 TextField(placeholderText, text: $vm.query, axis: .vertical)
@@ -81,6 +92,7 @@ struct LauncherView: View {
                     .lineLimit(1...10)
                     .focused($searchFocused)
                     .disableAutocorrection(true)
+                    .padding(.top, round(1 * s))
             } else {
                 TextField(placeholderText, text: $vm.query)
                     .textFieldStyle(.plain)
@@ -110,20 +122,68 @@ struct LauncherView: View {
     }
 
     private var noteModeHintBar: some View {
-        HStack(spacing: round(8 * s)) {
-            Image(systemName: "note.text")
+        HStack(spacing: round(10 * s)) {
+            Text("メモ")
                 .font(.system(size: round(10.5 * s), weight: .semibold))
                 .foregroundStyle(headerAccent)
-            Text("一口メモモード")
-                .font(.system(size: round(10.5 * s), weight: .semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text("↩ 保存 · ⌘↩ 改行 · Esc 戻る")
-                .font(.system(size: round(10.5 * s), weight: .medium))
-                .foregroundStyle(.tertiary)
+                .padding(.horizontal, round(7 * s))
+                .padding(.vertical, round(2.5 * s))
+                .background(headerAccent.opacity(0.14), in: Capsule())
+
+            HStack(spacing: round(5 * s)) {
+                ForEach(NoteColor.allCases) { color in
+                    let isSelected = vm.quickNoteColor == color
+                    Button {
+                        vm.quickNoteColor = color
+                        searchFocused = true
+                    } label: {
+                        Circle()
+                            .fill(color == .neutral ? Color.primary.opacity(0.22) : color.swatchColor)
+                            .frame(width: round(10 * s), height: round(10 * s))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        isSelected ? Color.primary.opacity(0.85) : Color.primary.opacity(0.16),
+                                        lineWidth: isSelected ? 1.5 : 0.6
+                                    )
+                            )
+                            .scaleEffect(isSelected ? 1.15 : 1.0)
+                            .frame(width: round(15 * s), height: round(15 * s))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(color.label)
+                }
+            }
+
+            Spacer(minLength: round(6 * s))
+
+            HStack(spacing: round(8 * s)) {
+                noteKeyHint(key: "↩", label: "保存")
+                noteKeyHint(key: "⌘↩", label: "改行")
+                noteKeyHint(key: "Esc", label: "戻る")
+            }
         }
         .padding(.horizontal, round(16 * s))
         .padding(.vertical, round(8 * s))
+    }
+
+    private func noteKeyHint(key: String, label: String) -> some View {
+        HStack(spacing: round(3.5 * s)) {
+            Text(key)
+                .font(.system(size: round(9.5 * s), weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, round(5 * s))
+                .padding(.vertical, round(1.5 * s))
+                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: round(4 * s), style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: round(4 * s), style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
+            Text(label)
+                .font(.system(size: round(10 * s), weight: .medium))
+                .foregroundStyle(.tertiary)
+        }
     }
 
     private var headerSymbol: String {
@@ -140,7 +200,10 @@ struct LauncherView: View {
         case .all:       return .accentColor
         case .files:     return .orange
         case .clipboard: return .teal
-        case .note:      return Color(red: 0.95, green: 0.75, blue: 0.14)
+        case .note:
+            return vm.quickNoteColor == .neutral
+                ? Color(red: 0.94, green: 0.72, blue: 0.14)
+                : vm.quickNoteColor.swatchColor
         }
     }
 
@@ -149,7 +212,7 @@ struct LauncherView: View {
         case .all:       return "アプリを検索"
         case .files:     return "ファイルを検索"
         case .clipboard: return "履歴を検索"
-        case .note:      return "一口メモを入力"
+        case .note:      return "メモを入力…"
         }
     }
 
@@ -318,7 +381,7 @@ struct LauncherView: View {
                 ? "クリップボード履歴はまだありません"
                 : "一致する履歴がありません"
         case .note:
-            return "一口メモを入力して Return で保存"
+            return "メモを入力して Return で保存"
         }
     }
 
@@ -327,7 +390,7 @@ struct LauncherView: View {
         case .all:       return "先頭に Space を入力するとファイル検索、cb でクリップボード履歴へ切替"
         case .files:     return "ホーム配下（~/Library 除く）を OS の Spotlight 索引から省電力検索"
         case .clipboard: return "テキストをコピー（⌘C）すると自動でここに蓄積されます"
-        case .note:      return "⌘↩ で改行、↩ でそのまま保存して閉じます"
+        case .note:      return "⌘↩ / ⇧↩ で改行、↩ でそのまま保存して閉じます"
         }
     }
 
