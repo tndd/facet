@@ -5,6 +5,16 @@ import FacetCore
 struct OverviewSettingsPane: View {
     @ObservedObject var state: AppState
     @ObservedObject var drawer: DrawerStore
+    @State private var showResetConfirm = false
+
+    private var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+           !build.isEmpty, build != "1" {
+            return "\(short) (\(build))"
+        }
+        return short
+    }
 
     var body: some View {
         Form {
@@ -146,37 +156,106 @@ struct OverviewSettingsPane: View {
                 .padding(.vertical, 1)
             }
 
-            // Compact Status Strip + Quit Button in 1 clean row
+            // Startup & Runtime Status (merged from General)
             Section {
+                Toggle("ログイン時に自動で開く", isOn: Binding(
+                    get: { state.launchAtLogin },
+                    set: { state.setLaunchAtLogin($0) }
+                ))
+                .disabled(state.isStaging)
+
                 HStack(spacing: 12) {
-                    HStack(spacing: 12) {
-                        StatusPill(
-                            label: state.tapActive ? (state.isStaging ? "プレビュー中" : "入力稼働中") : "権限待ち",
-                            isOK: state.tapActive
-                        )
-                        StatusPill(
-                            label: state.multitouchDevices > 0 ? "トラックパッド接続" : "トラックパッド未検出",
-                            isOK: state.multitouchDevices > 0
-                        )
-                        if !drawer.hiddenIDs.isEmpty {
-                            Text("収納 \(drawer.hiddenIDs.count)件")
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
+                    StatusPill(
+                        label: state.tapActive ? (state.isStaging ? "プレビュー中" : "入力稼働中") : "権限待ち",
+                        isOK: state.tapActive
+                    )
+                    StatusPill(
+                        label: state.multitouchDevices > 0 ? "トラックパッド接続" : "トラックパッド未検出",
+                        isOK: state.multitouchDevices > 0
+                    )
+                    if !drawer.hiddenIDs.isEmpty {
+                        Text("収納 \(drawer.hiddenIDs.count)件")
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-
                     Spacer()
-
-                    Button(state.isStaging ? "プレビューを終了" : "Facet を終了", role: .destructive) {
-                        NSApp.terminate(nil)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
                 .padding(.vertical, 2)
+            } header: {
+                Text("起動と稼働状態")
+            } footer: {
+                Text("常駐中にランチャーや Spotlight から「Facet」を起動すると、この設定ウィンドウが前面に表示されます。")
+            }
+
+            // About & Management (merged from General)
+            Section("アプリ情報と管理") {
+                HStack(spacing: 12) {
+                    FacetAppIconView(size: 38)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Facet")
+                                .font(.system(size: 14, weight: .semibold))
+                            if state.isStaging {
+                                Text("Staging Preview")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.indigo)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.indigo.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text("バージョン \(appVersion) · macOS の入力・ウィンドウ・メニューバーをひとつに。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("初期設定に戻す")
+                            .font(.system(size: 13))
+                        Text("キー割当やスクロール設定を既定値にリセットします")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("リセット…") {
+                        showResetConfirm = true
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(state.isStaging ? "ステージングプレビューを終了" : "Facet を終了")
+                            .font(.system(size: 13))
+                        Text(state.isStaging ? "本番の Facet には影響しません" : "収納中のメニューバーアイコンをすべて元の位置に戻して終了します")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("終了", role: .destructive) {
+                        NSApp.terminate(nil)
+                    }
+                    .controlSize(.small)
+                }
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            "すべての設定を初期値に戻しますか？",
+            isPresented: $showResetConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("初期設定に戻す", role: .destructive) {
+                state.config = AppConfig()
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("カスタムのキー割当やマウススクロール設定が既定値にリセットされます。")
+        }
     }
 
     private func quickIconBadge(symbol: String, tint: Color) -> some View {
