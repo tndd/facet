@@ -345,18 +345,13 @@ final class LauncherViewModel: ObservableObject {
     func recomputeResults() {
         let parsed = ParsedLauncherQuery.parse(query, forcedMode: activeTab == .all ? nil : activeTab)
 
-        // When entering note mode via "k " prefix, promote to sticky .note mode and strip "k " from the field.
-        if activeTab == .all && parsed.mode == .note {
+        // When entering a sub-mode via explicit prefix (" ", "'", "f ", "cb", "cb ", "clip ", "k "),
+        // promote to that sticky mode and strip the prefix cleanly from the search box.
+        if activeTab == .all && parsed.explicitPrefix && parsed.mode != .all {
             isBatchUpdating = true
-            activeTab = .note
+            activeTab = parsed.mode
             query = parsed.term
             isBatchUpdating = false
-            effectiveMode = .note
-            fileSearch.cancel()
-            isSearchingFiles = false
-            results = []
-            selectedIndex = 0
-            return
         }
 
         effectiveMode = parsed.mode

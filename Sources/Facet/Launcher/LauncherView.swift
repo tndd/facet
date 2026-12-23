@@ -79,6 +79,15 @@ struct LauncherView: View {
                     .font(.system(size: round(18 * s), weight: .medium))
                     .foregroundStyle(headerAccent)
                     .frame(width: round(24 * s))
+
+                if let badge = modeHeaderBadge {
+                    Text(badge)
+                        .font(.system(size: round(11 * s), weight: .semibold))
+                        .foregroundStyle(headerAccent)
+                        .padding(.horizontal, round(7.5 * s))
+                        .padding(.vertical, round(3 * s))
+                        .background(headerAccent.opacity(0.14), in: Capsule())
+                }
             }
 
             if vm.effectiveMode == .note {
@@ -221,6 +230,14 @@ struct LauncherView: View {
             return vm.quickNoteColor == .neutral
                 ? Color(red: 0.94, green: 0.72, blue: 0.14)
                 : vm.quickNoteColor.swatchColor
+        }
+    }
+
+    private var modeHeaderBadge: String? {
+        switch vm.effectiveMode {
+        case .files:     return "ファイル"
+        case .clipboard: return "履歴"
+        case .all, .note: return nil
         }
     }
 

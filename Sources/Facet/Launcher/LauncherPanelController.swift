@@ -245,7 +245,15 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             guard let self, let panel = self.panel, panel.isVisible else { return }
             if let textField = Self.findFirstTextField(in: panel.contentView) {
                 panel.makeFirstResponder(textField)
+                // Ensure AppKit's live field editor drops any stripped mode prefix (" ", "f ", "'", "k ", "cb ").
+                let expected = self.viewModel.query
+                if textField.stringValue != expected {
+                    textField.stringValue = expected
+                }
                 if let editor = textField.currentEditor() {
+                    if editor.string != expected {
+                        editor.string = expected
+                    }
                     let end = (editor.string as NSString).length
                     editor.selectedRange = NSRange(location: end, length: 0)
                 }
