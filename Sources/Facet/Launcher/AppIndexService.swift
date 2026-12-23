@@ -165,7 +165,7 @@ final class AppIndexService {
             let localized = localizedRaw.hasSuffix(".app")
                 ? String(localizedRaw.dropLast(4))
                 : localizedRaw
-            let displayDir = abbreviatePath(url.deletingLastPathComponent().path)
+            let displayDir = LauncherPathUtilities.abbreviatePath(url.deletingLastPathComponent().path)
             results.append(
                 IndexedApp(
                     id: "app:\(path)",
@@ -267,14 +267,5 @@ final class AppIndexService {
             )
         }
         return panes
-    }
-
-    static func abbreviatePath(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
     }
 }

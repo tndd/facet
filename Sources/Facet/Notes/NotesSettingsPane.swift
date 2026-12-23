@@ -14,24 +14,7 @@ struct NotesSettingsPane: View {
         Form {
             Section {
                 HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 1.00, green: 0.82, blue: 0.22),
-                                        Color(red: 0.94, green: 0.65, blue: 0.08)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: 34, height: 34)
-                            .shadow(color: Color.orange.opacity(0.22), radius: 2, y: 1)
-                        Image(systemName: "lightbulb.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
+                    KeepLightbulbEmblem(size: 34, iconSize: 16, cornerRadius: 8)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("メモボード")

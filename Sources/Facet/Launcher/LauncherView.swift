@@ -6,13 +6,11 @@ struct LauncherView: View {
     @ObservedObject var vm: LauncherViewModel
     @FocusState private var searchFocused: Bool
 
-    /// Physical baseline multiplier so `vm.windowScale == 1.0` (100%) matches the refined comfortable size.
-    static let baseScale: CGFloat = 1.2
-    /// Sleek narrower base width (at 100%, `520 * 1.2 = 624pt`).
-    static let baseWidth: CGFloat = 520
-
-    private var s: CGFloat { CGFloat(vm.windowScale) * Self.baseScale }
-    private var panelWidth: CGFloat { round(Self.baseWidth * s * CGFloat(vm.widthScale)) }
+    private var metrics: LauncherLayoutMetrics {
+        LauncherLayoutMetrics(windowScale: vm.windowScale, widthScale: vm.widthScale)
+    }
+    private var s: CGFloat { metrics.scale }
+    private var panelWidth: CGFloat { metrics.panelWidth }
 
     private var hasBodyContent: Bool {
         if vm.effectiveMode == .clipboard || vm.effectiveMode == .note {
@@ -22,8 +20,7 @@ struct LauncherView: View {
     }
 
     private var dynamicListHeight: CGFloat {
-        let count = max(1, min(vm.results.count, vm.maxVisibleResults))
-        return CGFloat(count) * round(48 * s) + round(12 * s)
+        metrics.listHeight(resultCount: vm.results.count, maxVisibleResults: vm.maxVisibleResults)
     }
 
     var body: some View {
@@ -317,7 +314,7 @@ struct LauncherView: View {
                     clipboardPreviewPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(height: round(320 * s))
+                .frame(height: metrics.clipboardBodyHeight)
             }
         }
     }

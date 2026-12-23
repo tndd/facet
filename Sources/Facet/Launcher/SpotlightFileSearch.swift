@@ -1,5 +1,6 @@
 import CoreServices
 import Foundation
+import FacetCore
 
 struct SpotlightFileHit: Identifiable, Sendable {
     let id: String
@@ -87,7 +88,7 @@ final class SpotlightFileSearch {
     }
 
     private func execute(term: String, limit: Int, expectedGeneration: UInt64) -> [SpotlightFileHit] {
-        let escaped = escapeQueryLiteral(term)
+        let escaped = SpotlightQueryHelper.escapeQueryLiteral(term)
         // Prefer filename match and exclude application bundles (already served instantaneously from AppIndexService)
         let predicate = "(kMDItemFSName == '*\(escaped)*'cd || kMDItemDisplayName == '*\(escaped)*'cd) && kMDItemContentType != 'com.apple.application-bundle'"
 
@@ -127,23 +128,15 @@ final class SpotlightFileSearch {
             guard let raw = MDQueryGetResultAtIndex(query, i) else { continue }
             let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
             guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String else { continue }
-            if isNoisyPath(path) { continue }
+            if SpotlightQueryHelper.isNoisyPath(path) { continue }
 
             let url = URL(fileURLWithPath: path)
             let name = url.lastPathComponent
-            let lowerName = name.lowercased()
             let contentType = MDItemCopyAttribute(item, kMDItemContentType) as? String ?? ""
             let isDir = (contentType == "public.folder")
 
-            let parent = AppIndexService.abbreviatePath(url.deletingLastPathComponent().path)
-            var rank = 0
-            if lowerName == lowerTerm { rank += 1000 }
-            else if lowerName.hasPrefix(lowerTerm) { rank += 500 }
-            else if lowerName.contains(lowerTerm) { rank += 200 }
-            if isDir { rank += 30 }
-            // Prefer shallower paths (closer to Desktop/Documents/Downloads/repo roots)
-            let depth = path.split(separator: "/").count
-            rank -= depth * 12
+            let parent = LauncherPathUtilities.abbreviatePath(url.deletingLastPathComponent().path)
+            let rank = SpotlightQueryHelper.rankFileHit(name: name, path: path, isDirectory: isDir, lowerTerm: lowerTerm)
 
             scored.append((
                 SpotlightFileHit(
@@ -163,29 +156,5 @@ final class SpotlightFileSearch {
         }
 
         return Array(scored.prefix(limit).map(\.hit))
-    }
-
-    private func escapeQueryLiteral(_ s: String) -> String {
-        var out = ""
-        out.reserveCapacity(s.count)
-        for ch in s {
-            switch ch {
-            case "\\", "'", "\"", "*":
-                out.append("\\")
-                out.append(ch)
-            default:
-                out.append(ch)
-            }
-        }
-        return out
-    }
-
-    private func isNoisyPath(_ path: String) -> Bool {
-        path.contains("/.git/")
-            || path.contains("/node_modules/")
-            || path.contains("/.build/")
-            || path.contains("/DerivedData/")
-            || path.contains("/__pycache__/")
-            || path.contains("/.venv/")
     }
 }

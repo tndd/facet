@@ -6,6 +6,9 @@ import FacetCore
 // MARK: - Refined Google Keep Palette (Light & Dark)
 
 extension NoteColor {
+    /// Shared warm amber accent used for pins, floating badges, and undo highlights.
+    static let pinAccent = Color(red: 0.96, green: 0.76, blue: 0.18)
+
     /// Saturated swatch dot used in color pickers and filter pills.
     var swatchColor: Color {
         switch self {
@@ -47,7 +50,7 @@ extension NoteColor {
         switch self {
         case .neutral:
             if isEmphasized {
-                return Color(red: 0.96, green: 0.76, blue: 0.18).opacity(isDark ? 0.72 : 0.75)
+                return Self.pinAccent.opacity(isDark ? 0.72 : 0.75)
             }
             if isHovered {
                 return isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.22)
@@ -97,7 +100,7 @@ struct NoteUndoToast: Identifiable, Equatable {
     }
 }
 
-// MARK: - NoteStore
+// MARK: - NoteStore (Thin @MainActor Reactive Shell over FacetCore.NotesDocument)
 
 @MainActor
 final class NoteStore: ObservableObject {
@@ -105,73 +108,37 @@ final class NoteStore: ObservableObject {
     @Published private(set) var managedLabels: [String] = []
     @Published var undoToast: NoteUndoToast?
 
+    private var document = NotesDocument()
+    private let ioQueue = DispatchQueue(label: "facet.notes.persistence", qos: .utility)
+
     let storageDirectoryURL: URL
     var storageFileURL: URL { fileURL }
     private let fileURL: URL
     private var saveWorkItem: DispatchWorkItem?
     private var toastDismissWorkItem: DispatchWorkItem?
 
-    init(isStaging: Bool) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(isStaging ? "Facet-Staging" : "Facet", isDirectory: true)
+    init(fileURL: URL) {
+        let base = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.storageDirectoryURL = base
-        self.fileURL = base.appendingPathComponent("notes.json")
+        self.fileURL = fileURL
         load()
     }
 
     // MARK: - Derived Counts & Collections
 
-    var activeNotesCount: Int {
-        notes.reduce(0) { $0 + ((!$1.isArchived && !$1.isTrashed) ? 1 : 0) }
-    }
-
-    var archivedCount: Int {
-        notes.reduce(0) { $0 + (($1.isArchived && !$1.isTrashed) ? 1 : 0) }
-    }
-
-    var trashedCount: Int {
-        notes.reduce(0) { $0 + ($1.isTrashed ? 1 : 0) }
-    }
-
-    var floatingNotes: [NoteItem] {
-        notes.filter { $0.isFloating && !$0.isTrashed }
-    }
-
-    /// All known labels (explicitly managed + any present on non-trashed notes), sorted cleanly.
-    var allLabels: [String] {
-        var result: [String] = []
-        var seen: Set<String> = []
-
-        func appendUnique(_ raw: String) {
-            let norm = NoteTagParser.normalize(raw)
-            guard !norm.isEmpty else { return }
-            let key = norm.lowercased()
-            if !seen.contains(key) {
-                seen.insert(key)
-                result.append(norm)
-            }
-        }
-
-        for lbl in managedLabels { appendUnique(lbl) }
-        for note in notes where !note.isTrashed {
-            for lbl in note.labels { appendUnique(lbl) }
-        }
-        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
+    var activeNotesCount: Int { document.activeNotesCount }
+    var archivedCount: Int { document.archivedCount }
+    var trashedCount: Int { document.trashedCount }
+    var floatingNotes: [NoteItem] { document.floatingNotes }
+    var allLabels: [String] { document.allLabels }
 
     func noteCount(forLabel label: String) -> Int {
-        notes.reduce(0) { acc, note in
-            guard !note.isTrashed else { return acc }
-            let has = note.labels.contains { $0.caseInsensitiveCompare(label) == .orderedSame }
-            return acc + (has ? 1 : 0)
-        }
+        document.noteCount(forLabel: label)
     }
 
     func noteCount(forColor color: NoteColor) -> Int {
-        notes.reduce(0) { acc, note in
-            acc + ((!note.isTrashed && note.color == color) ? 1 : 0)
-        }
+        document.noteCount(forColor: color)
     }
 
     func partitionedNotes(
@@ -181,7 +148,7 @@ final class NoteStore: ObservableObject {
         floatingOnly: Bool = false
     ) -> PartitionedNotes {
         NoteQueryEngine.filterAndPartition(
-            notes: notes,
+            notes: document.notes,
             scope: scope,
             searchText: searchText,
             colorFilter: colorFilter,
@@ -190,7 +157,7 @@ final class NoteStore: ObservableObject {
     }
 
     func note(id: UUID) -> NoteItem? {
-        notes.first { $0.id == id }
+        document.note(id: id)
     }
 
     // MARK: - Note CRUD
@@ -204,274 +171,153 @@ final class NoteStore: ObservableObject {
         isPinned: Bool = false,
         isFloating: Bool = false
     ) -> NoteItem {
-        let now = Date()
-        let canonicalLabels = normalizeAndRegisterLabels(labels)
-        let item = NoteItem(
-            id: UUID(),
+        let item = document.createNote(
             title: title,
             body: body,
             color: color,
-            labels: canonicalLabels,
+            labels: labels,
             isPinned: isPinned,
-            isFloating: isFloating,
-            isArchived: false,
-            trashedAt: nil,
-            createdAt: now,
-            updatedAt: now
+            isFloating: isFloating
         )
-        notes.insert(item, at: 0)
-        scheduleSave()
+        publishAndScheduleSave()
         return item
     }
 
     @discardableResult
     func duplicateNote(id: UUID) -> NoteItem? {
-        guard let original = note(id: id) else { return nil }
-        return createNote(
-            title: original.title,
-            body: original.body,
-            color: original.color,
-            labels: original.labels,
-            isPinned: original.isPinned,
-            isFloating: false
-        )
+        guard let copy = document.duplicateNote(id: id) else { return nil }
+        publishAndScheduleSave()
+        return copy
     }
 
     func updateNote(_ id: UUID, touchUpdatedAt: Bool = true, mutate: (inout NoteItem) -> Void) {
-        guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
-        var copy = notes[idx]
-        mutate(&copy)
-        guard copy != notes[idx] else { return }
-        if touchUpdatedAt {
-            copy.updatedAt = Date()
+        if document.updateNote(id, touchUpdatedAt: touchUpdatedAt, mutate: mutate) {
+            publishAndScheduleSave()
         }
-        notes[idx] = copy
-        scheduleSave()
     }
 
     // MARK: - Pin / Float / Color
 
     func togglePin(id: UUID) {
-        updateNote(id, touchUpdatedAt: false) { note in
-            guard !note.isTrashed else { return }
-            note.isPinned.toggle()
-            if note.isPinned && note.isArchived {
-                note.isArchived = false
-            }
+        if document.togglePin(id: id) {
+            publishAndScheduleSave()
         }
     }
 
     func toggleFloating(id: UUID) {
-        updateNote(id, touchUpdatedAt: false) { note in
-            guard !note.isTrashed else { return }
-            note.isFloating.toggle()
-            if note.isFloating && note.isArchived {
-                note.isArchived = false
-            }
+        if document.toggleFloating(id: id) {
+            publishAndScheduleSave()
         }
     }
 
     func setFloating(id: UUID, _ floating: Bool) {
-        updateNote(id, touchUpdatedAt: false) { $0.isFloating = floating }
+        if document.setFloating(id: id, floating) {
+            publishAndScheduleSave()
+        }
     }
 
     func setColor(id: UUID, color: NoteColor) {
-        updateNote(id, touchUpdatedAt: false) { $0.color = color }
+        if document.setColor(id: id, color: color) {
+            publishAndScheduleSave()
+        }
     }
 
     // MARK: - Labels / Hashtags
 
     @discardableResult
     func addManagedLabel(_ raw: String) -> String? {
-        let norm = NoteTagParser.normalize(raw)
-        guard !norm.isEmpty else { return nil }
-        if let existing = managedLabels.first(where: { $0.caseInsensitiveCompare(norm) == .orderedSame }) {
-            return existing
+        guard let result = document.addManagedLabel(raw) else { return nil }
+        if result.added {
+            publishAndScheduleSave()
         }
-        managedLabels.append(norm)
-        scheduleSave()
-        return norm
+        return result.canonical
     }
 
     func renameLabel(from oldName: String, to rawNewName: String) {
-        let newName = NoteTagParser.normalize(rawNewName)
-        guard !newName.isEmpty else { return }
-        guard oldName != newName else { return }
-
-        // Update managedLabels list
-        var updatedManaged: [String] = []
-        var seen: Set<String> = []
-        for lbl in managedLabels {
-            let replaced = lbl.caseInsensitiveCompare(oldName) == .orderedSame ? newName : lbl
-            let key = replaced.lowercased()
-            if !seen.contains(key) {
-                seen.insert(key)
-                updatedManaged.append(replaced)
-            }
+        if document.renameLabel(from: oldName, to: rawNewName) {
+            publishAndScheduleSave()
         }
-        if !seen.contains(newName.lowercased()) {
-            updatedManaged.append(newName)
-        }
-        managedLabels = updatedManaged
-
-        // Update all notes referencing oldName
-        for idx in notes.indices {
-            if notes[idx].labels.contains(where: { $0.caseInsensitiveCompare(oldName) == .orderedSame }) {
-                var next: [String] = []
-                var noteSeen: Set<String> = []
-                for lbl in notes[idx].labels {
-                    let replaced = lbl.caseInsensitiveCompare(oldName) == .orderedSame ? newName : lbl
-                    let key = replaced.lowercased()
-                    if !noteSeen.contains(key) {
-                        noteSeen.insert(key)
-                        next.append(replaced)
-                    }
-                }
-                notes[idx].labels = next
-            }
-        }
-        scheduleSave()
     }
 
     func deleteLabel(_ name: String) {
-        managedLabels.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
-        for idx in notes.indices {
-            notes[idx].labels.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
+        if document.deleteLabel(name) {
+            publishAndScheduleSave()
         }
-        scheduleSave()
     }
 
     func toggleLabel(_ rawLabel: String, on noteID: UUID) {
-        let norm = NoteTagParser.normalize(rawLabel)
-        guard !norm.isEmpty else { return }
-        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-
-        if let existingIdx = notes[idx].labels.firstIndex(where: { $0.caseInsensitiveCompare(norm) == .orderedSame }) {
-            notes[idx].labels.remove(at: existingIdx)
-        } else {
-            let canonical = addManagedLabel(norm) ?? norm
-            notes[idx].labels.append(canonical)
+        if document.toggleLabel(rawLabel, on: noteID) {
+            publishAndScheduleSave()
         }
-        scheduleSave()
     }
 
     func addLabel(_ rawLabel: String, to noteID: UUID) {
-        let norm = NoteTagParser.normalize(rawLabel)
-        guard !norm.isEmpty else { return }
-        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        guard !notes[idx].labels.contains(where: { $0.caseInsensitiveCompare(norm) == .orderedSame }) else { return }
-        let canonical = addManagedLabel(norm) ?? norm
-        notes[idx].labels.append(canonical)
-        scheduleSave()
+        if document.addLabel(rawLabel, to: noteID) {
+            publishAndScheduleSave()
+        }
     }
 
     func removeLabel(_ name: String, from noteID: UUID) {
-        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        let before = notes[idx].labels.count
-        notes[idx].labels.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
-        if notes[idx].labels.count != before {
-            scheduleSave()
+        if document.removeLabel(name, from: noteID) {
+            publishAndScheduleSave()
         }
     }
 
-    /// Scans `note.title` + `note.body` for `#tag` tokens and attaches any newly typed tags automatically.
     func syncInlineHashtags(for noteID: UUID) {
-        guard let note = note(id: noteID) else { return }
-        let detected = NoteTagParser.extractTags(from: note.title + "\n" + note.body)
-        for tag in detected {
-            addLabel(tag, to: noteID)
+        if document.syncInlineHashtags(for: noteID) {
+            publishAndScheduleSave()
         }
-    }
-
-    private func normalizeAndRegisterLabels(_ rawLabels: [String]) -> [String] {
-        var out: [String] = []
-        var seen: Set<String> = []
-        for raw in rawLabels {
-            guard let canonical = addManagedLabel(raw) else { continue }
-            let key = canonical.lowercased()
-            if !seen.contains(key) {
-                seen.insert(key)
-                out.append(canonical)
-            }
-        }
-        return out
     }
 
     // MARK: - Archive & Trash Lifecycle (with Undo Toast)
 
     func toggleArchive(id: UUID) {
-        guard let original = note(id: id), !original.isTrashed else { return }
-        let archiving = !original.isArchived
-        let snapshot = original
-
-        updateNote(id, touchUpdatedAt: false) { note in
-            note.isArchived = archiving
-            if archiving {
-                note.isPinned = false
-                note.isFloating = false
-            }
-        }
-
+        guard let outcome = document.toggleArchive(id: id) else { return }
+        publishAndScheduleSave()
+        let snapshot = outcome.previous
         presentUndoToast(
-            message: archiving ? "メモをアーカイブしました" : "アーカイブを解除しました"
+            message: outcome.archiving ? "メモをアーカイブしました" : "アーカイブを解除しました"
         ) { [weak self] in
             self?.restoreState(snapshot)
         }
     }
 
     func moveToTrash(id: UUID) {
-        guard let original = note(id: id), !original.isTrashed else { return }
-        let snapshot = original
-
-        updateNote(id, touchUpdatedAt: false) { note in
-            note.trashedAt = Date()
-            note.isPinned = false
-            note.isFloating = false
-        }
-
+        guard let snapshot = document.moveToTrash(id: id) else { return }
+        publishAndScheduleSave()
         presentUndoToast(message: "メモをゴミ箱に移動しました") { [weak self] in
             self?.restoreState(snapshot)
         }
     }
 
     func restoreFromTrash(id: UUID) {
-        guard let original = note(id: id), original.isTrashed else { return }
-        updateNote(id, touchUpdatedAt: false) { note in
-            note.trashedAt = nil
+        if document.restoreFromTrash(id: id) {
+            publishAndScheduleSave()
         }
     }
 
     func deletePermanently(id: UUID) {
-        let before = notes.count
-        notes.removeAll { $0.id == id }
-        if notes.count != before {
-            scheduleSave()
+        if document.deletePermanently(id: id) {
+            publishAndScheduleSave()
         }
     }
 
     func emptyTrash() {
-        let before = notes.count
-        notes.removeAll { $0.isTrashed }
-        if notes.count != before {
-            scheduleSave()
+        if document.emptyTrash() {
+            publishAndScheduleSave()
         }
     }
 
     func clearAll() {
-        guard !notes.isEmpty || !managedLabels.isEmpty else { return }
-        notes.removeAll()
-        managedLabels.removeAll()
-        dismissUndoToast()
-        scheduleSave()
+        if document.clearAll() {
+            dismissUndoToast()
+            publishAndScheduleSave()
+        }
     }
 
     private func restoreState(_ snapshot: NoteItem) {
-        if let idx = notes.firstIndex(where: { $0.id == snapshot.id }) {
-            notes[idx] = snapshot
-        } else {
-            notes.insert(snapshot, at: 0)
-        }
-        scheduleSave()
+        document.restoreState(snapshot)
+        publishAndScheduleSave()
     }
 
     private func presentUndoToast(message: String, restore: @escaping () -> Void) {
@@ -492,26 +338,43 @@ final class NoteStore: ObservableObject {
         undoToast = nil
     }
 
-    // MARK: - Persistence
+    // MARK: - Persistence (Off-Main-Thread Atomic Writes)
+
+    private func publishAndScheduleSave() {
+        if notes != document.notes {
+            notes = document.notes
+        }
+        if managedLabels != document.managedLabels {
+            managedLabels = document.managedLabels
+        }
+        scheduleSave()
+    }
 
     func flush() {
         saveWorkItem?.cancel()
         saveWorkItem = nil
-        persistNow()
+        let snapshot = document.snapshot
+        let targetURL = fileURL
+        ioQueue.sync {
+            Self.writeSnapshot(snapshot, to: targetURL)
+        }
     }
 
     private func load() {
         guard let data = try? Data(contentsOf: fileURL) else {
+            document = NotesDocument()
             notes = []
             managedLabels = []
             return
         }
         if let snapshot = try? NotesSnapshot.decodeFlexible(from: data) {
-            notes = snapshot.notes
-            managedLabels = snapshot.managedLabels
+            document = NotesDocument(snapshot: snapshot)
+            notes = document.notes
+            managedLabels = document.managedLabels
         } else {
             let backupURL = storageDirectoryURL.appendingPathComponent("notes.corrupted-\(Int(Date().timeIntervalSince1970)).json")
             try? FileManager.default.copyItem(at: fileURL, to: backupURL)
+            document = NotesDocument()
             notes = []
             managedLabels = []
         }
@@ -520,18 +383,22 @@ final class NoteStore: ObservableObject {
     private func scheduleSave() {
         saveWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.persistNow()
+            guard let self else { return }
+            let snapshot = self.document.snapshot
+            let targetURL = self.fileURL
+            self.ioQueue.async {
+                Self.writeSnapshot(snapshot, to: targetURL)
+            }
         }
         saveWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
-    private func persistNow() {
+    private nonisolated static func writeSnapshot(_ snapshot: NotesSnapshot, to url: URL) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let snapshot = NotesSnapshot(version: 2, managedLabels: managedLabels, notes: notes)
         guard let data = try? encoder.encode(snapshot) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
+        try? data.write(to: url, options: [.atomic])
     }
 }

@@ -111,10 +111,10 @@ final class AppState: ObservableObject {
     @Published var launcherIndexedAppCount: Int = 0
     @Published var clipboardHistoryCount: Int = 0
 
-    /// True when launched as the isolated staging preview bundle (`dev.tndd.Facet.staging` or `--staging`).
-    /// Prevents clobbering a running production `/Applications/Facet.app` (`hidutil`, `CGEventTap`, `MenuDrawer`, power assertions).
-    let isStaging: Bool
-    private let configDefaults: UserDefaults
+    /// Environment holding staging flag, isolated UserDefaults suite, and storage paths.
+    let environment: AppEnvironment
+    var isStaging: Bool { environment.isStaging }
+    private var configDefaults: UserDefaults { environment.defaults }
 
     let batteryHistory: BatteryHistory
     let storageEngine: StorageEngine
@@ -156,40 +156,20 @@ final class AppState: ObservableObject {
     var onStatusVisualsChanged: (() -> Void)?
     var onRequestOpenSettings: ((SettingsTab?) -> Void)?
 
-    init() {
-        let staging = (Bundle.main.bundleIdentifier?.hasSuffix(".staging") == true)
-            || CommandLine.arguments.contains("--staging")
-        self.isStaging = staging
+    init(environment: AppEnvironment = .current()) {
+        self.environment = environment
+        let staging = environment.isStaging
 
-        let defaults: UserDefaults
-        if staging, let stagingSuite = UserDefaults(suiteName: "dev.tndd.Facet.staging") {
-            defaults = stagingSuite
-        } else {
-            defaults = .standard
-        }
-        self.configDefaults = defaults
-
-        // On first staging launch, seed from production config (read-only) so the user previews their real bindings
-        let loaded: AppConfig
-        if staging, defaults.data(forKey: "facet.appConfig.v1") == nil,
-           let prodSuite = UserDefaults(suiteName: "dev.tndd.Facet") {
-            loaded = ConfigStore.load(from: prodSuite)
-        } else {
-            loaded = ConfigStore.load(from: defaults)
-        }
+        let loaded = environment.loadInitialConfig()
         self.config = loaded
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Facet", isDirectory: true)
-        self.batteryHistory = BatteryHistory(url: appSupport.appendingPathComponent("battery.json"))
-        self.storageEngine = StorageEngine()
-        let clipboardFile = staging ? "clipboard-staging.json" : "clipboard.json"
-        let frecencyFile = staging ? "frecency-staging.json" : "frecency.json"
+        self.batteryHistory = BatteryHistory(url: environment.batteryHistoryURL)
+        self.storageEngine = StorageEngine(defaults: environment.defaults)
         self.clipboardMonitor = ClipboardMonitor(
             maxItems: loaded.launcher.clipboardMaxItems,
-            url: appSupport.appendingPathComponent(clipboardFile)
+            url: environment.clipboardHistoryURL
         )
-        self.launcherFrecency = FrecencyStore(url: appSupport.appendingPathComponent(frecencyFile))
+        self.launcherFrecency = FrecencyStore(url: environment.frecencyURL)
         self.clipboardHistoryCount = self.clipboardMonitor.store.entries.count
 
         let powerRef = self.systemPower
@@ -203,7 +183,7 @@ final class AppState: ObservableObject {
             }
         }
 
-        self.noteStore = NoteStore(isStaging: staging)
+        self.noteStore = NoteStore(fileURL: environment.notesFileURL)
         self.actions.onToggleAntiSleep = { [weak self] in
             self?.toggleAntiSleep()
         }
@@ -254,7 +234,11 @@ final class AppState: ObservableObject {
             store: self.noteStore,
             onOpenBoard: { [weak self] in self?.openNotesBoard() }
         )
-        self.notesBoardWindowController = NotesBoardWindowController(store: self.noteStore)
+        self.notesBoardWindowController = NotesBoardWindowController(
+            store: self.noteStore,
+            defaults: environment.defaults,
+            frameAutosaveName: environment.notesBoardWindowAutosaveName
+        )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
             self?.launcherIndexedAppCount = count

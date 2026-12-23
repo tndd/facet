@@ -1,0 +1,271 @@
+import SwiftUI
+import FacetCore
+
+struct NotesBoardSidebar: View {
+    @ObservedObject var store: NoteStore
+    let scope: NotesBoardScope
+    @Binding var isLabelsSectionExpanded: Bool
+    @Binding var isColorsSectionExpanded: Bool
+    let onSelectScope: (NotesBoardScope) -> Void
+    let onOpenLabelsEditor: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                KeepSidebarPillButton(
+                    title: "メモ",
+                    isSelected: scope == .notes,
+                    count: store.activeNotesCount,
+                    action: { onSelectScope(.notes) }
+                ) {
+                    Image(systemName: "lightbulb")
+                        .font(.system(size: 14.5, weight: scope == .notes ? .semibold : .regular))
+                }
+
+                KeepSidebarPillButton(
+                    title: "付箋",
+                    isSelected: scope == .floating,
+                    count: store.floatingNotes.count,
+                    action: { onSelectScope(.floating) }
+                ) {
+                    Image(systemName: "macwindow.on.rectangle")
+                        .font(.system(size: 14.5, weight: scope == .floating ? .semibold : .regular))
+                }
+
+                sectionDivider
+
+                KeepSidebarSectionHeader(
+                    title: "ラベル",
+                    isExpanded: $isLabelsSectionExpanded,
+                    trailingActionIcon: "pencil",
+                    trailingActionHelp: "ラベルを編集",
+                    onTrailingAction: onOpenLabelsEditor
+                )
+
+                if isLabelsSectionExpanded {
+                    ForEach(store.allLabels, id: \.self) { label in
+                        let selected = scope == .label(label)
+                        KeepSidebarPillButton(
+                            title: label,
+                            isSelected: selected,
+                            count: store.noteCount(forLabel: label),
+                            action: { onSelectScope(.label(label)) }
+                        ) {
+                            Image(systemName: "tag")
+                                .font(.system(size: 14.5, weight: selected ? .semibold : .regular))
+                        }
+                    }
+
+                    KeepSidebarPillButton(
+                        title: "ラベルの編集",
+                        isSelected: false,
+                        count: nil,
+                        action: onOpenLabelsEditor
+                    ) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 14.5, weight: .regular))
+                    }
+                }
+
+                sectionDivider
+
+                KeepSidebarSectionHeader(
+                    title: "色",
+                    isExpanded: $isColorsSectionExpanded
+                )
+
+                if isColorsSectionExpanded {
+                    ForEach(NoteColor.allCases.filter { $0 != .neutral }) { color in
+                        let selected = scope == .color(color)
+                        KeepSidebarPillButton(
+                            title: color.label,
+                            isSelected: selected,
+                            count: store.noteCount(forColor: color),
+                            rowHeight: 35,
+                            fontSize: 13,
+                            selectedBackground: color.swatchColor.opacity(colorScheme == .dark ? 0.26 : 0.20),
+                            selectedTextColor: colorScheme == .dark ? .white : .primary,
+                            action: { onSelectScope(.color(color)) }
+                        ) {
+                            Circle()
+                                .fill(color.swatchColor)
+                                .frame(width: 13, height: 13)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(color.swatchColor.opacity(0.35), lineWidth: 0.8)
+                                )
+                        }
+                    }
+                }
+
+                sectionDivider
+
+                KeepSidebarPillButton(
+                    title: "アーカイブ",
+                    isSelected: scope == .archive,
+                    count: store.archivedCount > 0 ? store.archivedCount : nil,
+                    action: { onSelectScope(.archive) }
+                ) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 14.5, weight: scope == .archive ? .semibold : .regular))
+                }
+
+                KeepSidebarPillButton(
+                    title: "ゴミ箱",
+                    isSelected: scope == .trash,
+                    count: store.trashedCount > 0 ? store.trashedCount : nil,
+                    action: { onSelectScope(.trash) }
+                ) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14.5, weight: scope == .trash ? .semibold : .regular))
+                }
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 20)
+            .padding(.trailing, 10)
+        }
+        .frame(width: 224)
+        .frame(maxHeight: .infinity)
+    }
+
+    private var sectionDivider: some View {
+        Divider()
+            .opacity(colorScheme == .dark ? 0.22 : 0.45)
+            .padding(.leading, 22)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+    }
+}
+
+// MARK: - Unified Right-Rounded Keep Sidebar Pill Button
+
+private struct KeepSidebarPillButton<Leading: View>: View {
+    let title: String
+    let isSelected: Bool
+    let count: Int?
+    var rowHeight: CGFloat = 40
+    var fontSize: CGFloat = 13.5
+    var selectedBackground: Color? = nil
+    var selectedTextColor: Color? = nil
+    let action: () -> Void
+    @ViewBuilder let leading: () -> Leading
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private let pillShape = UnevenRoundedRectangle(
+        topLeadingRadius: 0,
+        bottomLeadingRadius: 0,
+        bottomTrailingRadius: 22,
+        topTrailingRadius: 22,
+        style: .continuous
+    )
+
+    private var activeText: Color {
+        selectedTextColor ?? NoteColor.sidebarActiveText(for: colorScheme)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                leading()
+                    .foregroundStyle(isSelected ? activeText : .secondary)
+                    .frame(width: 20, alignment: .center)
+
+                Text(title)
+                    .font(.system(size: fontSize, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? activeText : .primary.opacity(0.88))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                if let count, count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? activeText.opacity(0.75) : Color.secondary.opacity(0.72))
+                }
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 16)
+            .frame(height: rowHeight)
+            .background(pillShape.fill(rowBackground))
+            .contentShape(pillShape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return selectedBackground ?? NoteColor.sidebarActivePill(for: colorScheme)
+        }
+        if isHovered {
+            return Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05)
+        }
+        return .clear
+    }
+}
+
+// MARK: - Collapsible Sidebar Section Header
+
+private struct KeepSidebarSectionHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    var trailingActionIcon: String? = nil
+    var trailingActionHelp: String? = nil
+    var onTrailingAction: (() -> Void)? = nil
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(isHovered ? .secondary : .tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12, height: 12)
+
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHovered ? .primary : .secondary)
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let icon = trailingActionIcon, let action = onTrailingAction, isHovered {
+                NoteIconButton(
+                    systemName: icon,
+                    helpText: trailingActionHelp ?? "",
+                    size: 20,
+                    iconSize: 10,
+                    action: action
+                )
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+    }
+}

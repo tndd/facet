@@ -1,0 +1,170 @@
+import AppKit
+import FacetCore
+
+/// IME-safe local keyboard & modifier monitor for the floating launcher panel.
+@MainActor
+final class LauncherKeyHandler {
+    private let viewModel: LauncherViewModel
+    private let onHide: () -> Void
+    private let onSaveQuickNote: (String, NoteColor) -> Void
+
+    private var keyMonitor: Any?
+    private var flagsMonitor: Any?
+
+    init(
+        viewModel: LauncherViewModel,
+        onHide: @escaping () -> Void,
+        onSaveQuickNote: @escaping (String, NoteColor) -> Void
+    ) {
+        self.viewModel = viewModel
+        self.onHide = onHide
+        self.onSaveQuickNote = onSaveQuickNote
+    }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+    }
+
+    func install(for panel: NSPanel) {
+        remove()
+        viewModel.isCommandHeld = NSEvent.modifierFlags.contains(.command)
+
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self, weak panel] event in
+            guard let self, let panel, panel.isVisible else { return event }
+            self.viewModel.isCommandHeld = event.modifierFlags.contains(.command)
+            return event
+        }
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak panel] event in
+            guard let self, let panel, panel.isVisible else { return event }
+            guard event.window === panel else { return event }
+            return self.handleKeyDown(event, in: panel)
+        }
+    }
+
+    func remove() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        if let monitor = flagsMonitor {
+            NSEvent.removeMonitor(monitor)
+            flagsMonitor = nil
+        }
+        viewModel.isCommandHeld = false
+    }
+
+    private func handleKeyDown(_ event: NSEvent, in panel: NSPanel) -> NSEvent? {
+        // CRITICAL for Japanese IME: while marked text (未確定変換) exists, let IME handle all keys!
+        if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
+            return event
+        }
+
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let isNoteMode = viewModel.effectiveMode == .note
+
+        switch event.keyCode {
+        case 53: // Esc -> return to All mode from Files/Clipboard/Note, otherwise hide launcher
+            if viewModel.effectiveMode != .all {
+                viewModel.returnToAllMode()
+            } else {
+                onHide()
+            }
+            return nil
+
+        case 125: // Down Arrow (let multiline note editor navigate lines naturally)
+            if !isNoteMode && mods.isEmpty {
+                viewModel.moveSelection(delta: 1)
+                return nil
+            }
+
+        case 126: // Up Arrow (let multiline note editor navigate lines naturally)
+            if !isNoteMode && mods.isEmpty {
+                viewModel.moveSelection(delta: -1)
+                return nil
+            }
+
+        case 48: // Tab -> cycle All / Clipboard (ignored in note mode to protect draft text)
+            if mods.isEmpty {
+                if !isNoteMode {
+                    viewModel.cycleTab()
+                }
+                return nil
+            }
+
+        case 36, 76: // Return / Keypad Enter
+            if isNoteMode {
+                if mods == .command || mods == .shift {
+                    if let textView = panel.firstResponder as? NSTextView {
+                        textView.insertText("\n", replacementRange: textView.selectedRange())
+                    } else {
+                        viewModel.query.append("\n")
+                    }
+                    return nil
+                } else if mods.isEmpty {
+                    let body = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !body.isEmpty {
+                        onSaveQuickNote(body, viewModel.quickNoteColor)
+                    }
+                    onHide()
+                    return nil
+                }
+                return nil
+            }
+            if mods.isEmpty {
+                viewModel.activateSelected(alternate: false)
+                return nil
+            } else if mods == .command {
+                viewModel.activateSelected(alternate: true)
+                return nil
+            }
+
+        case 51: // Delete / Backspace
+            if mods == .command && viewModel.effectiveMode == .clipboard {
+                viewModel.deleteSelectedClipboardEntry()
+                return nil
+            }
+            if mods.isEmpty && viewModel.effectiveMode != .all && viewModel.query.isEmpty {
+                viewModel.returnToAllMode()
+                return nil
+            }
+
+        case 45: // Ctrl+N -> down
+            if !isNoteMode && mods == .control {
+                viewModel.moveSelection(delta: 1)
+                return nil
+            }
+
+        case 35: // Ctrl+P -> up
+            if !isNoteMode && mods == .control {
+                viewModel.moveSelection(delta: -1)
+                return nil
+            }
+
+        default:
+            // Cmd+1 .. Cmd+9 quick launch (disabled in note mode)
+            if !isNoteMode && mods == .command, let digit = Self.digitIndex(for: event.keyCode) {
+                viewModel.activate(index: digit, alternate: false)
+                return nil
+            }
+        }
+
+        return event
+    }
+
+    private static func digitIndex(for keyCode: UInt16) -> Int? {
+        switch keyCode {
+        case 18: return 0 // 1
+        case 19: return 1 // 2
+        case 20: return 2 // 3
+        case 21: return 3 // 4
+        case 23: return 4 // 5
+        case 22: return 5 // 6
+        case 26: return 6 // 7
+        case 28: return 7 // 8
+        case 25: return 8 // 9
+        default: return nil
+        }
+    }
+}
