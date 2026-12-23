@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var appearanceObservation: NSKeyValueObservation?
     private var localShortcutMonitor: Any?
     private var isTerminating = false
+    private var lastExpandedKey: MenuBarRenderer.ExpandedRenderKey?
+    private var lastSingleIconAntiSleep: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -100,7 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         case .hidden:
             popover.performClose(nil)
             item.isVisible = false
+            lastExpandedKey = nil
+            lastSingleIconAntiSleep = nil
         case .singleIcon, .expanded:
+            lastExpandedKey = nil
+            lastSingleIconAntiSleep = nil
             updateStatusItemAppearance()
             item.isVisible = true
         }
@@ -108,16 +114,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func updateStatusItemAppearance() {
         guard let button = statusItem?.button else { return }
-        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let antiSleepActive = state.antiSleepState.isActive
 
         switch state.config.menuBarMode {
         case .hidden:
             break
         case .singleIcon:
-            button.image = MenuBarRenderer.diamondIcon(antiSleepActive: antiSleepActive, darkMenuBar: dark, forTemplate: true)
+            guard lastSingleIconAntiSleep != antiSleepActive else { return }
+            lastSingleIconAntiSleep = antiSleepActive
+            button.image = MenuBarRenderer.consoleIcon(antiSleepActive: antiSleepActive)
         case .expanded:
-            button.image = MenuBarRenderer.expandedImage(snapshot: state.snapshot, antiSleepActive: antiSleepActive, dark: dark)
+            let key = MenuBarRenderer.expandedRenderKey(snapshot: state.snapshot, antiSleepActive: antiSleepActive)
+            guard key != lastExpandedKey else { return }
+            lastExpandedKey = key
+            button.image = MenuBarRenderer.expandedImage(snapshot: state.snapshot, antiSleepActive: antiSleepActive)
         }
     }
 
@@ -414,15 +424,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         if win.isMiniaturized { win.deminiaturize(nil) }
         win.collectionBehavior.insert(.moveToActiveSpace)
-        NSApp.activate(ignoringOtherApps: true)
-        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        NSApp.activate()
+        NSRunningApplication.current.activate(options: .activateAllWindows)
         win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
 
         // Follow-up focus boost 60ms later so dismissing Alfred or a non-activating panel never keeps the window behind!
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            NSApp.activate(ignoringOtherApps: true)
-            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            NSApp.activate()
+            NSRunningApplication.current.activate(options: .activateAllWindows)
             win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
         }

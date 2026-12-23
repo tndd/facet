@@ -484,6 +484,7 @@ final class AppState: ObservableObject {
         if isStaging {
             tapActive = accessibilityTrusted
             forceTouchMonitor.setTapDeliversPressure(false)
+            clipboardMonitor.setHasTapCopyDetector(false)
             return
         }
         if accessibilityTrusted {
@@ -492,6 +493,7 @@ final class AppState: ObservableObject {
             tapActive = false
         }
         forceTouchMonitor.setTapDeliversPressure(tapActive)
+        clipboardMonitor.setHasTapCopyDetector(tapActive)
         syncLauncherHotKeys()
     }
 
@@ -514,6 +516,7 @@ final class AppState: ObservableObject {
             if isStaging {
                 tapActive = trusted
                 forceTouchMonitor.setTapDeliversPressure(false)
+                clipboardMonitor.setHasTapCopyDetector(false)
                 return
             }
             if trusted {
@@ -522,6 +525,7 @@ final class AppState: ObservableObject {
                 tapActive = false
             }
             forceTouchMonitor.setTapDeliversPressure(tapActive)
+            clipboardMonitor.setHasTapCopyDetector(tapActive)
             syncLauncherHotKeys()
         }
     }
