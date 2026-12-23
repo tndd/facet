@@ -124,10 +124,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             lastSingleIconAntiSleep = antiSleepActive
             button.image = MenuBarRenderer.consoleIcon(antiSleepActive: antiSleepActive)
         case .expanded:
-            let key = MenuBarRenderer.expandedRenderKey(snapshot: state.snapshot, antiSleepActive: antiSleepActive)
+            let snap = state.telemetry.snapshot
+            let key = MenuBarRenderer.expandedRenderKey(snapshot: snap, antiSleepActive: antiSleepActive)
             guard key != lastExpandedKey else { return }
             lastExpandedKey = key
-            button.image = MenuBarRenderer.expandedImage(snapshot: state.snapshot, antiSleepActive: antiSleepActive)
+            button.image = MenuBarRenderer.expandedImage(snapshot: snap, antiSleepActive: antiSleepActive)
         }
     }
 
@@ -163,14 +164,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func updatePopoverData() {
         dashboardView.update(
-            snapshot: state.snapshot,
+            snapshot: state.telemetry.snapshot,
             history: state.batteryHistory,
-            screenOnHours: state.screenOnHours,
-            slopeStats: state.batterySlopeStats
+            screenOnHours: state.telemetry.screenOnHours,
+            slopeStats: state.analytics.batterySlopeStats
         )
         dashboardView.updateControls(
             antiSleepOn: state.antiSleepState.isActive,
-            storedIconCount: state.drawerHiddenIDs.count
+            storedIconCount: state.drawer.hiddenIDs.count
         )
     }
 

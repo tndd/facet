@@ -53,14 +53,14 @@ struct MainSettingsView: View {
         } detail: {
             Group {
                 switch state.selectedTab {
-                case .dashboard:   OverviewSettingsPane(state: state)
+                case .dashboard:   OverviewSettingsPane(state: state, drawer: state.drawer)
                 case .launcher:    LauncherSettingsPane(state: state)
                 case .notes:       NotesSettingsPane(store: state.noteStore, onOpenBoard: { state.openNotesBoard() })
-                case .performance: PerformanceMonitorPane(state: state)
-                case .battery:     BatteryAnalyticsPane(state: state)
-                case .keys:        KeysTriggersPane(state: state)
+                case .performance: PerformanceMonitorPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
+                case .battery:     BatteryAnalyticsPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
+                case .keys:        KeysTriggersPane(state: state, trackpad: state.trackpad)
                 case .mouse:       WindowMousePane(state: state)
-                case .menuBar:     MenuBarDrawerPane(state: state)
+                case .menuBar:     MenuBarDrawerPane(state: state, drawer: state.drawer)
                 case .general:     GeneralPane(state: state)
                 }
             }
@@ -75,6 +75,7 @@ struct MainSettingsView: View {
 
 private struct OverviewSettingsPane: View {
     @ObservedObject var state: AppState
+    @ObservedObject var drawer: DrawerStore
 
     var body: some View {
         Form {
@@ -228,8 +229,8 @@ private struct OverviewSettingsPane: View {
                             label: state.multitouchDevices > 0 ? "トラックパッド接続" : "トラックパッド未検出",
                             isOK: state.multitouchDevices > 0
                         )
-                        if !state.drawerHiddenIDs.isEmpty {
-                            Text("収納 \(state.drawerHiddenIDs.count)件")
+                        if !drawer.hiddenIDs.isEmpty {
+                            Text("収納 \(drawer.hiddenIDs.count)件")
                                 .font(.system(size: 11.5).monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -271,18 +272,20 @@ private struct OverviewSettingsPane: View {
 // MARK: - 2. Performance & Battery Telemetry Pane
 
 private struct PerformanceMonitorPane: View {
-    @ObservedObject var state: AppState
+    let state: AppState
+    @ObservedObject var telemetry: LiveTelemetryStore
+    @ObservedObject var analytics: PowerAnalyticsStore
 
     var body: some View {
         Form {
             // Section 1: Twin Performance Cards (4 Uniform Horizontal Bar + Single-Row Glow Dots)
             Section {
                 PerformanceTwinCardsView(
-                    snapshot: state.snapshot,
-                    eHistory: state.eCoreHistory,
-                    pHistory: state.pCoreHistory,
-                    gpuHistory: state.gpuHistory,
-                    powerHistory: state.powerHistory
+                    snapshot: telemetry.snapshot,
+                    eHistory: telemetry.eCoreHistory,
+                    pHistory: telemetry.pCoreHistory,
+                    gpuHistory: telemetry.gpuHistory,
+                    powerHistory: telemetry.powerHistory
                 )
                 .padding(.vertical, 2)
             } header: {
@@ -307,15 +310,15 @@ private struct PerformanceMonitorPane: View {
             // Section 2: Memory (Layout A: Semicircle Pressure Arc + Quiet Top Memory Processes)
             Section {
                 MemoryPressureCardView(
-                    snapshot: state.snapshot,
-                    topProcesses: state.topMemoryProcesses
+                    snapshot: telemetry.snapshot,
+                    topProcesses: telemetry.topMemoryProcesses
                 )
             } header: {
                 HStack {
                     Text("メモリ")
                     Spacer()
-                    if state.snapshot.memoryTotal > 0 {
-                        Text(formatMemGB(state.snapshot.memoryUsed, state.snapshot.memoryTotal))
+                    if telemetry.snapshot.memoryTotal > 0 {
+                        Text(formatMemGB(telemetry.snapshot.memoryUsed, telemetry.snapshot.memoryTotal))
                             .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -325,11 +328,11 @@ private struct PerformanceMonitorPane: View {
             // Section 3: Compact Battery Charts (Green 24h Battery + Blue 24h Screen-On)
             Section {
                 BatteryCompactSummaryCardView(
-                    battery: state.snapshot.battery,
+                    battery: telemetry.snapshot.battery,
                     samples: state.batteryHistory.samples,
-                    screenOnHours: state.screenOnHours,
-                    slopeStats: state.batterySlopeStats,
-                    now: state.snapshot.date,
+                    screenOnHours: telemetry.screenOnHours,
+                    slopeStats: analytics.batterySlopeStats,
+                    now: telemetry.snapshot.date,
                     onOpenBatteryDetails: { state.selectedTab = .battery }
                 )
             } header: {
@@ -339,9 +342,9 @@ private struct PerformanceMonitorPane: View {
             // Section 4: Standalone Compact Per-App Power Efficiency (always visible!)
             Section {
                 AppPowerRateSectionView(
-                    powerRates: state.appPowerRates,
-                    batteryCapacityWh: state.snapshot.battery?.nominalCapacityWh,
-                    windowHours: $state.energyWindowHours,
+                    powerRates: analytics.appPowerRates,
+                    batteryCapacityWh: telemetry.snapshot.battery?.nominalCapacityWh,
+                    windowHours: $analytics.energyWindowHours,
                     compact: true,
                     onOpenDetails: { state.selectedTab = .battery }
                 )
@@ -353,13 +356,13 @@ private struct PerformanceMonitorPane: View {
     }
 
     private var performanceHeadline: String {
-        if let p = state.snapshot.cpuPerformance, p > 0.30, state.snapshot.eCoreCount > 0 {
+        if let p = telemetry.snapshot.cpuPerformance, p > 0.30, telemetry.snapshot.eCoreCount > 0 {
             return "高性能コアがブースト中"
         }
-        if state.snapshot.eCoreCount > 0 {
+        if telemetry.snapshot.eCoreCount > 0 {
             return "省電力コア中心で静かに稼働中"
         }
-        return state.snapshot.chipName
+        return telemetry.snapshot.chipName
     }
 
     private func formatMemGB(_ used: UInt64, _ total: UInt64) -> String {
@@ -370,24 +373,26 @@ private struct PerformanceMonitorPane: View {
 // MARK: - 2b. Dedicated Battery & Power Efficiency Pane
 
 private struct BatteryAnalyticsPane: View {
-    @ObservedObject var state: AppState
+    let state: AppState
+    @ObservedObject var telemetry: LiveTelemetryStore
+    @ObservedObject var analytics: PowerAnalyticsStore
 
     var body: some View {
         Form {
             // Section 1: Detailed Battery KPIs, 24h Charts, Drain Slope & Sleep Status
             Section {
                 BatterySectionView(
-                    battery: state.snapshot.battery,
+                    battery: telemetry.snapshot.battery,
                     samples: state.batteryHistory.samples,
-                    screenOnHours: state.screenOnHours,
-                    summary: state.batterySummary,
-                    slopeStats: state.batterySlopeStats,
-                    idleReport: state.batteryIdleReport,
-                    preventers: state.sleepPreventers,
-                    sleepDiagnosis: state.sleepDiagnosis,
-                    sleepDiagnosisRunning: state.sleepDiagnosisRunning,
+                    screenOnHours: telemetry.screenOnHours,
+                    summary: analytics.batterySummary,
+                    slopeStats: analytics.batterySlopeStats,
+                    idleReport: analytics.batteryIdleReport,
+                    preventers: analytics.sleepPreventers,
+                    sleepDiagnosis: analytics.sleepDiagnosis,
+                    sleepDiagnosisRunning: analytics.sleepDiagnosisRunning,
                     onRunSleepDiagnosis: { state.runSleepDiagnosis() },
-                    now: state.snapshot.date
+                    now: telemetry.snapshot.date
                 )
             } header: {
                 HStack(spacing: 8) {
@@ -408,9 +413,9 @@ private struct BatteryAnalyticsPane: View {
             // Section 2: Full Per-App Power Efficiency Ranking (W & %/hr)
             Section {
                 AppPowerRateSectionView(
-                    powerRates: state.appPowerRates,
-                    batteryCapacityWh: state.snapshot.battery?.nominalCapacityWh,
-                    windowHours: $state.energyWindowHours,
+                    powerRates: analytics.appPowerRates,
+                    batteryCapacityWh: telemetry.snapshot.battery?.nominalCapacityWh,
+                    windowHours: $analytics.energyWindowHours,
                     compact: false
                 )
             } header: {
@@ -420,9 +425,9 @@ private struct BatteryAnalyticsPane: View {
             // Section 3: Total Energy & Sleep Culprits
             Section {
                 AppEnergySectionView(
-                    items: state.appEnergyItems,
-                    idleReport: state.idleDrainReport,
-                    windowHours: $state.energyWindowHours
+                    items: analytics.appEnergyItems,
+                    idleReport: analytics.idleDrainReport,
+                    windowHours: $analytics.energyWindowHours
                 )
             } header: {
                 Text("アプリ別の消費とスリープ中稼働")
@@ -452,6 +457,7 @@ private struct StatusPill: View {
 
 private struct KeysTriggersPane: View {
     @ObservedObject var state: AppState
+    let trackpad: TrackpadTelemetryStore
     @State private var editingRuleID: UUID?
     @State private var showEikanaAdvanced = false
     @State private var showForceTouchAdvanced = false
@@ -565,10 +571,8 @@ private struct KeysTriggersPane: View {
                 }
                 .disabled(!state.config.forceTouch.enabled)
 
-                LiveTrackpadPadView(
-                    fingers: state.liveFingers,
-                    stage: state.liveStage,
-                    pressure: state.livePressure,
+                LiveTrackpadPadContainer(
+                    trackpad: trackpad,
                     requiredStage: state.config.forceTouch.requiredStage,
                     enabled: state.config.forceTouch.enabled
                 )
@@ -644,6 +648,22 @@ private struct KeysTriggersPane: View {
             return toggleHide ? "起動中は非表示に切り替え・\(path)" : path
         }
         return nil
+    }
+}
+
+private struct LiveTrackpadPadContainer: View {
+    @ObservedObject var trackpad: TrackpadTelemetryStore
+    let requiredStage: Int
+    let enabled: Bool
+
+    var body: some View {
+        LiveTrackpadPadView(
+            fingers: trackpad.liveFingers,
+            stage: trackpad.liveStage,
+            pressure: trackpad.livePressure,
+            requiredStage: requiredStage,
+            enabled: enabled
+        )
     }
 }
 
@@ -900,10 +920,11 @@ private struct WindowMousePane: View {
 
 private struct MenuBarDrawerPane: View {
     @ObservedObject var state: AppState
+    @ObservedObject var drawer: DrawerStore
 
     var body: some View {
-        let stored = state.drawerIcons.filter { state.drawerHiddenIDs.contains($0.id) }
-        let visible = state.drawerIcons.filter { !state.drawerHiddenIDs.contains($0.id) && $0.protectedReason == nil }
+        let stored = drawer.icons.filter { drawer.hiddenIDs.contains($0.id) }
+        let visible = drawer.icons.filter { !drawer.hiddenIDs.contains($0.id) && $0.protectedReason == nil }
         let thirdPartyVisible = visible.filter { !$0.isMacStandard }
         let macStandardVisible = visible.filter { $0.isMacStandard }
 
@@ -937,7 +958,7 @@ private struct MenuBarDrawerPane: View {
                         Text("収納中のアイコン：\(stored.count) 件")
                             .font(.system(size: 13, weight: .medium))
                             .monospacedDigit()
-                        if let msg = state.drawerStatusMessage {
+                        if let msg = drawer.statusMessage {
                             Text(msg)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
@@ -952,7 +973,7 @@ private struct MenuBarDrawerPane: View {
                         }
                     }
                     Spacer()
-                    if state.drawerBusy {
+                    if drawer.isBusy {
                         ProgressView().controlSize(.small)
                     }
                     Button {
@@ -967,14 +988,14 @@ private struct MenuBarDrawerPane: View {
                         state.restoreAllDrawerIcons()
                     }
                     .controlSize(.small)
-                    .disabled(state.drawerHiddenIDs.isEmpty || state.drawerBusy || state.isStaging)
+                    .disabled(drawer.hiddenIDs.isEmpty || drawer.isBusy || state.isStaging)
                 }
                 .padding(.vertical, 2)
             } header: {
                 Text("アイコンの収納")
             }
 
-            if state.drawerIcons.isEmpty {
+            if drawer.icons.isEmpty {
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "menubar.arrow.up.rectangle")
@@ -993,7 +1014,7 @@ private struct MenuBarDrawerPane: View {
                             DrawerIconRow(
                                 icon: icon,
                                 isHidden: true,
-                                disabled: state.drawerBusy || state.isStaging
+                                disabled: drawer.isBusy || state.isStaging
                             ) {
                                 state.toggleDrawerIcon(icon)
                             }
@@ -1012,7 +1033,7 @@ private struct MenuBarDrawerPane: View {
                             DrawerIconRow(
                                 icon: icon,
                                 isHidden: false,
-                                disabled: state.drawerBusy || state.isStaging
+                                disabled: drawer.isBusy || state.isStaging
                             ) {
                                 state.toggleDrawerIcon(icon)
                             }
@@ -1031,7 +1052,7 @@ private struct MenuBarDrawerPane: View {
                             DrawerIconRow(
                                 icon: icon,
                                 isHidden: false,
-                                disabled: state.drawerBusy || state.isStaging
+                                disabled: drawer.isBusy || state.isStaging
                             ) {
                                 state.toggleDrawerIcon(icon)
                             }
