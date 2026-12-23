@@ -53,14 +53,13 @@ struct MainSettingsView: View {
             Group {
                 switch state.selectedTab {
                 case .dashboard:   OverviewSettingsPane(state: state, drawer: state.drawer)
-                case .launcher:    LauncherSettingsPane(state: state)
-                case .notes:       NotesSettingsPane(store: state.noteStore, onOpenBoard: { state.openNotesBoard() })
                 case .performance: PerformanceMonitorPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
                 case .battery:     BatteryAnalyticsPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
                 case .keys:        KeysTriggersPane(state: state, trackpad: state.trackpad)
                 case .mouse:       WindowMousePane(state: state)
                 case .menuBar:     MenuBarDrawerPane(state: state, drawer: state.drawer)
-                case .general:     GeneralPane(state: state)
+                case .launcher:    LauncherSettingsPane(state: state)
+                case .notes:       NotesSettingsPane(store: state.noteStore, onOpenBoard: { state.openNotesBoard() })
                 }
             }
             .navigationTitle(state.selectedTab.title)
