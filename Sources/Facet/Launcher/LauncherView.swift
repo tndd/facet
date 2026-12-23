@@ -411,18 +411,18 @@ private struct LauncherRowView: View {
     var body: some View {
         HStack(spacing: round(10 * scale)) {
             rowIcon
-                .frame(width: round((compact ? 24 : 30) * scale), height: round((compact ? 24 : 30) * scale))
+                .frame(width: round((compact ? 24 : 32) * scale), height: round((compact ? 24 : 32) * scale))
 
             VStack(alignment: .leading, spacing: round(1.5 * scale)) {
                 Text(item.title)
-                    .font(.system(size: round((compact ? 12.5 : 13.5) * scale), weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: round((compact ? 13 : 15) * scale), weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .white : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text(showRevealInFinder ? "Finder で開く" : item.subtitle)
-                    .font(.system(size: round(10.5 * scale), weight: showRevealInFinder ? .medium : .regular))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.86) : (showRevealInFinder ? accent : Color.secondary))
+                    .font(.system(size: round((compact ? 9.5 : 9.5) * scale), weight: showRevealInFinder ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.80) : (showRevealInFinder ? accent : Color.secondary.opacity(0.82)))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
