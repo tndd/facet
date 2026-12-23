@@ -36,6 +36,8 @@ struct NotesBoardView: View {
 
     @AppStorage("facet.notes.layoutMode") private var layoutModeRaw: String = NotesBoardLayoutMode.grid.rawValue
     @AppStorage("facet.notes.sidebarVisible") private var isSidebarVisible: Bool = true
+    @AppStorage("facet.notes.sidebarLabelsExpanded") private var isLabelsSectionExpanded: Bool = true
+    @AppStorage("facet.notes.sidebarColorsExpanded") private var isColorsSectionExpanded: Bool = true
 
     @State private var scope: NotesBoardScope = .notes
     @State private var searchText: String = ""
@@ -429,9 +431,23 @@ struct NotesBoardView: View {
                     selectScope(.floating)
                 }
 
-                // Dynamic user labels (`#タグ`)
-                let labels = store.allLabels
-                if !labels.isEmpty {
+                // Collapsible Labels (`#タグ`) section
+                Divider()
+                    .opacity(colorScheme == .dark ? 0.22 : 0.45)
+                    .padding(.leading, 22)
+                    .padding(.trailing, 12)
+                    .padding(.vertical, 6)
+
+                KeepSidebarSectionHeader(
+                    title: "ラベル",
+                    isExpanded: $isLabelsSectionExpanded,
+                    trailingActionIcon: "pencil",
+                    trailingActionHelp: "ラベルを編集",
+                    onTrailingAction: { showLabelsEditorSheet = true }
+                )
+
+                if isLabelsSectionExpanded {
+                    let labels = store.allLabels
                     ForEach(labels, id: \.self) { label in
                         sidebarRow(
                             title: label,
@@ -442,37 +458,38 @@ struct NotesBoardView: View {
                             selectScope(.label(label))
                         }
                     }
+
+                    sidebarRow(
+                        title: "ラベルの編集",
+                        icon: "pencil",
+                        isSelected: false,
+                        count: nil
+                    ) {
+                        showLabelsEditorSheet = true
+                    }
                 }
 
-                sidebarRow(
-                    title: "ラベルの編集",
-                    icon: "pencil",
-                    isSelected: false,
-                    count: nil
-                ) {
-                    showLabelsEditorSheet = true
-                }
-
-                // Color categories directly below "ラベルの編集"
+                // Collapsible Color categories section
                 Divider()
                     .opacity(colorScheme == .dark ? 0.22 : 0.45)
                     .padding(.leading, 22)
                     .padding(.trailing, 12)
                     .padding(.vertical, 6)
 
-                Text("色")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, 22)
-                    .padding(.bottom, 2)
+                KeepSidebarSectionHeader(
+                    title: "色",
+                    isExpanded: $isColorsSectionExpanded
+                )
 
-                ForEach(NoteColor.allCases.filter { $0 != .neutral }) { color in
-                    KeepSidebarColorRowButton(
-                        color: color,
-                        isSelected: scope == .color(color),
-                        count: store.noteCount(forColor: color)
-                    ) {
-                        selectScope(.color(color))
+                if isColorsSectionExpanded {
+                    ForEach(NoteColor.allCases.filter { $0 != .neutral }) { color in
+                        KeepSidebarColorRowButton(
+                            color: color,
+                            isSelected: scope == .color(color),
+                            count: store.noteCount(forColor: color)
+                        ) {
+                            selectScope(.color(color))
+                        }
                     }
                 }
 
@@ -1152,6 +1169,62 @@ private struct KeepSidebarRowButton: View {
             return Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05)
         }
         return .clear
+    }
+}
+
+// MARK: - Collapsible Sidebar Section Header
+
+private struct KeepSidebarSectionHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    var trailingActionIcon: String? = nil
+    var trailingActionHelp: String? = nil
+    var onTrailingAction: (() -> Void)? = nil
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(isHovered ? .secondary : .tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12, height: 12)
+
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHovered ? .primary : .secondary)
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let icon = trailingActionIcon, let action = onTrailingAction, isHovered {
+                NoteIconButton(
+                    systemName: icon,
+                    helpText: trailingActionHelp ?? "",
+                    size: 20,
+                    iconSize: 10,
+                    action: action
+                )
+            }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
     }
 }
 
