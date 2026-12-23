@@ -5,6 +5,7 @@ import FacetCore
 struct LauncherView: View {
     @ObservedObject var vm: LauncherViewModel
     @FocusState private var searchFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     private var metrics: LauncherLayoutMetrics {
         LauncherLayoutMetrics(windowScale: vm.windowScale, widthScale: vm.widthScale)
@@ -28,7 +29,7 @@ struct LauncherView: View {
             searchHeader
 
             if hasBodyContent {
-                Divider().opacity(0.45)
+                Divider().opacity(colorScheme == .dark ? 0.55 : 0.45)
 
                 if vm.effectiveMode == .clipboard {
                     clipboardSplitBody
@@ -40,12 +41,19 @@ struct LauncherView: View {
             }
         }
         .frame(width: panelWidth)
-        .background(VisualEffectBackdrop())
+        .background(
+            ZStack {
+                VisualEffectBackdrop()
+                launcherBackdropTint
+            }
+        )
         .clipShape(RoundedRectangle(cornerRadius: round(16 * s), style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: round(16 * s), style: .continuous)
                 .strokeBorder(
-                    vm.effectiveMode == .all ? Color.primary.opacity(0.14) : headerAccent.opacity(0.42),
+                    vm.effectiveMode == .all
+                        ? (colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.14))
+                        : headerAccent.opacity(colorScheme == .dark ? 0.52 : 0.45),
                     lineWidth: vm.effectiveMode == .all ? 0.75 : 1.25
                 )
         )
@@ -57,6 +65,15 @@ struct LauncherView: View {
             DispatchQueue.main.async {
                 searchFocused = true
             }
+        }
+    }
+
+    private var launcherBackdropTint: Color {
+        if colorScheme == .dark {
+            // Ensure strong contrast for light text even when bright windows/wallpapers sit behind the panel.
+            return Color(red: 0.09, green: 0.09, blue: 0.11).opacity(0.76)
+        } else {
+            return Color.white.opacity(0.70)
         }
     }
 
@@ -107,7 +124,7 @@ struct LauncherView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: round(14 * s)))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, vm.effectiveMode == .note ? round(4 * s) : 0)
@@ -202,7 +219,7 @@ struct LauncherView: View {
                 )
             Text(label)
                 .font(.system(size: round(10 * s), weight: .medium))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -320,7 +337,7 @@ struct LauncherView: View {
                     }
                     .frame(width: round(panelWidth * 0.47))
 
-                    Divider().opacity(0.45)
+                    Divider().opacity(colorScheme == .dark ? 0.55 : 0.45)
 
                     clipboardPreviewPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -366,7 +383,7 @@ struct LauncherView: View {
                     Spacer()
                     Text("\(entry.characterCount)文字 · \(entry.lineCount)行")
                         .font(.system(size: round(10.5 * s), design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, round(12 * s))
                 .padding(.vertical, round(8 * s))
@@ -388,13 +405,13 @@ struct LauncherView: View {
         return VStack(spacing: round(6 * s)) {
             Image(systemName: "doc.on.clipboard")
                 .font(.system(size: round(24 * s)))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Text(isStoreEmpty ? "クリップボードはまだ空です" : "一致するクリップボード項目がありません")
                 .font(.system(size: round(13 * s), weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary.opacity(0.88))
             Text("テキストをコピー（⌘C）すると自動でここに蓄積されます")
                 .font(.system(size: round(11 * s)))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .frame(height: round(280 * s))
@@ -428,7 +445,7 @@ private struct LauncherRowView: View {
 
                 Text(showRevealInFinder ? "Finder で開く" : item.subtitle)
                     .font(.system(size: round((compact ? 9.5 : 9.5) * scale), weight: showRevealInFinder ? .medium : .regular))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.80) : (showRevealInFinder ? accent : Color.secondary.opacity(0.82)))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.86) : (showRevealInFinder ? accent : Color.secondary.opacity(0.92)))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -438,11 +455,11 @@ private struct LauncherRowView: View {
             if let badge = item.badgeText {
                 Text(badge)
                     .font(.system(size: round(10 * scale), weight: .medium))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.94) : Color.secondary)
                     .padding(.horizontal, round(6 * scale))
                     .padding(.vertical, round(2 * scale))
                     .background(
-                        isSelected ? Color.white.opacity(0.18) : Color.primary.opacity(0.06),
+                        isSelected ? Color.white.opacity(0.18) : Color.primary.opacity(0.08),
                         in: Capsule()
                     )
             }
@@ -450,7 +467,7 @@ private struct LauncherRowView: View {
             if !compact && index < 9 {
                 Text("⌘\(index + 1)")
                     .font(.system(size: round(10.5 * scale), weight: .medium, design: .rounded))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary.opacity(0.65))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.88) : Color.secondary.opacity(0.82))
                     .frame(minWidth: round(24 * scale), alignment: .trailing)
             }
         }
@@ -496,7 +513,7 @@ private struct LauncherRowView: View {
 private struct VisualEffectBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .hudWindow
+        view.material = .popover
         view.blendingMode = .behindWindow
         view.state = .active
         return view
