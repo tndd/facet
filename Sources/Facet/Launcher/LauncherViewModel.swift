@@ -348,7 +348,7 @@ final class LauncherViewModel: ObservableObject {
         let startTime = ProcessInfo.processInfo.systemUptime
         let parsed = ParsedLauncherQuery.parse(query, forcedMode: activeTab == .all ? nil : activeTab)
 
-        // When entering note mode via "n " prefix, promote to sticky .note mode and strip "n " from the field.
+        // When entering note mode via "k " prefix, promote to sticky .note mode and strip "k " from the field.
         if activeTab == .all && parsed.mode == .note {
             isBatchUpdating = true
             activeTab = .note

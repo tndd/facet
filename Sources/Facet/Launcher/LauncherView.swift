@@ -122,46 +122,67 @@ struct LauncherView: View {
     }
 
     private var noteModeHintBar: some View {
-        HStack(spacing: round(10 * s)) {
-            Text("メモ")
-                .font(.system(size: round(10.5 * s), weight: .semibold))
-                .foregroundStyle(headerAccent)
-                .padding(.horizontal, round(7 * s))
-                .padding(.vertical, round(2.5 * s))
-                .background(headerAccent.opacity(0.14), in: Capsule())
-
-            HStack(spacing: round(5 * s)) {
-                ForEach(NoteColor.allCases) { color in
-                    let isSelected = vm.quickNoteColor == color
-                    Button {
-                        vm.quickNoteColor = color
-                        searchFocused = true
-                    } label: {
-                        Circle()
-                            .fill(color == .neutral ? Color.primary.opacity(0.22) : color.swatchColor)
-                            .frame(width: round(10 * s), height: round(10 * s))
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        isSelected ? Color.primary.opacity(0.85) : Color.primary.opacity(0.16),
-                                        lineWidth: isSelected ? 1.5 : 0.6
-                                    )
-                            )
-                            .scaleEffect(isSelected ? 1.15 : 1.0)
-                            .frame(width: round(15 * s), height: round(15 * s))
-                            .contentShape(Circle())
+        let detectedTags = NoteTagParser.extractTags(from: vm.query)
+        return VStack(alignment: .leading, spacing: round(6 * s)) {
+            if !detectedTags.isEmpty {
+                HStack(spacing: round(5 * s)) {
+                    Image(systemName: "tag")
+                        .font(.system(size: round(9.5 * s), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(detectedTags, id: \.self) { tag in
+                        Text("#\(tag)")
+                            .font(.system(size: round(10 * s), weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.88))
+                            .padding(.horizontal, round(6.5 * s))
+                            .padding(.vertical, round(2 * s))
+                            .background(Color.primary.opacity(0.08), in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .help(color.label)
+                    Spacer()
                 }
             }
 
-            Spacer(minLength: round(6 * s))
+            HStack(spacing: round(10 * s)) {
+                Text("メモ")
+                    .font(.system(size: round(10.5 * s), weight: .semibold))
+                    .foregroundStyle(headerAccent)
+                    .padding(.horizontal, round(7 * s))
+                    .padding(.vertical, round(2.5 * s))
+                    .background(headerAccent.opacity(0.14), in: Capsule())
 
-            HStack(spacing: round(8 * s)) {
-                noteKeyHint(key: "↩", label: "保存")
-                noteKeyHint(key: "⌘↩", label: "改行")
-                noteKeyHint(key: "Esc", label: "戻る")
+                HStack(spacing: round(5 * s)) {
+                    ForEach(NoteColor.allCases) { color in
+                        let isSelected = vm.quickNoteColor == color
+                        Button {
+                            vm.quickNoteColor = color
+                            searchFocused = true
+                        } label: {
+                            Circle()
+                                .fill(color == .neutral ? Color.primary.opacity(0.22) : color.swatchColor)
+                                .frame(width: round(10 * s), height: round(10 * s))
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            isSelected ? Color.primary.opacity(0.85) : Color.primary.opacity(0.16),
+                                            lineWidth: isSelected ? 1.5 : 0.6
+                                        )
+                                )
+                                .scaleEffect(isSelected ? 1.15 : 1.0)
+                                .frame(width: round(15 * s), height: round(15 * s))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(color.label)
+                    }
+                }
+
+                Spacer(minLength: round(6 * s))
+
+                HStack(spacing: round(8 * s)) {
+                    noteKeyHint(key: "#タグ", label: "分類")
+                    noteKeyHint(key: "↩", label: "保存")
+                    noteKeyHint(key: "⌘↩", label: "改行")
+                    noteKeyHint(key: "Esc", label: "戻る")
+                }
             }
         }
         .padding(.horizontal, round(16 * s))
@@ -212,7 +233,7 @@ struct LauncherView: View {
         case .all:       return "アプリを検索"
         case .files:     return "ファイルを検索"
         case .clipboard: return "履歴を検索"
-        case .note:      return "メモを入力…"
+        case .note:      return "メモを入力…（#タグ で分類）"
         }
     }
 
