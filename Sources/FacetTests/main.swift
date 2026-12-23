@@ -430,6 +430,12 @@ do {
     check(qCb.mode == .clipboard && qCb.term == "token" && qCb.explicitPrefix, "Leading 'cb ' enters clipboard mode")
     let qCbOnly = ParsedLauncherQuery.parse("cb")
     check(qCbOnly.mode == .clipboard && qCbOnly.term == "" && qCbOnly.explicitPrefix, "Bare 'cb' enters clipboard mode")
+    let qNote = ParsedLauncherQuery.parse("n buy milk")
+    check(qNote.mode == .note && qNote.term == "buy milk" && qNote.explicitPrefix, "Leading 'n ' enters note mode preserving body")
+    let qNoteEmpty = ParsedLauncherQuery.parse("n ")
+    check(qNoteEmpty.mode == .note && qNoteEmpty.term == "" && qNoteEmpty.explicitPrefix, "Bare 'n ' enters note mode with empty body")
+    let qNoteWord = ParsedLauncherQuery.parse("notes")
+    check(qNoteWord.mode == .all && qNoteWord.term == "notes", "Word starting with 'n' without space stays in .all mode")
 
     // Fuzzy matcher ranking
     let sExact = FuzzyMatcher.score(query: "Safari", target: "Safari") ?? -1
@@ -483,6 +489,65 @@ do {
     check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
     check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
     check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
+}
+
+// 9. NotesCore: backward-compatible JSON decoding, color fallback, single-pass filtering & partitioning
+do {
+    // Legacy NoteItem JSON without createdAt + unknown future color falls back gracefully
+    let legacyNoteJSON = #"""
+    [
+      {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "title": "買い物",
+        "body": "牛乳と卵",
+        "color": "yellow",
+        "isPinned": true,
+        "isFloating": false,
+        "updatedAt": "2026-12-22T10:00:00Z"
+      },
+      {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "title": "",
+        "body": "未知カラーテスト",
+        "color": "future_color_v9",
+        "isPinned": false,
+        "isFloating": true,
+        "updatedAt": "2026-12-23T01:00:00Z"
+      }
+    ]
+    """#.data(using: .utf8)!
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let decodedNotes = try decoder.decode([NoteItem].self, from: legacyNoteJSON)
+    check(decodedNotes.count == 2, "NotesCore decodes legacy notes.json array")
+    check(decodedNotes[0].createdAt == decodedNotes[0].updatedAt, "Missing createdAt defaults to updatedAt")
+    check(decodedNotes[1].color == .neutral, "Unknown NoteColor rawValue safely falls back to .neutral")
+    check(decodedNotes[0].plainTextForClipboard == "買い物\n\n牛乳と卵", "plainTextForClipboard joins title and body")
+    check(decodedNotes[1].plainTextForClipboard == "未知カラーテスト", "plainTextForClipboard omits empty title")
+
+    // Single-pass filter & partition engine
+    let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+    let t2 = t1.addingTimeInterval(600)
+    let t3 = t1.addingTimeInterval(1200)
+    let notes = [
+        NoteItem(title: "Old Pin", body: "alpha", color: .yellow, isPinned: true, isFloating: false, updatedAt: t1),
+        NoteItem(title: "New Pin", body: "beta", color: .blue, isPinned: true, isFloating: true, updatedAt: t3),
+        NoteItem(title: "Other A", body: "alpha item", color: .neutral, isPinned: false, isFloating: false, updatedAt: t2),
+        NoteItem(title: "Other B", body: "gamma", color: .yellow, isPinned: false, isFloating: true, updatedAt: t1)
+    ]
+
+    let all = NoteQueryEngine.filterAndPartition(notes: notes)
+    check(all.pinned.map(\.title) == ["New Pin", "Old Pin"], "Pinned notes sorted newest-first")
+    check(all.others.map(\.title) == ["Other A", "Other B"], "Other notes sorted newest-first")
+
+    let searchAlpha = NoteQueryEngine.filterAndPartition(notes: notes, searchText: "ALPHA")
+    check(searchAlpha.pinned.count == 1 && searchAlpha.others.count == 1 && searchAlpha.totalCount == 2, "Case-insensitive search matches title and body across pinned/others")
+
+    let yellowOnly = NoteQueryEngine.filterAndPartition(notes: notes, colorFilter: .yellow)
+    check(yellowOnly.pinned.count == 1 && yellowOnly.others.count == 1, "Color filter narrows both sections accurately")
+
+    let floatingOnly = NoteQueryEngine.filterAndPartition(notes: notes, floatingOnly: true)
+    check(floatingOnly.pinned.map(\.title) == ["New Pin"] && floatingOnly.others.map(\.title) == ["Other B"], "Floating-only filter keeps only floating notes")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")
