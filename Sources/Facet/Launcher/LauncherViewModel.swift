@@ -66,7 +66,7 @@ enum LauncherResultKind: Identifiable {
             case .application:    return nil
             case .systemSetting:  return "設定"
             }
-        case .file(let hit):      return hit.isDirectory ? "フォルダ" : "ファイル"
+        case .file(let hit):      return hit.isDirectory ? "フォルダ" : "ドキュメント"
         case .clipboard:          return nil
         case .command:            return "Facet"
         }
