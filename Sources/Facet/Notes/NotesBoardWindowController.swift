@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Custom NSWindow subclass that reliably routes Cmd+F (search) and Cmd+N (new note)
-/// inside the Notes Board even when Facet runs as an `.accessory` (LSUIElement) app
-/// and regardless of English / Japanese IME input source.
+/// Custom NSWindow subclass that reliably routes Cmd+F (search), Cmd+N (new note),
+/// and Cmd+\ (toggle sidebar) inside the Notes Board even when Facet runs as an
+/// `.accessory` (LSUIElement) app and regardless of English / Japanese IME input source.
 private final class NotesBoardWindow: NSWindow {
     var onFocusSearch: (() -> Void)?
     var onFocusComposer: (() -> Void)?
+    var onToggleSidebar: (() -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -20,12 +21,16 @@ private final class NotesBoardWindow: NSWindow {
                 onFocusComposer?()
                 return true
             }
+            if key == "\\" || event.keyCode == 42 {
+                onToggleSidebar?()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
 }
 
-/// Independent Notes Board window opened via the launcher (`note`),
+/// Independent Notes Board window opened via the launcher (`note` / `keep`),
 /// menu bar context menu, or Facet's メモ settings pane.
 @MainActor
 final class NotesBoardWindowController: NSObject, NSWindowDelegate {
@@ -33,7 +38,7 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
     private let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
 
-    private static let frameAutosaveName = "FacetNotesBoardWindow"
+    private static let frameAutosaveName = "FacetNotesBoardWindowV2"
 
     init(store: NoteStore) {
         self.store = store
@@ -59,7 +64,7 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
     private func ensureWindow() -> NotesBoardWindow {
         if let window { return window }
         let win = NotesBoardWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 880, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -68,11 +73,10 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = false
-        win.minSize = NSSize(width: 560, height: 420)
+        win.minSize = NSSize(width: 680, height: 460)
         win.isReleasedWhenClosed = false
         win.delegate = self
 
-        // Restore saved frame cleanly; only center on first-ever launch
         let restored = win.setFrameUsingName(Self.frameAutosaveName)
         win.setFrameAutosaveName(Self.frameAutosaveName)
         if !restored {
@@ -84,6 +88,9 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
         }
         win.onFocusComposer = { [weak self] in
             self?.commandBus.requestFocusComposer()
+        }
+        win.onToggleSidebar = { [weak self] in
+            self?.commandBus.requestToggleSidebar()
         }
 
         let view = NotesBoardView(store: store, commandBus: commandBus)

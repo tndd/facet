@@ -5,7 +5,7 @@ import FacetCore
 // MARK: - Responsive Waterfall Masonry Layout (Google Keep Style)
 
 struct MasonryLayout: Layout {
-    var minColumnWidth: CGFloat = 220
+    var minColumnWidth: CGFloat = 230
     var maxColumns: Int = 5
     var spacing: CGFloat = 14
     var forcedColumns: Int? = nil
@@ -62,7 +62,7 @@ struct MasonryLayout: Layout {
 
     private func columnWidth(for width: CGFloat, columns: Int) -> CGFloat {
         let totalSpacing = spacing * CGFloat(max(0, columns - 1))
-        return max(120, (width - totalSpacing) / CGFloat(columns))
+        return max(140, (width - totalSpacing) / CGFloat(columns))
     }
 
     private func shortestColumnIndex(in heights: [CGFloat]) -> Int {
@@ -78,7 +78,57 @@ struct MasonryLayout: Layout {
     }
 }
 
-// MARK: - Subtle Circular Hover Icon Button (Keep / Apple Native Feel)
+// MARK: - Wrapping Flow Layout for Label Chips
+
+struct FlowTagLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let maxWidth = (proposal.width ?? 240).isFinite ? max(60, proposal.width ?? 240) : 240
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+        }
+        return CGSize(width: maxWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX + 0.5 {
+                x = bounds.minX
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
+            )
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+        }
+    }
+}
+
+// MARK: - Subtle Circular Hover Icon Button
 
 struct NoteIconButton: View {
     let systemName: String
@@ -131,6 +181,254 @@ struct NoteIconButton: View {
             return Color.primary.opacity(0.09)
         }
         return .clear
+    }
+}
+
+// MARK: - Label Chip (Keep-Style Pill with Hover Remove)
+
+struct NoteLabelChip: View {
+    let name: String
+    var onTap: (() -> Void)? = nil
+    var onRemove: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(name)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.84))
+                .lineLimit(1)
+
+            if let onRemove, isHovered {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 13, height: 13)
+                        .background(Color.primary.opacity(0.10), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("ラベル「\(name)」を外す")
+            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, (onRemove != nil && isHovered) ? 4 : 8)
+        .padding(.vertical, 3)
+        .background(
+            Capsule()
+                .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.065))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5)
+        )
+        .contentShape(Capsule())
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .onTapGesture {
+            onTap?()
+        }
+    }
+}
+
+// MARK: - Label Picker Popover (Search, Toggle, Create New)
+
+struct NoteLabelPickerPopover: View {
+    let availableLabels: [String]
+    let selectedLabels: [String]
+    let onToggle: (String) -> Void
+    let onCreateAndAdd: (String) -> Void
+
+    @State private var inputText: String = ""
+    @FocusState private var inputFocused: Bool
+
+    private var trimmedInput: String {
+        NoteTagParser.normalize(inputText)
+    }
+
+    private var filteredLabels: [String] {
+        guard !trimmedInput.isEmpty else { return availableLabels }
+        let q = trimmedInput.lowercased()
+        return availableLabels.filter { $0.lowercased().contains(q) }
+    }
+
+    private var exactMatchExists: Bool {
+        guard !trimmedInput.isEmpty else { return true }
+        return availableLabels.contains { $0.caseInsensitiveCompare(trimmedInput) == .orderedSame }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("ラベル")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 6) {
+                Image(systemName: "number")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                TextField("ラベルを検索・作成…", text: $inputText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .focused($inputFocused)
+                    .onSubmit {
+                        submitCreationIfNeeded()
+                    }
+                if !inputText.isEmpty {
+                    Button {
+                        inputText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            if !filteredLabels.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(filteredLabels, id: \.self) { label in
+                            let isSelected = selectedLabels.contains { $0.caseInsensitiveCompare(label) == .orderedSame }
+                            Button {
+                                onToggle(label)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                    Text(label)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4.5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 168)
+            } else if trimmedInput.isEmpty {
+                Text("まだラベルがありません")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.vertical, 6)
+            }
+
+            if !exactMatchExists && !trimmedInput.isEmpty {
+                Divider().opacity(0.45)
+                Button {
+                    submitCreationIfNeeded()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color.accentColor)
+                        Text("「\(trimmedInput)」を作成")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(width: 224)
+        .onAppear {
+            inputFocused = true
+        }
+    }
+
+    private func submitCreationIfNeeded() {
+        let candidate = trimmedInput
+        guard !candidate.isEmpty else { return }
+        if let existing = availableLabels.first(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame }) {
+            onToggle(existing)
+        } else {
+            onCreateAndAdd(candidate)
+        }
+        inputText = ""
+    }
+}
+
+// MARK: - Live `#tag` Suggestion Strip (for Composer & Editor)
+
+struct InlineHashtagSuggestionStrip: View {
+    let prefix: String
+    let existingLabels: [String]
+    let onPick: (String) -> Void
+
+    private var matches: [String] {
+        if prefix.isEmpty {
+            return Array(existingLabels.prefix(6))
+        }
+        let q = prefix.lowercased()
+        return Array(existingLabels.filter { $0.lowercased().contains(q) }.prefix(6))
+    }
+
+    private var exactExists: Bool {
+        guard !prefix.isEmpty else { return true }
+        return existingLabels.contains { $0.caseInsensitiveCompare(prefix) == .orderedSame }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Image(systemName: "tag")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                ForEach(matches, id: \.self) { label in
+                    Button {
+                        onPick(label)
+                    } label: {
+                        Text("#\(label)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !prefix.isEmpty && !exactExists {
+                    Button {
+                        onPick(prefix)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("#\(prefix) を作成")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 }
 
@@ -290,7 +588,6 @@ enum NoteTimestampFormatter {
         return df
     }()
 
-    /// Short card footer label ("たった今", "12分前", "14:32", "昨日", "12月20日").
     static func cardLabel(for date: Date, now: Date = Date()) -> String {
         let secs = now.timeIntervalSince(date)
         if secs < 45 { return "たった今" }
@@ -309,7 +606,6 @@ enum NoteTimestampFormatter {
         return fullDateFormatter.string(from: date)
     }
 
-    /// Editor footer label ("編集: 14:32", "編集: 昨日 18:10", "編集: 12月20日").
     static func editorLabel(for date: Date, now: Date = Date()) -> String {
         let cal = Calendar.current
         if cal.isDate(date, inSameDayAs: now) {

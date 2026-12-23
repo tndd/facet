@@ -17,9 +17,9 @@ final class FloatingNoteWindowController: NSObject, NSWindowDelegate {
         self.onOpenBoard = onOpenBoard
         super.init()
 
-        // Only resync panels when the set of floating note IDs actually changes (not on every keystroke)
+        // Only resync panels when the set of active floating note IDs actually changes
         cancellable = store.$notes
-            .map { notes in notes.filter(\.isFloating).map(\.id) }
+            .map { notes in notes.filter { $0.isFloating && !$0.isTrashed }.map(\.id) }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] floatingIDs in
@@ -208,14 +208,29 @@ private struct FloatingStickyNoteView: View {
                     lineSpacing: 3.5
                 )
                 .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+                .padding(.bottom, note.labels.isEmpty ? 10 : 4)
                 .onChange(of: localBody) { _, newVal in
                     guard didLoadInitial else { return }
                     store.updateNote(noteID) { $0.body = newVal }
                 }
+
+                if !note.labels.isEmpty {
+                    FlowTagLayout(horizontalSpacing: 5, verticalSpacing: 4) {
+                        ForEach(note.labels, id: \.self) { label in
+                            NoteLabelChip(name: label, onRemove: {
+                                store.removeLabel(label, from: noteID)
+                            })
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(note.color.cardBackground(for: colorScheme))
+            .onDisappear {
+                store.syncInlineHashtags(for: noteID)
+            }
             .onHover { hovering in
                 withAnimation(.easeOut(duration: 0.16)) {
                     isHovered = hovering

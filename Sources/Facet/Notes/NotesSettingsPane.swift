@@ -19,8 +19,8 @@ struct NotesSettingsPane: View {
                             .fill(
                                 LinearGradient(
                                     colors: [
-                                        Color(red: 0.98, green: 0.80, blue: 0.22),
-                                        Color(red: 0.92, green: 0.62, blue: 0.10)
+                                        Color(red: 1.00, green: 0.82, blue: 0.22),
+                                        Color(red: 0.94, green: 0.65, blue: 0.08)
                                     ],
                                     startPoint: .top,
                                     endPoint: .bottom
@@ -28,7 +28,7 @@ struct NotesSettingsPane: View {
                             )
                             .frame(width: 34, height: 34)
                             .shadow(color: Color.orange.opacity(0.22), radius: 2, y: 1)
-                        Image(systemName: "note.text")
+                        Image(systemName: "lightbulb.fill")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
                     }
@@ -53,14 +53,14 @@ struct NotesSettingsPane: View {
             } header: {
                 Text("メモ")
             } footer: {
-                Text("メモボードは独立したウィンドウで開きます。ランチャーで「note」と入力するか、メニューバー右クリックからもすぐに開けます。")
+                Text("メモボードは独立したウィンドウで開きます。ランチャーで「note」または「keep」と入力するか、メニューバー右クリックからもすぐに開けます。")
             }
 
             Section {
                 LabeledContent("クイックメモ") {
                     HStack(spacing: 5) {
-                        KeycapView(label: "n", minWidth: 26)
-                        Text("+ Space で入力開始")
+                        KeycapView(label: "k", minWidth: 26)
+                        Text("+ Space で入力開始（#タグ対応）")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
@@ -78,7 +78,13 @@ struct NotesSettingsPane: View {
                     }
                 }
                 LabeledContent("ボードを開く") {
-                    KeycapView(label: "note", minWidth: 44)
+                    HStack(spacing: 5) {
+                        KeycapView(label: "keep", minWidth: 44)
+                        Text("/")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                        KeycapView(label: "note", minWidth: 44)
+                    }
                 }
                 LabeledContent("ボード内ショートカット") {
                     HStack(spacing: 6) {
@@ -90,12 +96,16 @@ struct NotesSettingsPane: View {
                         Text("検索")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                        KeycapView(label: "⌘\\", minWidth: 34)
+                        Text("サイドバー")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                 }
             } header: {
                 Text("操作とショートカット")
             } footer: {
-                Text("ランチャーで「n 」と入力するとメモ入力モードに切り替わります。Return で即座に保存され、作業中のウィンドウを邪魔しません。")
+                Text("ランチャーで「k 」と入力するとメモ入力モードに切り替わり、「#タグ」でラベル分類も同時に行えます。Return で即座に保存され、作業中のウィンドウを邪魔しません。")
             }
 
             Section {
@@ -124,7 +134,7 @@ struct NotesSettingsPane: View {
                         showClearConfirm = true
                     }
                     .controlSize(.small)
-                    .disabled(store.notes.isEmpty)
+                    .disabled(store.notes.isEmpty && store.managedLabels.isEmpty)
                 }
             } header: {
                 Text("データ管理")
@@ -132,7 +142,7 @@ struct NotesSettingsPane: View {
         }
         .formStyle(.grouped)
         .confirmationDialog(
-            "すべてのメモを消去しますか？",
+            "すべてのメモとラベルを消去しますか？",
             isPresented: $showClearConfirm,
             titleVisibility: .visible
         ) {
@@ -144,12 +154,15 @@ struct NotesSettingsPane: View {
     }
 
     private var summaryText: String {
-        var parts = ["保存済み \(store.notes.count) 件"]
-        if store.pinnedCount > 0 {
-            parts.append("ピン留め \(store.pinnedCount) 件")
+        var parts = ["メモ \(store.activeNotesCount) 件"]
+        if !store.allLabels.isEmpty {
+            parts.append("ラベル \(store.allLabels.count) 件")
+        }
+        if store.archivedCount > 0 {
+            parts.append("アーカイブ \(store.archivedCount) 件")
         }
         if !store.floatingNotes.isEmpty {
-            parts.append("付箋表示中 \(store.floatingNotes.count) 件")
+            parts.append("付箋 \(store.floatingNotes.count) 件")
         }
         return parts.joined(separator: " · ")
     }
