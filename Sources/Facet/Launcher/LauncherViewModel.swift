@@ -390,7 +390,22 @@ final class LauncherViewModel: ObservableObject {
                 if term == lastFileQueryTerm {
                     results = Array(cachedFileHits.prefix(maxVisibleResults).map { .file($0) })
                 } else {
-                    triggerSpotlightSearch(term: term, limit: fileLimit)
+                    // Instant 0ms local refinement while Spotlight refreshes in the background
+                    if let cached = fileSearch.cachedResults(for: term) {
+                        cachedFileHits = cached
+                        lastFileQueryTerm = term
+                        isSearchingFiles = false
+                        results = Array(cached.prefix(maxVisibleResults).map { .file($0) })
+                    } else {
+                        if !lastFileQueryTerm.isEmpty && term.lowercased().hasPrefix(lastFileQueryTerm.lowercased()) {
+                            let lower = term.lowercased()
+                            let narrowed = cachedFileHits.filter { $0.name.lowercased().contains(lower) }
+                            if !narrowed.isEmpty {
+                                results = Array(narrowed.prefix(maxVisibleResults).map { .file($0) })
+                            }
+                        }
+                        triggerSpotlightSearch(term: term, limit: fileLimit)
+                    }
                 }
                 clampSelection()
             }
@@ -409,7 +424,7 @@ final class LauncherViewModel: ObservableObject {
         isSearchingFiles = true
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.search(term: term, limit: limit, debounceMs: 90) { [weak self] hits in
+        fileSearch.search(term: term, limit: limit, debounceMs: 15) { [weak self] hits in
             Task { @MainActor in
                 guard let self else { return }
                 guard self.query == expectedQuery, self.activeTab == expectedTab else { return }
