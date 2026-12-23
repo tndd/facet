@@ -172,6 +172,12 @@ final class NoteStore: ObservableObject {
         }
     }
 
+    func noteCount(forColor color: NoteColor) -> Int {
+        notes.reduce(0) { acc, note in
+            acc + ((!note.isTrashed && note.color == color) ? 1 : 0)
+        }
+    }
+
     func partitionedNotes(
         scope: NotesBoardScope = .notes,
         searchText: String = "",

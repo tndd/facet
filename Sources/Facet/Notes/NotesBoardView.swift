@@ -71,13 +71,18 @@ struct NotesBoardView: View {
 
     private var canShowComposer: Bool {
         switch scope {
-        case .notes, .label: return true
+        case .notes, .label, .color: return true
         case .floating, .archive, .trash: return false
         }
     }
 
     private var currentScopeLabel: String? {
         if case .label(let name) = scope { return name }
+        return nil
+    }
+
+    private var currentScopeColor: NoteColor? {
+        if case .color(let color) = scope { return color }
         return nil
     }
 
@@ -90,6 +95,7 @@ struct NotesBoardView: View {
         case .notes:            return "メモ"
         case .floating:         return "付箋"
         case .label(let name):  return name
+        case .color(let color): return color.label
         case .archive:          return "アーカイブ"
         case .trash:            return "ゴミ箱"
         }
@@ -135,12 +141,21 @@ struct NotesBoardView: View {
             }
         }
         .onChange(of: scope) { _, newScope in
-            // Pre-seed composer labels when entering a specific label view
+            if case .color = newScope {
+                selectedColorFilter = nil
+            }
+            // Pre-seed composer label/color when entering a specific label or color view
             if !isComposerExpanded {
-                if case .label(let lbl) = newScope {
+                switch newScope {
+                case .label(let lbl):
                     draftLabels = [lbl]
-                } else {
+                    draftColor = .neutral
+                case .color(let color):
                     draftLabels = []
+                    draftColor = color
+                default:
+                    draftLabels = []
+                    draftColor = .neutral
                 }
             }
         }
@@ -208,11 +223,11 @@ struct NotesBoardView: View {
         }
     }
 
-    // MARK: - Top Navigation Bar (Keep Authentic Header)
+    // MARK: - Top Navigation Bar (Centered Search Bar)
 
     private var topNavigationBar: some View {
         HStack(spacing: 12) {
-            // Left: Sidebar toggle + Keep-style bulb emblem + Section Title
+            // Left: Sidebar toggle + Emblem + Section Title
             HStack(spacing: 10) {
                 NoteIconButton(
                     systemName: "line.3.horizontal",
@@ -244,6 +259,14 @@ struct NotesBoardView: View {
                     }
                     .frame(width: 26, height: 26)
                     .shadow(color: Color.orange.opacity(0.24), radius: 2, y: 1)
+                } else if case .color(let color) = scope {
+                    Circle()
+                        .fill(color == .neutral ? (colorScheme == .dark ? Color(white: 0.24) : Color.white) : color.swatchColor)
+                        .frame(width: 14, height: 14)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.primary.opacity(color == .neutral ? 0.35 : 0.18), lineWidth: 1)
+                        )
                 }
 
                 Text(topBarTitle)
@@ -252,9 +275,11 @@ struct NotesBoardView: View {
                     .lineLimit(1)
             }
             .padding(.leading, 76)
-            .frame(minWidth: 185, alignment: .leading)
+            .frame(minWidth: 196, alignment: .leading)
 
-            // Wide Keep-style search bar
+            Spacer(minLength: 8)
+
+            // Centered Keep-style search bar
             HStack(spacing: 9) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13, weight: .medium))
@@ -286,7 +311,7 @@ struct NotesBoardView: View {
             }
             .padding(.horizontal, 13)
             .frame(height: 36)
-            .frame(maxWidth: 520)
+            .frame(maxWidth: 500)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(searchBarBackground)
@@ -303,20 +328,22 @@ struct NotesBoardView: View {
 
             Spacer(minLength: 8)
 
-            // Right utility actions: Color Filter + Grid/List Toggle
+            // Right utility actions (balanced width so the search bar stays visually centered)
             HStack(spacing: 4) {
-                NoteIconButton(
-                    systemName: selectedColorFilter != nil ? "paintpalette.fill" : "paintpalette",
-                    helpText: "色で絞り込み",
-                    isActive: selectedColorFilter != nil,
-                    activeColor: selectedColorFilter?.swatchColor ?? .accentColor,
-                    size: 30,
-                    iconSize: 13.5
-                ) {
-                    showColorFilterPopover.toggle()
-                }
-                .popover(isPresented: $showColorFilterPopover, arrowEdge: .bottom) {
-                    colorFilterPopoverContent
+                if currentScopeColor == nil {
+                    NoteIconButton(
+                        systemName: selectedColorFilter != nil ? "paintpalette.fill" : "paintpalette",
+                        helpText: "色で絞り込み",
+                        isActive: selectedColorFilter != nil,
+                        activeColor: selectedColorFilter?.swatchColor ?? .accentColor,
+                        size: 30,
+                        iconSize: 13.5
+                    ) {
+                        showColorFilterPopover.toggle()
+                    }
+                    .popover(isPresented: $showColorFilterPopover, arrowEdge: .bottom) {
+                        colorFilterPopoverContent
+                    }
                 }
 
                 NoteIconButton(
@@ -331,6 +358,7 @@ struct NotesBoardView: View {
                 }
             }
             .padding(.trailing, 16)
+            .frame(minWidth: 196, alignment: .trailing)
         }
         .frame(height: 56)
         .background(NoteColor.boardCanvasBackground(for: colorScheme))
@@ -424,6 +452,35 @@ struct NotesBoardView: View {
                 ) {
                     showLabelsEditorSheet = true
                 }
+
+                // Color categories directly below "ラベルの編集"
+                Divider()
+                    .opacity(colorScheme == .dark ? 0.22 : 0.45)
+                    .padding(.leading, 22)
+                    .padding(.trailing, 12)
+                    .padding(.vertical, 6)
+
+                Text("色")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 22)
+                    .padding(.bottom, 2)
+
+                ForEach(NoteColor.allCases) { color in
+                    KeepSidebarColorRowButton(
+                        color: color,
+                        isSelected: scope == .color(color),
+                        count: store.noteCount(forColor: color)
+                    ) {
+                        selectScope(.color(color))
+                    }
+                }
+
+                Divider()
+                    .opacity(colorScheme == .dark ? 0.22 : 0.45)
+                    .padding(.leading, 22)
+                    .padding(.trailing, 12)
+                    .padding(.vertical, 6)
 
                 sidebarRow(
                     title: "アーカイブ",
@@ -873,6 +930,7 @@ struct NotesBoardView: View {
         case .notes:    return "lightbulb"
         case .floating: return "macwindow.on.rectangle"
         case .label:    return "tag"
+        case .color:    return "paintpalette"
         case .archive:  return "archivebox"
         case .trash:    return "trash"
         }
@@ -884,6 +942,7 @@ struct NotesBoardView: View {
         case .notes:            return "追加したメモがここに表示されます"
         case .floating:         return "表示中のデスクトップ付箋はありません"
         case .label(let name):  return "「\(name)」のメモはまだありません"
+        case .color(let color): return "「\(color.label)」のメモはまだありません"
         case .archive:          return "アーカイブしたメモがここに表示されます"
         case .trash:            return "ゴミ箱にメモはありません"
         }
@@ -892,11 +951,12 @@ struct NotesBoardView: View {
     private var emptySubtitle: String {
         if hasActiveSearchOrColorFilter { return "検索キーワードや色フィルタを変更してください" }
         switch scope {
-        case .notes:    return "上の入力欄から作成するか、ランチャーで「k 」に続けて素早く保存できます（#タグ対応）"
-        case .floating: return "各メモのホバーバーから付箋としてデスクトップに浮かせられます"
-        case .label:    return "上の入力欄で作成するか、メモ内に「#\(currentScopeLabel ?? "タグ")」と入力すると自動分類されます"
-        case .archive:  return "完了したメモをアーカイブするとボードをすっきり保てます"
-        case .trash:    return "削除したメモは一時的にここへ移動します"
+        case .notes:            return "上の入力欄から作成するか、ランチャーで「k 」に続けて素早く保存できます（#タグ対応）"
+        case .floating:         return "各メモのホバーバーから付箋としてデスクトップに浮かせられます"
+        case .label:            return "上の入力欄で作成するか、メモ内に「#\(currentScopeLabel ?? "タグ")」と入力すると自動分類されます"
+        case .color(let color): return "上の入力欄から作成すると「\(color.label)」で保存されます"
+        case .archive:          return "完了したメモをアーカイブするとボードをすっきり保てます"
+        case .trash:            return "削除したメモは一時的にここへ移動します"
         }
     }
 
@@ -952,6 +1012,9 @@ struct NotesBoardView: View {
         if !isComposerExpanded {
             if let lbl = currentScopeLabel {
                 addDraftLabel(lbl)
+            }
+            if let col = currentScopeColor {
+                draftColor = col
             }
             withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                 isComposerExpanded = true
@@ -1009,7 +1072,7 @@ struct NotesBoardView: View {
     private func resetComposer(collapse: Bool) {
         draftTitle = ""
         draftBody = ""
-        draftColor = .neutral
+        draftColor = currentScopeColor ?? .neutral
         draftLabels = currentScopeLabel.map { [$0] } ?? []
         draftPinned = false
         draftFloating = false
@@ -1084,6 +1147,99 @@ private struct KeepSidebarRowButton: View {
     private var rowBackground: Color {
         if isSelected {
             return NoteColor.sidebarActivePill(for: colorScheme)
+        }
+        if isHovered {
+            return Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05)
+        }
+        return .clear
+    }
+}
+
+// MARK: - Sidebar Color Category Row
+
+private struct KeepSidebarColorRowButton: View {
+    let color: NoteColor
+    let isSelected: Bool
+    let count: Int
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private let pillShape = UnevenRoundedRectangle(
+        topLeadingRadius: 0,
+        bottomLeadingRadius: 0,
+        bottomTrailingRadius: 22,
+        topTrailingRadius: 22,
+        style: .continuous
+    )
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                ZStack {
+                    Circle()
+                        .fill(dotFill)
+                        .frame(width: 13, height: 13)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(dotBorder, lineWidth: color == .neutral ? 1.1 : 0.8)
+                        )
+                }
+                .frame(width: 20, alignment: .center)
+
+                Text(color.label)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? activeTextColor : .primary.opacity(0.86))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? activeTextColor.opacity(0.75) : Color.secondary.opacity(0.72))
+                }
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 16)
+            .frame(height: 35)
+            .background(pillShape.fill(rowBackground))
+            .contentShape(pillShape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+    }
+
+    private var dotFill: Color {
+        if color == .neutral {
+            return colorScheme == .dark ? Color(white: 0.22) : Color.white
+        }
+        return color.swatchColor
+    }
+
+    private var dotBorder: Color {
+        if color == .neutral {
+            return Color.primary.opacity(colorScheme == .dark ? 0.42 : 0.28)
+        }
+        return color.swatchColor.opacity(0.35)
+    }
+
+    private var activeTextColor: Color {
+        colorScheme == .dark ? .white : .primary
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            if color == .neutral {
+                return NoteColor.sidebarActivePill(for: colorScheme)
+            }
+            return color.swatchColor.opacity(colorScheme == .dark ? 0.26 : 0.20)
         }
         if isHovered {
             return Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05)

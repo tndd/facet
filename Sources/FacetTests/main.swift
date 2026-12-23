@@ -571,6 +571,12 @@ do {
 
     let floatingScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .floating)
     check(floatingScope.others.map(\.title) == ["New Pin"], "Floating scope shows active floating notes only")
+
+    let yellowScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .color(.yellow))
+    check(yellowScope.pinned.map(\.title) == ["Old Pin"] && yellowScope.totalCount == 1, "Color scope filters non-trashed notes by color")
+
+    let greenScope = NoteQueryEngine.filterAndPartition(notes: notes, scope: .color(.green))
+    check(greenScope.archived.map(\.title) == ["Archived AI"] && greenScope.totalCount == 1, "Color scope places archived matching notes in archived section")
 }
 
 print("FacetTests finished: \(passed) passed, \(failed) failed")

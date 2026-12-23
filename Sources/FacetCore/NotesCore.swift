@@ -277,6 +277,7 @@ public enum NotesBoardScope: Hashable, Sendable {
     case notes
     case floating
     case label(String)
+    case color(NoteColor)
     case archive
     case trash
 }
@@ -326,6 +327,8 @@ public enum NoteQueryEngine {
                 if !note.labels.contains(where: { $0.caseInsensitiveCompare(target) == .orderedSame }) {
                     continue
                 }
+            case .color(let targetColor):
+                if note.isTrashed || note.color != targetColor { continue }
             case .archive:
                 if note.isTrashed || !note.isArchived { continue }
             case .trash:
@@ -349,7 +352,7 @@ public enum NoteQueryEngine {
                 } else {
                     others.append(note)
                 }
-            case .label:
+            case .label, .color:
                 if note.isArchived {
                     archived.append(note)
                 } else if note.isPinned {
