@@ -425,17 +425,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         if win.isMiniaturized { win.deminiaturize(nil) }
         win.collectionBehavior.insert(.moveToActiveSpace)
+        let originalLevel = win.level
+        win.level = .floating
         NSApp.activate()
         NSRunningApplication.current.activate(options: .activateAllWindows)
         win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
 
-        // Follow-up focus boost 60ms later so dismissing Alfred or a non-activating panel never keeps the window behind!
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+        // Follow-up focus boost so dismissing a non-activating panel or launching from another app
+        // never leaves the Settings window behind other active applications.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             NSApp.activate()
             NSRunningApplication.current.activate(options: .activateAllWindows)
             win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
+            win.level = originalLevel
         }
     }
 }

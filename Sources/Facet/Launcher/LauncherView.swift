@@ -69,11 +69,12 @@ struct LauncherView: View {
     }
 
     private var launcherBackdropTint: Color {
+        let opacity = max(0.0, min(0.85, vm.backdropOpacity))
         if colorScheme == .dark {
-            // Ensure strong contrast for light text even when bright windows/wallpapers sit behind the panel.
-            return Color(red: 0.09, green: 0.09, blue: 0.11).opacity(0.76)
+            // Preserve the translucent glass material while darkening enough to keep text readable over bright backgrounds.
+            return Color(red: 0.08, green: 0.08, blue: 0.10).opacity(opacity)
         } else {
-            return Color.white.opacity(0.70)
+            return Color.white.opacity(opacity)
         }
     }
 
@@ -308,18 +309,12 @@ struct LauncherView: View {
                         ScrollView {
                             LazyVStack(spacing: round(2 * s)) {
                                 ForEach(Array(vm.results.enumerated()), id: \.element.id) { idx, item in
-                                    let clipEntry: ClipboardEntry? = {
-                                        if case .clipboard(let e) = item { return e }
-                                        return nil
-                                    }()
                                     LauncherRowView(
                                         item: item,
                                         icon: vm.icon(for: item),
                                         index: idx,
                                         isSelected: idx == vm.selectedIndex,
                                         compact: true,
-                                        isCopied: clipEntry != nil && vm.copiedEntryID == clipEntry?.id,
-                                        onCopy: clipEntry.map { entry in { vm.copyClipboardEntry(entry) } },
                                         accent: headerAccent,
                                         scale: s
                                     )
@@ -454,8 +449,6 @@ private struct LauncherRowView: View {
     let isSelected: Bool
     var compact: Bool = false
     var showRevealInFinder: Bool = false
-    var isCopied: Bool = false
-    var onCopy: (() -> Void)? = nil
     var accent: Color = .accentColor
     var scale: CGFloat = 1.0
 
@@ -490,24 +483,6 @@ private struct LauncherRowView: View {
                         isSelected ? Color.white.opacity(0.18) : Color.primary.opacity(0.08),
                         in: Capsule()
                     )
-            }
-
-            if let onCopy {
-                Button {
-                    onCopy()
-                } label: {
-                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: round(11 * scale), weight: .semibold))
-                        .foregroundStyle(isSelected ? Color.white : (isCopied ? accent : Color.secondary))
-                        .frame(width: round(22 * scale), height: round(22 * scale))
-                        .background(
-                            isSelected ? Color.white.opacity(0.18) : (isCopied ? accent.opacity(0.15) : Color.primary.opacity(0.06)),
-                            in: RoundedRectangle(cornerRadius: round(5.5 * scale), style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("クリップボードにコピー")
             }
 
             if !compact && index < 9 {
@@ -559,7 +534,7 @@ private struct LauncherRowView: View {
 private struct VisualEffectBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .popover
+        view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
         return view

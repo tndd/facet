@@ -124,6 +124,7 @@ final class LauncherViewModel: ObservableObject {
     }
     @Published var windowScale: Double = 1.0
     @Published var widthScale: Double = 1.0
+    @Published var backdropOpacity: Double = 0.45
     @Published var isCommandHeld: Bool = false
     @Published var copiedEntryID: UUID?
 
@@ -215,7 +216,8 @@ final class LauncherViewModel: ObservableObject {
         frecency: FrecencyStore,
         maxVisibleResults: Int = 5,
         windowScale: Double = 1.0,
-        widthScale: Double = 1.0
+        widthScale: Double = 1.0,
+        backdropOpacity: Double = 0.45
     ) {
         self.appIndex = appIndex
         self.fileSearch = fileSearch
@@ -224,6 +226,7 @@ final class LauncherViewModel: ObservableObject {
         self.maxVisibleResults = max(3, min(12, maxVisibleResults))
         self.windowScale = max(0.75, min(1.4, windowScale))
         self.widthScale = max(0.7, min(1.5, widthScale))
+        self.backdropOpacity = max(0.0, min(0.85, backdropOpacity))
     }
 
     var selectedResult: LauncherResultKind? {

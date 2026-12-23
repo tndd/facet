@@ -131,6 +131,29 @@ struct LauncherSettingsPane: View {
                     .disabled(!state.config.launcher.enabled)
                 }
 
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("背景ガラスの濃さ")
+                        Spacer()
+                        Text("\(Int((state.config.launcher.backdropOpacity * 100).rounded()))%")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if abs(state.config.launcher.backdropOpacity - 0.45) > 0.01 {
+                            Button("標準 (45%)") {
+                                state.config.launcher.backdropOpacity = 0.45
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $state.config.launcher.backdropOpacity,
+                        in: 0.0...0.85,
+                        step: 0.05
+                    )
+                    .disabled(!state.config.launcher.enabled)
+                }
+
                 Toggle("開いた時に英字入力へ強制切替（閉じたら元に戻す）", isOn: $state.config.launcher.forceAsciiInputSource)
                     .disabled(!state.config.launcher.enabled)
 

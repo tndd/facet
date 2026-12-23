@@ -186,6 +186,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     }
 
     private func openSettingsFromLauncher() {
+        previousApp = nil
         hide(restoreFocus: false)
         DispatchQueue.main.async { [weak self] in
             self?.onOpenFacetSettings()
