@@ -32,6 +32,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let onOpenNotesBoard: () -> Void
 
     private let inputSourceSwitcher = InputSourceSwitcher()
+    private let toast = LauncherToast()
     private var keyHandler: LauncherKeyHandler!
     private var panel: LauncherPanel?
     private var previousApp: NSRunningApplication?
@@ -69,6 +70,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
         viewModel.onModeChanged = { [weak self] _ in
             self?.restoreInputFocusAfterModeChange()
+        }
+        viewModel.onDidCopyClipboardEntry = { [weak self] _ in
+            self?.toast.show(message: "クリップボードにコピーしました")
         }
     }
 
@@ -317,6 +321,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 targetApp: targetApp,
                 actions: actions
             )
+            if !shouldAutoPaste {
+                toast.show(message: "クリップボードにコピーしました")
+            }
 
         case .command(let cmd):
             viewModel.frecency.recordUse(id: cmd.id, query: viewModel.query)

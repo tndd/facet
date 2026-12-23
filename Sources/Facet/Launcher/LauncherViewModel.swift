@@ -125,6 +125,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var windowScale: Double = 1.0
     @Published var widthScale: Double = 1.0
     @Published var isCommandHeld: Bool = false
+    @Published var copiedEntryID: UUID?
 
     let appIndex: AppIndexService
     let fileSearch: SpotlightFileSearch
@@ -133,6 +134,9 @@ final class LauncherViewModel: ObservableObject {
 
     var onRequestExecute: ((LauncherResultKind, Bool) -> Void)?
     var onModeChanged: ((LauncherSearchMode) -> Void)?
+    var onDidCopyClipboardEntry: ((ClipboardEntry) -> Void)?
+
+    private var copiedFeedbackGeneration: Int = 0
 
     private var cachedFileHits: [SpotlightFileHit] = []
     private var lastFileQueryTerm: String = ""
@@ -317,6 +321,31 @@ final class LauncherViewModel: ObservableObject {
             return
         }
         onRequestExecute?(item, alternate)
+    }
+
+    func copyClipboardEntry(_ entry: ClipboardEntry) {
+        clipboardMonitor.copyOnly(entry)
+        copiedEntryID = entry.id
+        copiedFeedbackGeneration += 1
+        let gen = copiedFeedbackGeneration
+        onDidCopyClipboardEntry?(entry)
+        recomputeResults()
+
+        // Keep the top (re-copied) item selected so the visual checkmark stays aligned.
+        if let idx = results.firstIndex(where: {
+            if case .clipboard(let e) = $0 { return e.text == entry.text }
+            return false
+        }) {
+            selectedIndex = idx
+            if case .clipboard(let top) = results[idx] {
+                copiedEntryID = top.id
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.copiedFeedbackGeneration == gen else { return }
+            self.copiedEntryID = nil
+        }
     }
 
     func deleteSelectedClipboardEntry() {

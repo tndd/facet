@@ -235,7 +235,7 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     public var clipboardEnabled: Bool = true
     public var clipboardHotkey: ClipboardHotkey = .optionShiftV
     public var clipboardMaxItems: Int = 50
-    public var autoPasteClipboard: Bool = true
+    public var autoPasteClipboard: Bool = false
     public var includeSystemSettings: Bool = true
 
     public init() {}
@@ -253,7 +253,7 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
         clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
         clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV
         clipboardMaxItems = max(10, min(200, try c.decodeIfPresent(Int.self, forKey: .clipboardMaxItems) ?? 50))
-        autoPasteClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoPasteClipboard) ?? true
+        autoPasteClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoPasteClipboard) ?? false
         includeSystemSettings = try c.decodeIfPresent(Bool.self, forKey: .includeSystemSettings) ?? true
     }
 }
