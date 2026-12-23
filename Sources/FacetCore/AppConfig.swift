@@ -231,6 +231,8 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     public var uiScale: Double = 1.0
     /// Normalized horizontal width factor where `1.0` (100%) is the default sleek width.
     public var widthScale: Double = 1.0
+    /// Tint opacity overlaid on the translucent glass backdrop (`0.0` pure glass .. `0.85` dense glass).
+    public var backdropOpacity: Double = 0.45
     public var forceAsciiInputSource: Bool = true
     public var clipboardEnabled: Bool = true
     public var clipboardHotkey: ClipboardHotkey = .optionShiftV
@@ -249,6 +251,8 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
         uiScale = max(0.75, min(1.4, rawScale))
         let rawWidth = try c.decodeIfPresent(Double.self, forKey: .widthScale) ?? 1.0
         widthScale = max(0.7, min(1.5, rawWidth))
+        let rawBackdrop = try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? 0.45
+        backdropOpacity = max(0.0, min(0.85, rawBackdrop))
         forceAsciiInputSource = try c.decodeIfPresent(Bool.self, forKey: .forceAsciiInputSource) ?? true
         clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
         clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV
