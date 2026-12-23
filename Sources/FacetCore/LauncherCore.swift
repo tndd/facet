@@ -390,15 +390,7 @@ public final class FrecencyStore {
     public func flush() {
         guard dirty, let fileURL else { return }
         dirty = false
-        do {
-            let dir = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let state = PersistedRankingState(records: records, latches: latches)
-            let data = try JSONEncoder().encode(state)
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            // Non-fatal persistence error
-        }
+        AtomicJSONStore.write(PersistedRankingState(records: records, latches: latches), to: fileURL)
     }
 
     private func load() {
@@ -536,14 +528,7 @@ public final class ClipboardHistoryStore {
     public func flush() {
         guard dirty, let fileURL else { return }
         dirty = false
-        do {
-            let dir = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(entries)
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            // Non-fatal persistence error
-        }
+        AtomicJSONStore.write(entries, to: fileURL)
     }
 
     private func trimIfNeeded() {
@@ -559,5 +544,68 @@ public final class ClipboardHistoryStore {
             return
         }
         entries = Array(decoded.prefix(maxItems))
+    }
+}
+
+// MARK: - Shared Launcher Path, Spotlight Query & Atomic Persistence Helpers
+
+public enum AtomicJSONStore {
+    public static func write<T: Encodable>(_ value: T, to fileURL: URL, encoder: JSONEncoder = JSONEncoder()) {
+        do {
+            let dir = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try encoder.encode(value)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Non-fatal persistence error
+        }
+    }
+}
+
+public enum LauncherPathUtilities {
+    public static func abbreviatePath(_ path: String, homeDirectory: String = NSHomeDirectory()) -> String {
+        if path == homeDirectory { return "~" }
+        if path.hasPrefix(homeDirectory + "/") {
+            return "~" + path.dropFirst(homeDirectory.count)
+        }
+        return path
+    }
+}
+
+public enum SpotlightQueryHelper {
+    public static func escapeQueryLiteral(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        for ch in s {
+            switch ch {
+            case "\\", "'", "\"", "*":
+                out.append("\\")
+                out.append(ch)
+            default:
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    public static func isNoisyPath(_ path: String) -> Bool {
+        path.contains("/.git/")
+            || path.contains("/node_modules/")
+            || path.contains("/.build/")
+            || path.contains("/DerivedData/")
+            || path.contains("/__pycache__/")
+            || path.contains("/.venv/")
+    }
+
+    public static func rankFileHit(name: String, path: String, isDirectory: Bool, lowerTerm: String) -> Int {
+        let lowerName = name.lowercased()
+        var rank = 0
+        if lowerName == lowerTerm { rank += 1000 }
+        else if lowerName.hasPrefix(lowerTerm) { rank += 500 }
+        else if lowerName.contains(lowerTerm) { rank += 200 }
+        if isDirectory { rank += 30 }
+        let depth = path.split(separator: "/").count
+        rank -= depth * 12
+        return rank
     }
 }

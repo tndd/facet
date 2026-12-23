@@ -32,10 +32,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let onOpenNotesBoard: () -> Void
 
     private let inputSourceSwitcher = InputSourceSwitcher()
+    private var keyHandler: LauncherKeyHandler!
     private var panel: LauncherPanel?
     private var previousApp: NSRunningApplication?
-    private var keyMonitor: Any?
-    private var flagsMonitor: Any?
     private var anchorCenterX: CGFloat?
     private var anchorTopY: CGFloat?
     private var anchorMinY: CGFloat = 40
@@ -58,6 +57,12 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         self.onSaveQuickNote = onSaveQuickNote
         self.onOpenNotesBoard = onOpenNotesBoard
         super.init()
+
+        self.keyHandler = LauncherKeyHandler(
+            viewModel: viewModel,
+            onHide: { [weak self] in self?.hide(restoreFocus: true) },
+            onSaveQuickNote: onSaveQuickNote
+        )
 
         viewModel.onRequestExecute = { [weak self] item, alternate in
             self?.execute(item, alternate: alternate)
@@ -89,7 +94,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         viewModel.prepareForOpen(initialMode: mode)
         captureAnchorForCurrentScreen()
         positionPanel(panel, forceLayout: true)
-        installKeyMonitor()
+        keyHandler.install(for: panel)
 
         let forceASCII = getConfig().forceAsciiInputSource
         if forceASCII {
@@ -115,7 +120,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     }
 
     func hide(restoreFocus: Bool) {
-        removeKeyMonitor()
+        keyHandler.remove()
         viewModel.cleanupOnClose()
         inputSourceSwitcher.restorePreviousIfNeeded()
         panel?.orderOut(nil)
@@ -150,10 +155,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: LauncherView(vm: viewModel))
         hosting.sizingOptions = [.preferredContentSize]
 
-        let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
-        let width = round(LauncherView.baseWidth * scale * CGFloat(viewModel.widthScale))
+        let metrics = LauncherLayoutMetrics(windowScale: viewModel.windowScale, widthScale: viewModel.widthScale)
         let created = LauncherPanel(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: round(60 * scale)),
+            contentRect: NSRect(x: 0, y: 0, width: metrics.panelWidth, height: metrics.initialPanelHeight),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -205,20 +209,13 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             panel.contentView?.layoutSubtreeIfNeeded()
         }
 
-        let scale = CGFloat(viewModel.windowScale) * LauncherView.baseScale
-        let fallbackWidth = round(LauncherView.baseWidth * scale * CGFloat(viewModel.widthScale))
-        let fallbackHeaderHeight = round(56 * scale)
-        let fallbackHeight: CGFloat
-        if viewModel.effectiveMode == .clipboard {
-            fallbackHeight = fallbackHeaderHeight + round(320 * scale)
-        } else if viewModel.effectiveMode == .note {
-            fallbackHeight = fallbackHeaderHeight + round(38 * scale)
-        } else if viewModel.results.isEmpty {
-            fallbackHeight = fallbackHeaderHeight
-        } else {
-            let count = max(1, min(viewModel.results.count, viewModel.maxVisibleResults))
-            fallbackHeight = fallbackHeaderHeight + CGFloat(count) * round(48 * scale) + round(12 * scale)
-        }
+        let metrics = LauncherLayoutMetrics(windowScale: viewModel.windowScale, widthScale: viewModel.widthScale)
+        let fallbackWidth = metrics.panelWidth
+        let fallbackHeight = metrics.fallbackPanelHeight(
+            mode: viewModel.effectiveMode,
+            resultCount: viewModel.results.count,
+            maxVisibleResults: viewModel.maxVisibleResults
+        )
 
         let measured = panel.contentView?.fittingSize ?? .zero
         let width = measured.width > 100 ? round(measured.width) : fallbackWidth
@@ -241,147 +238,6 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         isRepositioning = true
         panel.setFrameOrigin(NSPoint(x: x, y: y))
         isRepositioning = false
-    }
-
-    // MARK: - IME-Safe Local Key Monitor
-
-    private func installKeyMonitor() {
-        removeKeyMonitor()
-        viewModel.isCommandHeld = NSEvent.modifierFlags.contains(.command)
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            guard let self, let panel = self.panel, panel.isVisible else { return event }
-            self.viewModel.isCommandHeld = event.modifierFlags.contains(.command)
-            return event
-        }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let panel = self.panel, panel.isVisible else { return event }
-            guard event.window === panel else { return event }
-
-            // CRITICAL for Japanese IME: while marked text (未確定変換) exists, let IME handle all keys!
-            if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
-                return event
-            }
-
-            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            let isNoteMode = self.viewModel.effectiveMode == .note
-
-            switch event.keyCode {
-            case 53: // Esc -> return to All mode from Files/Clipboard/Note, otherwise hide launcher
-                if self.viewModel.effectiveMode != .all {
-                    self.viewModel.returnToAllMode()
-                } else {
-                    self.hide(restoreFocus: true)
-                }
-                return nil
-
-            case 125: // Down Arrow (let multiline note editor navigate lines naturally)
-                if !isNoteMode && mods.isEmpty {
-                    self.viewModel.moveSelection(delta: 1)
-                    return nil
-                }
-
-            case 126: // Up Arrow (let multiline note editor navigate lines naturally)
-                if !isNoteMode && mods.isEmpty {
-                    self.viewModel.moveSelection(delta: -1)
-                    return nil
-                }
-
-            case 48: // Tab -> cycle All / Clipboard (ignored in note mode to protect draft text)
-                if mods.isEmpty {
-                    if !isNoteMode {
-                        self.viewModel.cycleTab()
-                    }
-                    return nil
-                }
-
-            case 36, 76: // Return / Keypad Enter
-                if isNoteMode {
-                    if mods == .command || mods == .shift {
-                        // Cmd+Return or Shift+Return -> insert newline inside quick note
-                        if let textView = panel.firstResponder as? NSTextView {
-                            textView.insertText("\n", replacementRange: textView.selectedRange())
-                        } else {
-                            self.viewModel.query.append("\n")
-                        }
-                        return nil
-                    } else if mods.isEmpty {
-                        // Return -> save quick note & close (no sticky, no board)
-                        let body = self.viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !body.isEmpty {
-                            self.onSaveQuickNote(body, self.viewModel.quickNoteColor)
-                        }
-                        self.hide(restoreFocus: true)
-                        return nil
-                    }
-                    return nil
-                }
-                if mods.isEmpty {
-                    self.viewModel.activateSelected(alternate: false)
-                    return nil
-                } else if mods == .command {
-                    self.viewModel.activateSelected(alternate: true)
-                    return nil
-                }
-
-            case 51: // Delete / Backspace
-                if mods == .command && self.viewModel.effectiveMode == .clipboard {
-                    self.viewModel.deleteSelectedClipboardEntry()
-                    return nil
-                }
-                if mods.isEmpty && self.viewModel.effectiveMode != .all && self.viewModel.query.isEmpty {
-                    self.viewModel.returnToAllMode()
-                    return nil
-                }
-
-            case 45: // Ctrl+N -> down (let Cocoa cursor movement work in note mode)
-                if !isNoteMode && mods == .control {
-                    self.viewModel.moveSelection(delta: 1)
-                    return nil
-                }
-
-            case 35: // Ctrl+P -> up (let Cocoa cursor movement work in note mode)
-                if !isNoteMode && mods == .control {
-                    self.viewModel.moveSelection(delta: -1)
-                    return nil
-                }
-
-            default:
-                // Cmd+1 .. Cmd+9 quick launch (disabled in note mode)
-                if !isNoteMode && mods == .command, let digit = Self.digitIndex(for: event.keyCode) {
-                    self.viewModel.activate(index: digit, alternate: false)
-                    return nil
-                }
-            }
-
-            return event
-        }
-    }
-
-    private func removeKeyMonitor() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
-        if let monitor = flagsMonitor {
-            NSEvent.removeMonitor(monitor)
-            flagsMonitor = nil
-        }
-        viewModel.isCommandHeld = false
-    }
-
-    private static func digitIndex(for keyCode: UInt16) -> Int? {
-        switch keyCode {
-        case 18: return 0 // 1
-        case 19: return 1 // 2
-        case 20: return 2 // 3
-        case 21: return 3 // 4
-        case 23: return 4 // 5
-        case 22: return 5 // 6
-        case 26: return 6 // 7
-        case 28: return 7 // 8
-        case 25: return 8 // 9
-        default: return nil
-        }
     }
 
     private func restoreInputFocusAfterModeChange() {

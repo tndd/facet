@@ -491,6 +491,16 @@ do {
     check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
     check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
     check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
+
+    // Launcher path & Spotlight query helpers
+    check(LauncherPathUtilities.abbreviatePath("/Users/alice/Documents", homeDirectory: "/Users/alice") == "~/Documents", "abbreviatePath collapses home directory prefix")
+    check(LauncherPathUtilities.abbreviatePath("/Users/alice", homeDirectory: "/Users/alice") == "~", "abbreviatePath collapses exact home directory")
+    check(SpotlightQueryHelper.escapeQueryLiteral("foo*bar'baz\"") == #"foo\*bar\'baz\""#, "escapeQueryLiteral escapes Spotlight wildcards and quotes")
+    check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/node_modules/pkg/index.js"), "isNoisyPath filters node_modules")
+    check(!SpotlightQueryHelper.isNoisyPath("/Users/alice/Documents/notes.md"), "isNoisyPath keeps normal user paths")
+    let exactRank = SpotlightQueryHelper.rankFileHit(name: "README.md", path: "/Users/alice/README.md", isDirectory: false, lowerTerm: "readme.md")
+    let deepRank = SpotlightQueryHelper.rankFileHit(name: "my_readme.md", path: "/Users/alice/a/b/c/d/my_readme.md", isDirectory: false, lowerTerm: "readme.md")
+    check(exactRank > deepRank, "rankFileHit prefers exact & shallow matches")
 }
 
 // 9. NotesCore: hashtag parser, backward-compatible snapshot decoding, archive/trash/label scopes
