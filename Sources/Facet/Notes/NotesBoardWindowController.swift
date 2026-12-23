@@ -33,7 +33,7 @@ private final class NotesBoardWindow: NSWindow {
 /// Independent Notes Board window opened via the launcher (`note` / `keep`),
 /// menu bar context menu, or Facet's メモ settings pane.
 @MainActor
-final class NotesBoardWindowController: NSObject, NSWindowDelegate {
+final class NotesBoardWindowController {
     private let store: NoteStore
     private let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
@@ -42,7 +42,6 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
 
     init(store: NoteStore) {
         self.store = store
-        super.init()
     }
 
     func owns(_ candidate: NSWindow) -> Bool {
@@ -56,7 +55,7 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
             win.deminiaturize(nil)
         }
         win.collectionBehavior.insert(.moveToActiveSpace)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         win.makeKeyAndOrderFront(nil)
         win.orderFrontRegardless()
     }
@@ -75,7 +74,6 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
         win.isMovableByWindowBackground = false
         win.minSize = NSSize(width: 680, height: 460)
         win.isReleasedWhenClosed = false
-        win.delegate = self
 
         let restored = win.setFrameUsingName(Self.frameAutosaveName)
         win.setFrameAutosaveName(Self.frameAutosaveName)

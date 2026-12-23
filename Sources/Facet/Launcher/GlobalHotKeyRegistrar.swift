@@ -83,11 +83,11 @@ final class GlobalHotKeyRegistrar {
                 return noErr
             }
             let registrar = Unmanaged<GlobalHotKeyRegistrar>.fromOpaque(userData).takeUnretainedValue()
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak registrar] in
                 if hotKeyID.id == GlobalHotKeyRegistrar.launcherID {
-                    registrar.onLauncherHotKey?()
+                    registrar?.onLauncherHotKey?()
                 } else if hotKeyID.id == GlobalHotKeyRegistrar.clipboardID {
-                    registrar.onClipboardHotKey?()
+                    registrar?.onClipboardHotKey?()
                 }
             }
             return noErr

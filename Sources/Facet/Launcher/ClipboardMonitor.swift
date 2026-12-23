@@ -22,8 +22,10 @@ final class ClipboardMonitor {
 
     private var enabled: Bool = true
     private var asleep: Bool = false
+    private var hasTapCopyDetector: Bool = false
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var fallbackTimer: Timer?
+    private var appSwitchObserver: NSObjectProtocol?
     private var lastFlushDate: Date = .distantPast
 
     init(maxItems: Int, url: URL) {
@@ -34,6 +36,7 @@ final class ClipboardMonitor {
         self.enabled = enabled
         self.store.maxItems = maxItems
         self.lastChangeCount = NSPasteboard.general.changeCount
+        updateAppSwitchObserver()
         updateTimer()
     }
 
@@ -43,6 +46,13 @@ final class ClipboardMonitor {
         if enabled {
             lastChangeCount = NSPasteboard.general.changeCount
         }
+        updateAppSwitchObserver()
+        updateTimer()
+    }
+
+    func setHasTapCopyDetector(_ active: Bool) {
+        guard hasTapCopyDetector != active else { return }
+        hasTapCopyDetector = active
         updateTimer()
     }
 
@@ -58,6 +68,10 @@ final class ClipboardMonitor {
     func stop() {
         fallbackTimer?.invalidate()
         fallbackTimer = nil
+        if let obs = appSwitchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appSwitchObserver = nil
+        }
         store.flush()
     }
 
@@ -140,18 +154,41 @@ final class ClipboardMonitor {
         onChanged?()
     }
 
+    private func updateAppSwitchObserver() {
+        if enabled {
+            if appSwitchObserver == nil {
+                // O(1) changeCount check on app switch catches right-click/menu copies immediately with zero polling.
+                appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didActivateApplicationNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.asleep else { return }
+                        self.checkNow()
+                    }
+                }
+            }
+        } else if let obs = appSwitchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appSwitchObserver = nil
+        }
+    }
+
     private func updateTimer() {
         fallbackTimer?.invalidate()
         fallbackTimer = nil
         guard enabled && !asleep else { return }
 
-        // Low-frequency coalesced fallback for menu/right-click copies (Cmd+C is caught immediately via InputEngine)
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        // When CGEventTap catches Cmd+C/X immediately and app-switches check O(1) changeCount,
+        // a relaxed 5s coalesced fallback cuts idle wakeups by >60%.
+        let interval: TimeInterval = hasTapCopyDetector ? 5.0 : 2.5
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 self?.checkNow()
             }
         }
-        timer.tolerance = 0.6
+        timer.tolerance = hasTapCopyDetector ? 2.0 : 0.8
         fallbackTimer = timer
     }
 }

@@ -23,13 +23,25 @@ final class ForceTouchMonitor {
     private var armed = true
     private var lastTriggerTime: TimeInterval = -100
 
-    private var wakeObserver: NSObjectProtocol?
     private var globalPressureMonitor: Any?
     private var localPressureMonitor: Any?
+    private var tapDeliversPressure: Bool = false
     private(set) var attachedDeviceCount: Int32 = 0
 
     /// Live telemetry callback for Settings UI: (activeFingers, stage, pressure)
-    var onLiveTelemetry: ((Int, Int, Double) -> Void)?
+    private var liveTelemetryCallback: ((Int, Int, Double) -> Void)?
+    var onLiveTelemetry: ((Int, Int, Double) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return liveTelemetryCallback
+        }
+        set {
+            lock.lock()
+            liveTelemetryCallback = newValue
+            lock.unlock()
+        }
+    }
     /// Gate UI telemetry main-thread dispatches to when the Keys & Gestures tab is actually visible (saves energy!).
     private var liveTelemetryActive: Bool = false
 
@@ -39,9 +51,29 @@ final class ForceTouchMonitor {
         lock.unlock()
     }
 
+    /// When InputEngine's CGEventTap is active, pressure events already arrive directly via CGEventType 34.
+    /// Avoid installing duplicate NSEvent global/local pressure monitors to save wakeups & prevent double delivery.
+    func setTapDeliversPressure(_ deliveredByTap: Bool) {
+        tapDeliversPressure = deliveredByTap
+        if deliveredByTap {
+            removePressureMonitors()
+        } else {
+            lock.lock()
+            let enabled = config.enabled
+            lock.unlock()
+            if enabled && attachedDeviceCount > 0 {
+                installPressureMonitorsIfNeeded()
+            }
+        }
+    }
+
     init(config: ForceTouchConfig, onTrigger: @escaping (CuratedAction) -> Void) {
         self.config = config
         self.onTrigger = onTrigger
+    }
+
+    deinit {
+        stop()
     }
 
     func update(config: ForceTouchConfig) {
@@ -69,6 +101,14 @@ final class ForceTouchMonitor {
             monitor.handleTouchFrame(frame)
         }, ptr)
 
+        if !tapDeliversPressure {
+            installPressureMonitorsIfNeeded()
+        } else {
+            removePressureMonitors()
+        }
+    }
+
+    private func installPressureMonitorsIfNeeded() {
         if globalPressureMonitor == nil {
             globalPressureMonitor = NSEvent.addGlobalMonitorForEvents(matching: .pressure) { [weak self] event in
                 _ = self?.handlePressureEvent(stage: event.stage, pressure: Double(event.pressure))
@@ -80,16 +120,16 @@ final class ForceTouchMonitor {
                 return event
             }
         }
+    }
 
-        if wakeObserver == nil {
-            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                guard let self else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    self.start()
-                }
-            }
+    private func removePressureMonitors() {
+        if let globalPressureMonitor {
+            NSEvent.removeMonitor(globalPressureMonitor)
+            self.globalPressureMonitor = nil
+        }
+        if let localPressureMonitor {
+            NSEvent.removeMonitor(localPressureMonitor)
+            self.localPressureMonitor = nil
         }
     }
 
@@ -113,18 +153,7 @@ final class ForceTouchMonitor {
     func stop() {
         facet_multitouch_stop()
         attachedDeviceCount = 0
-        if let globalPressureMonitor {
-            NSEvent.removeMonitor(globalPressureMonitor)
-            self.globalPressureMonitor = nil
-        }
-        if let localPressureMonitor {
-            NSEvent.removeMonitor(localPressureMonitor)
-            self.localPressureMonitor = nil
-        }
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-            self.wakeObserver = nil
-        }
+        removePressureMonitors()
     }
 
     private func handleTouchFrame(_ frame: FacetTouchFrame) {
@@ -144,10 +173,10 @@ final class ForceTouchMonitor {
         }
         let stage = currentStage
         let pressure = currentPressure
-        let emitUI = changed && liveTelemetryActive
+        let cb = (changed && liveTelemetryActive) ? liveTelemetryCallback : nil
         lock.unlock()
 
-        if emitUI, let cb = onLiveTelemetry {
+        if let cb {
             DispatchQueue.main.async { cb(fingers, stage, pressure) }
         }
     }
@@ -161,15 +190,13 @@ final class ForceTouchMonitor {
         currentPressure = pressure
         let fingers = activeFingers
         let recentMatch = (fingers == cfg.fingerCount) || (fingers >= max(2, cfg.fingerCount - 1) && (now - lastTargetFingerCountTime) <= 0.22)
-        let wasArmed = armed
-        let lastTime = lastTriggerTime
+        let cb = liveTelemetryActive ? liveTelemetryCallback : nil
 
         if stage == 0 {
             armed = true
             stage1HighPressureSince = nil
-            let emitUI = liveTelemetryActive
             lock.unlock()
-            if emitUI, let cb = onLiveTelemetry {
+            if let cb {
                 DispatchQueue.main.async { cb(fingers, 0, 0.0) }
             }
             return false
@@ -186,18 +213,9 @@ final class ForceTouchMonitor {
         } else {
             stage1HighPressureSince = nil
         }
-        let emitUI = liveTelemetryActive
-        lock.unlock()
-
-        if emitUI, let cb = onLiveTelemetry {
-            DispatchQueue.main.async { cb(fingers, stage, pressure) }
-        }
-
-        guard cfg.enabled, recentMatch else { return false }
 
         let requiredStage = max(1, min(2, cfg.requiredStage))
         let threshold = max(0.0, min(0.85, cfg.pressureThreshold))
-
         let triggered: Bool
         if requiredStage == 2 {
             // Fire IMMEDIATELY on Stage 2 transition (pressure resets to 0.0 at Stage 2 entry!)
@@ -206,22 +224,23 @@ final class ForceTouchMonitor {
         } else {
             triggered = (stage >= 1 && pressure >= max(0.15, threshold))
         }
-        guard triggered else { return false }
 
         let cooldown = Double(max(300, cfg.cooldownMs)) / 1000.0
-        guard wasArmed, now - lastTime >= cooldown else { return false }
-
-        lock.lock()
-        guard armed else {
-            lock.unlock()
-            return false
+        var actionToFire: CuratedAction?
+        if cfg.enabled, recentMatch, triggered, armed, now - lastTriggerTime >= cooldown {
+            armed = false
+            lastTriggerTime = now
+            stage1HighPressureSince = nil
+            actionToFire = cfg.action
         }
-        armed = false
-        lastTriggerTime = now
-        stage1HighPressureSince = nil
         lock.unlock()
 
-        let action = cfg.action
+        if let cb {
+            DispatchQueue.main.async { cb(fingers, stage, pressure) }
+        }
+
+        guard let action = actionToFire else { return false }
+
         DispatchQueue.main.async { [weak self] in
             // Tactile haptic confirmation just like BetterTouchTool!
             NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)

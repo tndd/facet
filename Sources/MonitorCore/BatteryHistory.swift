@@ -96,25 +96,6 @@ public final class BatteryHistory {
         }
     }
 
-    /// Original discrete bucketing (preserved for compatibility).
-    public static func buckets(_ samples: [BatterySample], now: Date, interval: TimeInterval = 900) -> [BatteryBucket] {
-        guard interval > 0 else { return [] }
-        let cutoff = now.addingTimeInterval(-24 * 3600)
-        var grouped: [Int: BatterySample] = [:]
-        for sample in samples.sorted(by: { $0.date < $1.date }) where sample.date >= cutoff && sample.date <= now {
-            guard sample.level.isFinite, (0...1).contains(sample.level) else { continue }
-            grouped[Int(floor(sample.date.timeIntervalSince1970 / interval))] = sample
-        }
-        return grouped.sorted { $0.key < $1.key }.map { key, value in
-            BatteryBucket(
-                start: Date(timeIntervalSince1970: Double(key) * interval),
-                level: value.level,
-                charging: value.charging,
-                isSleep: value.isSleep
-            )
-        }
-    }
-
     /// Apple System Settings–style 15-minute buckets that carry forward across macOS sleep DarkWake intervals (up to 3.5 hours)
     /// so sleeping hours render smoothly instead of sparse 1-hour gaps, while tagging sleep slots distinctly from active slots.
     public static func bucketsFilled(_ samples: [BatterySample], now: Date, interval: TimeInterval = 900) -> [BatteryBucket] {

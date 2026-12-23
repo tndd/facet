@@ -126,10 +126,6 @@ final class NoteStore: ObservableObject {
         notes.reduce(0) { $0 + ((!$1.isArchived && !$1.isTrashed) ? 1 : 0) }
     }
 
-    var pinnedCount: Int {
-        notes.reduce(0) { $0 + (($1.isPinned && !$1.isArchived && !$1.isTrashed) ? 1 : 0) }
-    }
-
     var archivedCount: Int {
         notes.reduce(0) { $0 + (($1.isArchived && !$1.isTrashed) ? 1 : 0) }
     }

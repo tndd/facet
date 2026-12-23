@@ -22,10 +22,6 @@ internal final class SQLiteSnapshotReader {
             Int(sqlite3_column_int64(stmt, col))
         }
 
-        func optionalInt(_ col: Int32) -> Int? {
-            sqlite3_column_type(stmt, col) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, col))
-        }
-
         func string(_ col: Int32) -> String? {
             guard let cStr = sqlite3_column_text(stmt, col) else { return nil }
             return String(cString: cStr)
@@ -34,8 +30,6 @@ internal final class SQLiteSnapshotReader {
 
     internal enum Binding {
         case double(Double)
-        case int(Int64)
-        case text(String)
     }
 
     /// Opens `path` read-only. When `includeWAL` is true and a `-wal` sidecar exists,
@@ -94,10 +88,6 @@ internal final class SQLiteSnapshotReader {
             switch binding {
             case .double(let v):
                 sqlite3_bind_double(stmt, pos, v)
-            case .int(let v):
-                sqlite3_bind_int64(stmt, pos, v)
-            case .text(let s):
-                sqlite3_bind_text(stmt, pos, (s as NSString).utf8String, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
             }
         }
 

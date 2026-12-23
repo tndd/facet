@@ -67,12 +67,26 @@ static int load_framework(void) {
     return (fnCreateList && fnRegister && fnUnregister && fnStart && fnStop) ? 1 : 0;
 }
 
+static int internal_touch_callback(void *device, MTTouch *touches, int numTouches, double timestamp, int frame);
+
+static void stop_devices(CFArrayRef devices) {
+    if (devices == NULL) return;
+    if (fnUnregister && fnStop) {
+        CFIndex count = CFArrayGetCount(devices);
+        for (CFIndex i = 0; i < count; i++) {
+            void *dev = (void *)CFArrayGetValueAtIndex(devices, i);
+            if (dev) {
+                fnUnregister(dev, internal_touch_callback);
+                fnStop(dev);
+            }
+        }
+    }
+    CFRelease(devices);
+}
+
 static int internal_touch_callback(void *device, MTTouch *touches, int numTouches, double timestamp, int frame) {
     (void)device;
     (void)frame;
-    FacetTouchCallback cb = gCallback;
-    void *ctx = gUserInfo;
-    if (!cb) return 0;
 
     FacetTouchFrame out = {0, 0.0f, timestamp};
     for (int i = 0; i < numTouches; i++) {
@@ -84,13 +98,25 @@ static int internal_touch_callback(void *device, MTTouch *touches, int numTouche
             }
         }
     }
+
+    pthread_mutex_lock(&gLock);
+    FacetTouchCallback cb = gCallback;
+    void *ctx = gUserInfo;
+    if (!cb) {
+        pthread_mutex_unlock(&gLock);
+        return 0;
+    }
     // Skip redundant 100Hz+ Swift callbacks during continuous 1-2 finger pointing/scrolling;
     // notify only when finger count transitions or while 3+ fingers are down (Force Touch candidate).
     if (out.activeFingers == gLastActiveFingers && out.activeFingers < 3) {
+        pthread_mutex_unlock(&gLock);
         return 0;
     }
     gLastActiveFingers = out.activeFingers;
+    // Invoke while holding gLock so facet_multitouch_stop() cannot return while ctx is still in use.
+    // The Swift callback never re-enters facet_multitouch_start/stop.
     cb(out, ctx);
+    pthread_mutex_unlock(&gLock);
     return 0;
 }
 
@@ -101,29 +127,25 @@ int32_t facet_multitouch_start(FacetTouchCallback callback, void *userInfo) {
         return 0;
     }
 
-    if (gDevices != NULL) {
-        CFIndex prevCount = CFArrayGetCount(gDevices);
-        for (CFIndex i = 0; i < prevCount; i++) {
-            void *dev = (void *)CFArrayGetValueAtIndex(gDevices, i);
-            if (dev) {
-                fnUnregister(dev, internal_touch_callback);
-                fnStop(dev);
-            }
-        }
-        CFRelease(gDevices);
-        gDevices = NULL;
-    }
-
-    gCallback = callback;
-    gUserInfo = userInfo;
+    CFArrayRef oldDevices = gDevices;
+    gDevices = NULL;
+    gCallback = NULL;
+    gUserInfo = NULL;
     gLastActiveFingers = -1;
+    pthread_mutex_unlock(&gLock);
+
+    // Stop previous devices outside gLock to avoid lock-order inversion with MultitouchSupport threads.
+    stop_devices(oldDevices);
 
     CFArrayRef list = fnCreateList();
     if (!list) {
-        pthread_mutex_unlock(&gLock);
         return 0;
     }
 
+    pthread_mutex_lock(&gLock);
+    gCallback = callback;
+    gUserInfo = userInfo;
+    gLastActiveFingers = -1;
     gDevices = list;
     CFIndex count = CFArrayGetCount(gDevices);
     for (CFIndex i = 0; i < count; i++) {
@@ -142,17 +164,9 @@ void facet_multitouch_stop(void) {
     gCallback = NULL;
     gUserInfo = NULL;
     gLastActiveFingers = -1;
-    if (gDevices != NULL && fnUnregister && fnStop) {
-        CFIndex count = CFArrayGetCount(gDevices);
-        for (CFIndex i = 0; i < count; i++) {
-            void *dev = (void *)CFArrayGetValueAtIndex(gDevices, i);
-            if (dev) {
-                fnUnregister(dev, internal_touch_callback);
-                fnStop(dev);
-            }
-        }
-        CFRelease(gDevices);
-        gDevices = NULL;
-    }
+    CFArrayRef oldDevices = gDevices;
+    gDevices = NULL;
     pthread_mutex_unlock(&gLock);
+
+    stop_devices(oldDevices);
 }

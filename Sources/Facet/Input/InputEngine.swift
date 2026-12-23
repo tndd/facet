@@ -32,6 +32,7 @@ final class InputEngine {
     private var tapCapturesMouseMoved = false
     private var bypassForDrawer = false
     private var captureHandler: ((UInt16) -> Void)?
+    private var frontmostBundleID: String?
     private var frontmostIsGecko = false
     private var appActivationObserver: NSObjectProtocol?
 
@@ -45,6 +46,10 @@ final class InputEngine {
     init(config: AppConfig, actions: SystemActions) {
         self.config = config
         self.actions = actions
+    }
+
+    deinit {
+        stop()
     }
 
     func update(config: AppConfig) {
@@ -129,8 +134,8 @@ final class InputEngine {
         eventTap = tap
         tapCapturesMouseMoved = wantsMouseMoved
 
-        // Track frontmost app via notification (O(1) bool read in CGEventTap, zero per-scroll IPC)
-        updateFrontmostGeckoFlag(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        // Track frontmost app via notification (O(1) cached read in CGEventTap, zero per-event IPC)
+        updateFrontmostApp(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         if appActivationObserver == nil {
             appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification,
@@ -138,7 +143,7 @@ final class InputEngine {
                 queue: .main
             ) { [weak self] note in
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                self?.updateFrontmostGeckoFlag(app?.bundleIdentifier)
+                self?.updateFrontmostApp(app?.bundleIdentifier)
             }
         }
 
@@ -359,11 +364,14 @@ final class InputEngine {
     // MARK: - 2. ⌘英かな
     private func handleFlagsChanged(event: CGEvent, config: AppConfig, now: TimeInterval) {
         guard config.eikana.enabled else { return }
-        if !config.eikana.excludedBundleIDs.isEmpty,
-           let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-           config.eikana.excludedBundleIDs.contains(front) {
-            eikana.cancelCurrentTap()
-            return
+        if !config.eikana.excludedBundleIDs.isEmpty {
+            lock.lock()
+            let front = frontmostBundleID
+            lock.unlock()
+            if let front, config.eikana.excludedBundleIDs.contains(front) {
+                eikana.cancelCurrentTap()
+                return
+            }
         }
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
@@ -499,9 +507,10 @@ final class InputEngine {
         )
     }
 
-    private func updateFrontmostGeckoFlag(_ bundleID: String?) {
+    private func updateFrontmostApp(_ bundleID: String?) {
         let isGecko = ScrollProcessor.isGeckoBundleID(bundleID)
         lock.lock()
+        frontmostBundleID = bundleID
         frontmostIsGecko = isGecko
         lock.unlock()
     }

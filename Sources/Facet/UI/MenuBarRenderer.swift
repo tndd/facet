@@ -33,16 +33,23 @@ enum MenuBarRenderer {
     static let pairWidth: CGFloat = 38
     static let metricsSize = NSSize(width: pairWidth * 3, height: 22)
 
-    static func diamondIcon(antiSleepActive: Bool, darkMenuBar: Bool, forTemplate: Bool = true) -> NSImage {
+    struct ExpandedRenderKey: Equatable {
+        let cpuPercent: Int?
+        let gpuPercent: Int?
+        let memPercent: Int?
+        let antiSleepActive: Bool
+    }
+
+    private static let cachedTemplateIcon: NSImage = renderConsoleIcon(antiSleepActive: false)
+    private static let cachedActiveIcon: NSImage = renderConsoleIcon(antiSleepActive: true)
+
+    static func consoleIcon(antiSleepActive: Bool) -> NSImage {
+        antiSleepActive ? cachedActiveIcon : cachedTemplateIcon
+    }
+
+    private static func renderConsoleIcon(antiSleepActive: Bool) -> NSImage {
         let image = NSImage(size: iconSize, flipped: true) { _ in
-            let fg: NSColor
-            if antiSleepActive {
-                fg = .facetAntiSleepActive
-            } else if forTemplate {
-                fg = .black
-            } else {
-                fg = darkMenuBar ? .white : .black
-            }
+            let fg: NSColor = antiSleepActive ? .facetAntiSleepActive : .black
 
             // Outer rounded console bezel (M-2)
             let framePath = NSBezierPath(
@@ -82,7 +89,7 @@ enum MenuBarRenderer {
             }
             return true
         }
-        image.isTemplate = (!antiSleepActive && forTemplate)
+        image.isTemplate = !antiSleepActive
         image.accessibilityDescription = antiSleepActive ? "Facet（スリープ防止ON）" : "Facet"
         return image
     }
@@ -95,7 +102,17 @@ enum MenuBarRenderer {
         ]
     }
 
-    static func expandedImage(snapshot: Snapshot, antiSleepActive: Bool, dark: Bool) -> NSImage {
+    static func expandedRenderKey(snapshot: Snapshot, antiSleepActive: Bool) -> ExpandedRenderKey {
+        let vals = percentages(snapshot)
+        return ExpandedRenderKey(
+            cpuPercent: vals[0].map { Int(($0 * 100).rounded()) },
+            gpuPercent: vals[1].map { Int(($0 * 100).rounded()) },
+            memPercent: vals[2].map { Int(($0 * 100).rounded()) },
+            antiSleepActive: antiSleepActive
+        )
+    }
+
+    static func expandedImage(snapshot: Snapshot, antiSleepActive: Bool) -> NSImage {
         let values = percentages(snapshot)
         let image = NSImage(size: metricsSize, flipped: false) { _ in
             // Always render crisp white foreground (matching Dark Mode) in Expanded Mode so it stays legible over dark wallpapers in Light Mode too

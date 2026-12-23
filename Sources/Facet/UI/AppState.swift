@@ -77,7 +77,6 @@ final class AppState: ObservableObject {
     @Published var batterySlopeStats: BatteryDrainSlopeStats = BatteryDrainSlopeStats()
     @Published var screenOnHours: [ScreenOnHourBucket] = []
     @Published var appEnergyItems: [AppEnergyItem] = []
-    @Published var appEnergyTotalJoules: Double = 0
     @Published var appPowerRates: [AppPowerRateItem] = []
     @Published var idleDrainReport: IdleDrainReport = IdleDrainReport()
     @Published var batteryIdleReport: IdleDrainReport = IdleDrainReport()
@@ -98,7 +97,7 @@ final class AppState: ObservableObject {
     @Published var liveFingers: Int = 0
     @Published var liveStage: Int = 0
     @Published var livePressure: Double = 0
-    @Published var helperAvailable: Bool = PowerHelper.availablePath() != nil
+    @Published var helperAvailable: Bool = false
 
     @Published var drawerIcons: [MenuIcon] = []
     @Published var drawerHiddenIDs: Set<CGWindowID> = []
@@ -146,6 +145,7 @@ final class AppState: ObservableObject {
     private var isDisplayOrSystemAsleep = false
     private var lastPowerlogFetch: Date = .distantPast
     private var lastTopMemFetch: Date = .distantPast
+    private var lastHelperCheckDate: Date = .distantPast
     private var cachedLastCharged: (date: Date, percent: Int)?
     private var powerlogScreenOnMap: [Int: Double] = [:] // hourKey -> minutes
     private var liveScreenOnMap: [Int: Double] = [:]     // hourKey -> minutes
@@ -236,7 +236,6 @@ final class AppState: ObservableObject {
         self.launcherController = LauncherPanelController(
             viewModel: launcherVM,
             actions: self.actions,
-            isStaging: staging,
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
             onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) },
             onSaveQuickNote: { [weak self] rawBody, color in
@@ -479,9 +478,11 @@ final class AppState: ObservableObject {
 
     func refreshPermissionsAndEngines() {
         accessibilityTrusted = AXIsProcessTrusted()
+        refreshHelperAvailabilityAsync(force: false)
         if isStaging {
             tapActive = accessibilityTrusted
-            helperAvailable = PowerHelper.availablePath() != nil
+            forceTouchMonitor.setTapDeliversPressure(false)
+            clipboardMonitor.setHasTapCopyDetector(false)
             return
         }
         if accessibilityTrusted {
@@ -489,8 +490,21 @@ final class AppState: ObservableObject {
         } else {
             tapActive = false
         }
+        forceTouchMonitor.setTapDeliversPressure(tapActive)
+        clipboardMonitor.setHasTapCopyDetector(tapActive)
         syncLauncherHotKeys()
-        helperAvailable = PowerHelper.availablePath() != nil
+    }
+
+    private func refreshHelperAvailabilityAsync(force: Bool) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastHelperCheckDate) >= 60.0 else { return }
+        lastHelperCheckDate = now
+        powerQueue.async { [weak self] in
+            let available = PowerHelper.availablePath() != nil
+            DispatchQueue.main.async {
+                self?.helperAvailable = available
+            }
+        }
     }
 
     private func refreshPermissionsIfNeeded() {
@@ -499,6 +513,8 @@ final class AppState: ObservableObject {
             accessibilityTrusted = trusted
             if isStaging {
                 tapActive = trusted
+                forceTouchMonitor.setTapDeliversPressure(false)
+                clipboardMonitor.setHasTapCopyDetector(false)
                 return
             }
             if trusted {
@@ -506,6 +522,8 @@ final class AppState: ObservableObject {
             } else {
                 tapActive = false
             }
+            forceTouchMonitor.setTapDeliversPressure(tapActive)
+            clipboardMonitor.setHasTapCopyDetector(tapActive)
             syncLauncherHotKeys()
         }
     }
@@ -769,7 +787,6 @@ final class AppState: ObservableObject {
                     self.batterySlopeStats = slope
                 }
                 self.appEnergyItems = pl.energy.items
-                self.appEnergyTotalJoules = pl.energy.totalJoules
                 self.appPowerRates = pl.powerRates
                 self.idleDrainReport = pl.idleReport
                 if abs(hours - 24.0) < 0.1 || self.batteryIdleReport.stretches.isEmpty {
@@ -840,9 +857,11 @@ final class AppState: ObservableObject {
         powerQueue.async { [weak self] in
             guard let self else { return }
             let state = self.protectionSwitch.setEnabled(enabled)
+            let helperOK = PowerHelper.availablePath() != nil
             DispatchQueue.main.async {
                 self.antiSleepState = state
-                self.helperAvailable = PowerHelper.availablePath() != nil
+                self.helperAvailable = helperOK
+                self.lastHelperCheckDate = Date()
                 self.updatePowerTimer()
                 self.onStatusVisualsChanged?()
             }

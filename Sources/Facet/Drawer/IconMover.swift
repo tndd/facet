@@ -2,9 +2,7 @@ import Cocoa
 import ApplicationServices
 
 @MainActor final class IconMover {
-    struct CursorReport { let start: CGPoint; let end: CGPoint }
     private let transport = ItemTransport()
-    private(set) var lastCursor: CursorReport?
     private var moving = false
     /// Coordinate with unified InputEngine so synthetic Command+drag events never trigger Eikana/window-drag.
     var onMovingChanged: ((Bool) -> Void)?
@@ -53,7 +51,6 @@ import ApplicationServices
         defer {
             CGWarpMouseCursorPosition(cursor)
             CGDisplayShowCursor(CGMainDisplayID())
-            lastCursor = CursorReport(start: cursor, end: CGEvent(source: nil)?.location ?? cursor)
         }
         do {
             try await transport.send(down, to: icon.pid)

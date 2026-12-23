@@ -32,13 +32,6 @@ final class FloatingNoteWindowController: NSObject, NSWindowDelegate {
         panels.values.contains { $0 === candidate || candidate.sheetParent === $0 }
     }
 
-    func focus(noteID: UUID) {
-        if let panel = panels[noteID] {
-            panel.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-    }
-
     private func syncPanels(with orderedFloatingIDs: [UUID]) {
         guard !isSyncing else { return }
         isSyncing = true

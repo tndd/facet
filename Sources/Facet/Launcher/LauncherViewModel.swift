@@ -115,7 +115,6 @@ final class LauncherViewModel: ObservableObject {
         }
     }
     @Published var quickNoteColor: NoteColor = .neutral
-    @Published var lastSearchDurationUs: Double = 0
     @Published var maxVisibleResults: Int = 5 {
         didSet {
             if maxVisibleResults != oldValue {
@@ -133,7 +132,6 @@ final class LauncherViewModel: ObservableObject {
     let frecency: FrecencyStore
 
     var onRequestExecute: ((LauncherResultKind, Bool) -> Void)?
-    var onRequestClose: (() -> Void)?
     var onModeChanged: ((LauncherSearchMode) -> Void)?
 
     private var cachedFileHits: [SpotlightFileHit] = []
@@ -345,7 +343,6 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeResults() {
-        let startTime = ProcessInfo.processInfo.systemUptime
         let parsed = ParsedLauncherQuery.parse(query, forcedMode: activeTab == .all ? nil : activeTab)
 
         // When entering note mode via "k " prefix, promote to sticky .note mode and strip "k " from the field.
@@ -359,7 +356,6 @@ final class LauncherViewModel: ObservableObject {
             isSearchingFiles = false
             results = []
             selectedIndex = 0
-            lastSearchDurationUs = (ProcessInfo.processInfo.systemUptime - startTime) * 1_000_000
             return
         }
 
@@ -371,7 +367,6 @@ final class LauncherViewModel: ObservableObject {
             isSearchingFiles = false
             results = []
             selectedIndex = 0
-            lastSearchDurationUs = (ProcessInfo.processInfo.systemUptime - startTime) * 1_000_000
             return
 
         case .clipboard:
@@ -395,7 +390,7 @@ final class LauncherViewModel: ObservableObject {
                 if term == lastFileQueryTerm {
                     results = Array(cachedFileHits.prefix(maxVisibleResults).map { .file($0) })
                 } else {
-                    triggerSpotlightSearch(term: term, limit: fileLimit, appendTo: [])
+                    triggerSpotlightSearch(term: term, limit: fileLimit)
                 }
                 clampSelection()
             }
@@ -408,11 +403,9 @@ final class LauncherViewModel: ObservableObject {
             results = matchAppsAndCommands(term: parsed.term)
             clampSelection()
         }
-
-        lastSearchDurationUs = (ProcessInfo.processInfo.systemUptime - startTime) * 1_000_000.0
     }
 
-    private func triggerSpotlightSearch(term: String, limit: Int, appendTo base: [LauncherResultKind]) {
+    private func triggerSpotlightSearch(term: String, limit: Int) {
         isSearchingFiles = true
         let expectedQuery = query
         let expectedTab = activeTab
@@ -423,11 +416,7 @@ final class LauncherViewModel: ObservableObject {
                 self.cachedFileHits = hits
                 self.lastFileQueryTerm = term
                 self.isSearchingFiles = false
-                if base.isEmpty {
-                    self.results = Array(hits.prefix(self.maxVisibleResults).map { .file($0) })
-                } else {
-                    self.results = Array((base + hits.map { .file($0) }).prefix(self.maxVisibleResults))
-                }
+                self.results = Array(hits.prefix(self.maxVisibleResults).map { .file($0) })
                 self.clampSelection()
             }
         }

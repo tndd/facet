@@ -13,19 +13,29 @@ enum ShellCommand {
         let process = Process()
         let pipe = Pipe()
         let finished = DispatchSemaphore(value: 0)
+        let readDone = DispatchSemaphore(value: 0)
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = pipe
         process.terminationHandler = { _ in finished.signal() }
         do { try process.run() } catch { return CommandResult(status: -1, output: "") }
+
+        // Drain pipe concurrently so outputs >64KB never deadlock the child process.
+        var outputData = Data()
+        DispatchQueue.global(qos: .utility).async {
+            outputData = pipe.fileHandleForReading.readDataToEndOfFile()
+            readDone.signal()
+        }
+
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
             if finished.wait(timeout: .now() + 1) == .timedOut { kill(process.processIdentifier, SIGKILL) }
+            _ = readDone.wait(timeout: .now() + 1)
             return CommandResult(status: -2, output: "")
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return CommandResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
+        _ = readDone.wait(timeout: .now() + 2)
+        return CommandResult(status: process.terminationStatus, output: String(decoding: outputData, as: UTF8.self))
     }
 }
 
@@ -75,12 +85,14 @@ enum RecoveryMonitor {
             let reply = SystemPower.sleepDisabled() == disabled ? "1" : "0"
             try? FileHandle.standardOutput.write(contentsOf: Data(reply.utf8))
         }
-        while true {
+        // Bounded fallback retry so a removed/broken helper never leaves an immortal orphan process.
+        for _ in 0..<12 {
             if SystemPower.sleepDisabled() == original { exit(0) }
             _ = PowerHelper.run(args[2], disabled: original)
             if SystemPower.sleepDisabled() == original { exit(0) }
             Thread.sleep(forTimeInterval: 5)
         }
+        exit(1)
     }
 }
 

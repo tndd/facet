@@ -213,35 +213,6 @@ public enum PowerlogReader {
         return readBatteryFromPmsetLog(now: now, hours: hours)
     }
 
-    public static func readTopAppEnergy(
-        hours: Double = 24.0,
-        limit: Int = 8,
-        now: Date = Date(),
-        resolveBundle: (String) -> (name: String, path: String?)
-    ) -> EnergyBreakdownResult {
-        guard let db = SQLiteSnapshotReader(path: powerlogPath, includeWAL: true) else {
-            return EnergyBreakdownResult(items: [], totalJoules: 0, windowHours: hours)
-        }
-        let offset = readTimeOffset(db: db)
-        let nowTs = now.timeIntervalSince1970
-        let (initialBL, blEvents) = readBacklightEvents(
-            db: db,
-            offset: offset,
-            windowStart: nowTs - hours * 3600.0,
-            windowEnd: nowTs
-        )
-        return readEnergyAndIdleFromDB(
-            db: db,
-            offset: offset,
-            hours: hours,
-            limit: limit,
-            now: now,
-            initialBacklight: initialBL,
-            backlightEvents: blEvents,
-            resolveBundle: resolveBundle
-        ).0
-    }
-
     // MARK: - SQLite Queries
 
     private static func readTimeOffset(db: SQLiteSnapshotReader) -> Double {

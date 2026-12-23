@@ -88,12 +88,14 @@ struct RestorePosition {
         originalOrder.removeAll()
     }
 
-    private func cancelStorage() {
+    private func resetRuntimeStorage(clearSavedKeys: Bool) {
         removeBoundary()
         selected.removeAll()
         positions.removeAll()
         insertionOrder.removeAll()
-        savedKeys = []
+        if clearSavedKeys {
+            savedKeys = []
+        }
         onChange?()
     }
 
@@ -177,7 +179,11 @@ struct RestorePosition {
         isBusy = true
         defer { isBusy = false; onChange?() }
         do { try await change(icon, hidden, persist: true) }
-        catch { cancelStorage(); throw error }
+        catch {
+            // Preserve persisted savedKeys on transient move failure (e.g., user moved mouse).
+            resetRuntimeStorage(clearSavedKeys: false)
+            throw error
+        }
     }
 
     private func change(_ icon: MenuIcon, _ hidden: Bool, persist: Bool) async throws {
@@ -222,7 +228,7 @@ struct RestorePosition {
         guard !isBusy else { return }
         isBusy = true
         defer { isBusy = false; onChange?() }
-        do { try await collapse() } catch { cancelStorage(); throw error }
+        do { try await collapse() } catch { resetRuntimeStorage(clearSavedKeys: false); throw error }
     }
 
     func restoreAll(keepSelection: Bool) async throws {
@@ -236,7 +242,7 @@ struct RestorePosition {
                 if StatusWindows.frame(id) == nil { selected.removeValue(forKey: id); continue }
                 try await change(icon, false, persist: !keepSelection)
             }
-        } catch { cancelStorage(); throw error }
+        } catch { resetRuntimeStorage(clearSavedKeys: !keepSelection); throw error }
         removeBoundary()
         selected.removeAll()
         positions.removeAll()

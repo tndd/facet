@@ -4,6 +4,8 @@ import FacetCore
 /// Maps Apple Silicon top-row special keys (Spotlight F4, Focus F6, Rewind F7, FastForward F9, etc.)
 /// via macOS `hidutil` (`UserKeyMapping`) so pressing them WITHOUT `Fn` triggers bound actions cleanly.
 final class FunctionKeyMapper {
+    private let lock = NSLock()
+    private let applyQueue = DispatchQueue(label: "facet.input.hidutil", qos: .utility)
     private var lastAppliedJSON: String?
 
     /// HID usage codes for Apple Silicon top-row media/special keys -> Standard Keyboard F-key HID usages
@@ -32,7 +34,12 @@ final class FunctionKeyMapper {
     private static let kbdBacklightUpHID: UInt64 = 0xFF00000008
 
     /// Returns set of virtual keyCodes handled directly at HID kernel level (so CGEventTap doesn't double-fire).
-    private(set) var hardwareHandledKeyCodes: Set<UInt16> = []
+    private var _hardwareHandledKeyCodes: Set<UInt16> = []
+    var hardwareHandledKeyCodes: Set<UInt16> {
+        lock.lock()
+        defer { lock.unlock() }
+        return _hardwareHandledKeyCodes
+    }
 
     func apply(config: AppConfig) {
         var mappings: [[String: UInt64]] = []
@@ -65,23 +72,35 @@ final class FunctionKeyMapper {
             }
         }
 
-        hardwareHandledKeyCodes = hwHandled
         let payload: [String: Any] = ["UserKeyMapping": mappings]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
 
-        guard json != lastAppliedJSON else { return }
-        lastAppliedJSON = json
+        lock.lock()
+        _hardwareHandledKeyCodes = hwHandled
+        let changed = (json != lastAppliedJSON)
+        if changed {
+            lastAppliedJSON = json
+        }
+        lock.unlock()
 
-        DispatchQueue.global(qos: .utility).async {
+        guard changed else { return }
+
+        applyQueue.async {
             _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", json], timeout: 4)
         }
     }
 
     func resetSync() {
-        guard lastAppliedJSON != nil else { return }
+        lock.lock()
+        let hadApplied = lastAppliedJSON != nil
         lastAppliedJSON = nil
-        hardwareHandledKeyCodes = []
-        _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 3)
+        _hardwareHandledKeyCodes = []
+        lock.unlock()
+
+        guard hadApplied else { return }
+        applyQueue.sync {
+            _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 3)
+        }
     }
 }
