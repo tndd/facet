@@ -305,6 +305,7 @@ private struct PersonalSlopeRangeGauge: View {
 struct BatteryCompactSummaryCardView: View {
     let battery: BatteryReading?
     let samples: [BatterySample]
+    let filledBuckets: [BatteryBucket]
     let screenOnHours: [ScreenOnHourBucket]
     let slopeStats: BatteryDrainSlopeStats
     let now: Date
@@ -318,7 +319,6 @@ struct BatteryCompactSummaryCardView: View {
         let alignedStart = alignedEnd - 86_400
         let startDate = Date(timeIntervalSince1970: alignedStart)
         let endDate = Date(timeIntervalSince1970: alignedEnd)
-        let filledBuckets = BatteryHistory.bucketsFilled(samples, now: now)
 
         VStack(alignment: .leading, spacing: 10) {
             // Green 24h Battery Bar Chart
@@ -421,6 +421,7 @@ struct BatteryCompactSummaryCardView: View {
 struct BatterySectionView: View {
     let battery: BatteryReading?
     let samples: [BatterySample]
+    let filledBuckets: [BatteryBucket]
     let screenOnHours: [ScreenOnHourBucket]
     let summary: BatterySummary
     let slopeStats: BatteryDrainSlopeStats
@@ -440,7 +441,6 @@ struct BatterySectionView: View {
         let alignedStart = alignedEnd - 86_400
         let startDate = Date(timeIntervalSince1970: alignedStart)
         let endDate = Date(timeIntervalSince1970: alignedEnd)
-        let filledBuckets = BatteryHistory.bucketsFilled(samples, now: now)
 
         VStack(alignment: .leading, spacing: 12) {
             BatteryKPIStripView(

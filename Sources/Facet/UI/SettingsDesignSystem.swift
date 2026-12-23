@@ -123,8 +123,7 @@ struct ActionIconBadge: View {
 
     var body: some View {
         if case .launchApp(let path, _) = action,
-           FileManager.default.fileExists(atPath: path) {
-            let icon = NSWorkspace.shared.icon(forFile: path)
+           let icon = DashboardIconCache.shared.icon(forAppPath: path) {
             Image(nsImage: icon)
                 .resizable()
                 .interpolation(.high)
