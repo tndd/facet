@@ -466,7 +466,7 @@ struct NotesBoardView: View {
                     .padding(.leading, 22)
                     .padding(.bottom, 2)
 
-                ForEach(NoteColor.allCases) { color in
+                ForEach(NoteColor.allCases.filter { $0 != .neutral }) { color in
                     KeepSidebarColorRowButton(
                         color: color,
                         isSelected: scope == .color(color),
