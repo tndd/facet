@@ -8,7 +8,12 @@ struct LauncherView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var metrics: LauncherLayoutMetrics {
-        LauncherLayoutMetrics(windowScale: vm.windowScale, widthScale: vm.widthScale)
+        LauncherLayoutMetrics(
+            windowScale: vm.windowScale,
+            widthScale: vm.widthScale,
+            terminalWidth: vm.terminalWidth,
+            terminalHeight: vm.terminalHeight
+        )
     }
     private var s: CGFloat { metrics.scale }
     private var panelWidth: CGFloat { metrics.panelWidth }
@@ -25,22 +30,29 @@ struct LauncherView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            searchHeader
+        Group {
+            if vm.effectiveMode == .terminal {
+                TerminalModeView(vm: vm, session: vm.terminalSession, scale: min(1.15, max(0.85, s / 1.2)))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    searchHeader
 
-            if hasBodyContent {
-                Divider().opacity(colorScheme == .dark ? 0.55 : 0.45)
+                    if hasBodyContent {
+                        Divider().opacity(colorScheme == .dark ? 0.55 : 0.45)
 
-                if vm.effectiveMode == .clipboard {
-                    clipboardSplitBody
-                } else if vm.effectiveMode == .note {
-                    noteModeHintBar
-                } else {
-                    standardListBody
+                        if vm.effectiveMode == .clipboard {
+                            clipboardSplitBody
+                        } else if vm.effectiveMode == .note {
+                            noteModeHintBar
+                        } else {
+                            standardListBody
+                        }
+                    }
                 }
+                .frame(width: panelWidth)
             }
         }
-        .frame(width: panelWidth)
         .background(
             ZStack {
                 VisualEffectBackdrop()
@@ -58,12 +70,16 @@ struct LauncherView: View {
                 )
         )
         .onAppear {
-            searchFocused = true
-        }
-        .onChange(of: vm.effectiveMode) { _, _ in
-            searchFocused = true
-            DispatchQueue.main.async {
+            if vm.effectiveMode != .terminal {
                 searchFocused = true
+            }
+        }
+        .onChange(of: vm.effectiveMode) { _, newMode in
+            if newMode != .terminal {
+                searchFocused = true
+                DispatchQueue.main.async {
+                    searchFocused = true
+                }
             }
         }
     }
@@ -230,6 +246,7 @@ struct LauncherView: View {
         case .files:     return "doc.text.magnifyingglass"
         case .clipboard: return "doc.on.clipboard"
         case .note:      return "square.and.pencil"
+        case .terminal:  return "terminal.fill"
         }
     }
 
@@ -238,6 +255,7 @@ struct LauncherView: View {
         case .all:       return .accentColor
         case .files:     return .orange
         case .clipboard: return .teal
+        case .terminal:  return Color(red: 0.24, green: 0.78, blue: 0.68)
         case .note:
             return vm.quickNoteColor == .neutral
                 ? Color(red: 0.94, green: 0.72, blue: 0.14)
@@ -249,7 +267,7 @@ struct LauncherView: View {
         switch vm.effectiveMode {
         case .files:     return "ドキュメント"
         case .clipboard: return "クリップボード"
-        case .all, .note: return nil
+        case .all, .note, .terminal: return nil
         }
     }
 
@@ -259,6 +277,7 @@ struct LauncherView: View {
         case .files:     return "ドキュメントを検索"
         case .clipboard: return "クリップボードを検索"
         case .note:      return "メモを入力…（#タグ で分類）"
+        case .terminal:  return "コマンドを入力…"
         }
     }
 

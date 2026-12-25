@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import FacetCore
 
@@ -35,11 +36,15 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let toast = LauncherToast()
     private var keyHandler: LauncherKeyHandler!
     private var panel: LauncherPanel?
+    private var hostingController: NSHostingController<LauncherView>?
     private var previousApp: NSRunningApplication?
     private var anchorCenterX: CGFloat?
     private var anchorTopY: CGFloat?
     private var anchorMinY: CGFloat = 40
+    private var anchorScreenFrame: NSRect = .zero
     private var isRepositioning = false
+    private var isAnimatingMorph = false
+    private var morphGeneration: UInt64 = 0
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -68,7 +73,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         viewModel.onRequestExecute = { [weak self] item, alternate in
             self?.execute(item, alternate: alternate)
         }
-        viewModel.onModeChanged = { [weak self] _ in
+        viewModel.onModeChanged = { [weak self] oldMode, newMode in
+            self?.handleModeChanged(from: oldMode, to: newMode)
+        }
+        viewModel.terminalSession.onFullscreenStateChanged = { [weak self] _ in
             self?.restoreInputFocusAfterModeChange()
         }
         viewModel.onDidCopyClipboardEntry = { [weak self] _ in
@@ -95,6 +103,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
 
         let panel = ensurePanel()
+        morphGeneration &+= 1
+        isAnimatingMorph = false
+        hostingController?.sizingOptions = (mode == .terminal) ? [] : [.preferredContentSize]
+
         viewModel.prepareForOpen(initialMode: mode)
         captureAnchorForCurrentScreen()
         positionPanel(panel, forceLayout: true)
@@ -112,7 +124,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         // Ensure SwiftUI's TextField receives first responder & top-edge stays pinned after initial render
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, panel.isVisible else { return }
-            self.positionPanel(panel, forceLayout: true)
+            if !self.isAnimatingMorph {
+                self.positionPanel(panel, forceLayout: true)
+            }
             panel.makeKeyAndOrderFront(nil)
             if forceASCII {
                 self.inputSourceSwitcher.switchToASCIIAndRememberCurrent()
@@ -124,12 +138,16 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     }
 
     func hide(restoreFocus: Bool) {
+        morphGeneration &+= 1
+        isAnimatingMorph = false
         keyHandler.remove()
         viewModel.cleanupOnClose()
+        hostingController?.sizingOptions = [.preferredContentSize]
         inputSourceSwitcher.restorePreviousIfNeeded()
         panel?.orderOut(nil)
         anchorCenterX = nil
         anchorTopY = nil
+        anchorScreenFrame = .zero
 
         if restoreFocus, let prev = previousApp, prev.bundleIdentifier != Bundle.main.bundleIdentifier {
             prev.activate()
@@ -147,7 +165,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        guard isVisible, !isRepositioning, let panel else { return }
+        guard isVisible, !isRepositioning, !isAnimatingMorph, let panel else { return }
         reanchorTopEdge(of: panel)
     }
 
@@ -158,8 +176,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
         let hosting = NSHostingController(rootView: LauncherView(vm: viewModel))
         hosting.sizingOptions = [.preferredContentSize]
+        self.hostingController = hosting
 
-        let metrics = LauncherLayoutMetrics(windowScale: viewModel.windowScale, widthScale: viewModel.widthScale)
+        let metrics = currentMetrics()
         let created = LauncherPanel(
             contentRect: NSRect(x: 0, y: 0, width: metrics.panelWidth, height: metrics.initialPanelHeight),
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
@@ -185,6 +204,15 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         return created
     }
 
+    private func currentMetrics() -> LauncherLayoutMetrics {
+        LauncherLayoutMetrics(
+            windowScale: viewModel.windowScale,
+            widthScale: viewModel.widthScale,
+            terminalWidth: viewModel.terminalWidth,
+            terminalHeight: viewModel.terminalHeight
+        )
+    }
+
     private func openSettingsFromLauncher() {
         previousApp = nil
         hide(restoreFocus: false)
@@ -199,39 +227,119 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             ?? NSScreen.main
             ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
+        anchorScreenFrame = visible
         anchorCenterX = visible.midX
         anchorTopY = visible.maxY - min(180, visible.height * 0.18)
         anchorMinY = visible.minY + 40
     }
 
-    private func positionPanel(_ panel: NSPanel, forceLayout: Bool) {
+    private func frameForMode(_ mode: LauncherSearchMode, in panel: NSPanel, measureContent: Bool) -> NSRect {
         if anchorCenterX == nil || anchorTopY == nil {
             captureAnchorForCurrentScreen()
         }
-        guard let centerX = anchorCenterX, let topY = anchorTopY else { return }
+        let centerX = anchorCenterX ?? (NSScreen.main?.visibleFrame.midX ?? 720)
+        let topY = anchorTopY ?? (NSScreen.main?.visibleFrame.maxY ?? 800) - 160
+        let visible = anchorScreenFrame.isEmpty ? (NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)) : anchorScreenFrame
 
+        let metrics = currentMetrics()
+        let width: CGFloat
+        let height: CGFloat
+
+        if mode == .terminal {
+            width = min(metrics.terminalPanelWidth, max(480, visible.width - 32))
+            height = min(metrics.terminalPanelHeight, max(280, visible.height - 48))
+        } else {
+            let fallbackWidth = metrics.panelWidth
+            let fallbackHeight = metrics.fallbackPanelHeight(
+                mode: mode,
+                resultCount: viewModel.results.count,
+                maxVisibleResults: viewModel.maxVisibleResults
+            )
+            if measureContent {
+                let measured = panel.contentView?.fittingSize ?? .zero
+                width = measured.width > 100 ? round(measured.width) : fallbackWidth
+                height = measured.height > 30 ? round(measured.height) : fallbackHeight
+            } else {
+                width = fallbackWidth
+                height = fallbackHeight
+            }
+        }
+
+        let rawX = round(centerX - width / 2.0)
+        let clampedX = min(max(rawX, visible.minX + 16), max(visible.minX + 16, visible.maxX - width - 16))
+        let rawY = round(topY - height)
+        let minAllowedY = visible.minY + 24
+        let maxAllowedY = max(minAllowedY, visible.maxY - height - 16)
+        let clampedY = min(max(rawY, minAllowedY), maxAllowedY)
+        return NSRect(x: clampedX, y: clampedY, width: width, height: height)
+    }
+
+    private func positionPanel(_ panel: NSPanel, forceLayout: Bool) {
         if forceLayout {
             panel.contentView?.layoutSubtreeIfNeeded()
         }
 
-        let metrics = LauncherLayoutMetrics(windowScale: viewModel.windowScale, widthScale: viewModel.widthScale)
-        let fallbackWidth = metrics.panelWidth
-        let fallbackHeight = metrics.fallbackPanelHeight(
-            mode: viewModel.effectiveMode,
-            resultCount: viewModel.results.count,
-            maxVisibleResults: viewModel.maxVisibleResults
-        )
-
-        let measured = panel.contentView?.fittingSize ?? .zero
-        let width = measured.width > 100 ? round(measured.width) : fallbackWidth
-        let height = measured.height > 30 ? round(measured.height) : fallbackHeight
-
-        let x = round(centerX - width / 2.0)
-        let y = round(max(anchorMinY, topY - height))
+        let targetFrame = frameForMode(viewModel.effectiveMode, in: panel, measureContent: viewModel.effectiveMode != .terminal)
 
         isRepositioning = true
-        panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: false)
+        panel.setFrame(targetFrame, display: false)
         isRepositioning = false
+    }
+
+    private func handleModeChanged(from oldMode: LauncherSearchMode, to newMode: LauncherSearchMode) {
+        guard let panel, panel.isVisible else {
+            restoreInputFocusAfterModeChange()
+            return
+        }
+
+        if oldMode == .terminal || newMode == .terminal {
+            animatePanelMorph(to: newMode, in: panel)
+        } else {
+            hostingController?.sizingOptions = [.preferredContentSize]
+            restoreInputFocusAfterModeChange()
+        }
+    }
+
+    private func animatePanelMorph(to newMode: LauncherSearchMode, in panel: LauncherPanel) {
+        morphGeneration &+= 1
+        let gen = morphGeneration
+        isAnimatingMorph = true
+        hostingController?.sizingOptions = []
+
+        let targetFrame = frameForMode(newMode, in: panel, measureContent: false)
+        let duration: TimeInterval = (newMode == .terminal) ? 0.28 : 0.22
+
+        // Focus input immediately so the user can type seamlessly while the panel stretches open
+        restoreInputFocusAfterModeChange()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.96, 0.28, 1.0)
+            ctx.allowsImplicitAnimation = true
+            panel.animator().setFrame(targetFrame, display: true)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.morphGeneration == gen else { return }
+                self.isAnimatingMorph = false
+                if self.viewModel.effectiveMode != .terminal {
+                    self.hostingController?.sizingOptions = [.preferredContentSize]
+                    if let panel = self.panel, panel.isVisible {
+                        self.positionPanel(panel, forceLayout: true)
+                    }
+                }
+                self.restoreInputFocusAfterModeChange()
+            }
+        })
+    }
+
+    func updateTerminalDimensionsIfVisible() {
+        guard isVisible, viewModel.effectiveMode == .terminal, let panel, !isAnimatingMorph else { return }
+        let targetFrame = frameForMode(.terminal, in: panel, measureContent: false)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().setFrame(targetFrame, display: true)
+        }
     }
 
     private func reanchorTopEdge(of panel: NSPanel) {
@@ -248,9 +356,15 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private func restoreInputFocusAfterModeChange() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, panel.isVisible else { return }
+            if self.viewModel.effectiveMode == .terminal && self.viewModel.terminalSession.isFullscreenTerminalActive {
+                if let screenView = Self.findTerminalScreenView(in: panel.contentView) {
+                    panel.makeFirstResponder(screenView)
+                }
+                return
+            }
             if let textField = Self.findFirstTextField(in: panel.contentView) {
                 panel.makeFirstResponder(textField)
-                // Ensure AppKit's live field editor drops any stripped mode prefix (" ", "f ", "'", "k ", "cb ").
+                // Ensure AppKit's live field editor drops any stripped mode prefix (" ", "f ", "'", "k ", "cb ", "t ").
                 let expected = self.viewModel.query
                 if textField.stringValue != expected {
                     textField.stringValue = expected
@@ -262,8 +376,42 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                     let end = (editor.string as NSString).length
                     editor.selectedRange = NSRange(location: end, length: 0)
                 }
+            } else if let textView = Self.findFirstEditableTextView(in: panel.contentView) {
+                panel.makeFirstResponder(textView)
+                let expected = self.viewModel.query
+                if textView.string != expected {
+                    textView.string = expected
+                }
+                let end = (textView.string as NSString).length
+                textView.selectedRange = NSRange(location: end, length: 0)
             }
         }
+    }
+
+    private static func findTerminalScreenView(in view: NSView?) -> TerminalScreenNSView? {
+        guard let view else { return nil }
+        if let tv = view as? TerminalScreenNSView {
+            return tv
+        }
+        for sub in view.subviews {
+            if let found = findTerminalScreenView(in: sub) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private static func findFirstEditableTextView(in view: NSView?) -> NSTextView? {
+        guard let view else { return nil }
+        if let tv = view as? NSTextView, tv.isEditable {
+            return tv
+        }
+        for sub in view.subviews {
+            if let found = findFirstEditableTextView(in: sub) {
+                return found
+            }
+        }
+        return nil
     }
 
     private static func findFirstTextField(in view: NSView?) -> NSTextField? {
@@ -349,6 +497,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 show(mode: .clipboard)
             case .openNotesBoard:
                 onOpenNotesBoard()
+            case .openQuickTerminal:
+                show(mode: .terminal)
             }
         }
     }
