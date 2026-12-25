@@ -406,8 +406,9 @@ final class LauncherViewModel: ObservableObject {
         case .files:
             fileSearch.cancelAppSearch()
             let term = parsed.term
+            let tokens = SpotlightQueryHelper.parseFileSearchTokens(term)
             let candidatePoolLimit = max(maxVisibleResults * 4, 40)
-            if term.count < 2 {
+            if term.count < 2 || tokens.isEmpty {
                 fileSearch.cancel()
                 cachedFileHits = []
                 lastFileQueryTerm = ""
@@ -416,23 +417,36 @@ final class LauncherViewModel: ObservableObject {
                 selectedIndex = 0
             } else {
                 if term == lastFileQueryTerm {
-                    results = rankFileHits(cachedFileHits, term: term)
+                    results = rankFileHits(mergeWithKnownFiles(cachedFileHits, tokens: tokens), term: term, tokens: tokens)
                 } else {
-                    // Instant 0ms local refinement while Spotlight refreshes in the background
+                    // Instant 0ms path: cache hit or Alfred-style known-file hints + local refinement while Spotlight runs
                     if let cached = fileSearch.cachedResults(for: term) {
                         cachedFileHits = cached
                         lastFileQueryTerm = term
                         isSearchingFiles = false
-                        results = rankFileHits(cached, term: term)
+                        results = rankFileHits(mergeWithKnownFiles(cached, tokens: tokens), term: term, tokens: tokens)
                     } else {
+                        var instantPool = matchKnownFiles(tokens: tokens)
                         if !lastFileQueryTerm.isEmpty && term.lowercased().hasPrefix(lastFileQueryTerm.lowercased()) {
-                            let lower = term.lowercased()
-                            let narrowed = cachedFileHits.filter { $0.name.lowercased().contains(lower) }
+                            let narrowed = cachedFileHits.filter {
+                                SpotlightQueryHelper.rankFileHitIfMatching(
+                                    name: $0.name,
+                                    path: $0.path,
+                                    isDirectory: $0.isDirectory,
+                                    tokens: tokens
+                                ) != nil
+                            }
                             if !narrowed.isEmpty {
-                                results = rankFileHits(narrowed, term: term)
+                                var seen = Set(instantPool.map(\.path))
+                                for hit in narrowed where seen.insert(hit.path).inserted {
+                                    instantPool.append(hit)
+                                }
                             }
                         }
-                        triggerSpotlightSearch(term: term, limit: candidatePoolLimit)
+                        if !instantPool.isEmpty {
+                            results = rankFileHits(instantPool, term: term, tokens: tokens)
+                        }
+                        triggerSpotlightSearch(term: term, tokens: tokens, limit: candidatePoolLimit)
                     }
                 }
                 clampSelection()
@@ -453,27 +467,76 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    private func triggerSpotlightSearch(term: String, limit: Int) {
+    private func triggerSpotlightSearch(term: String, tokens: [String], limit: Int) {
         isSearchingFiles = true
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.search(term: term, limit: limit, debounceMs: 15) { [weak self] hits in
+        fileSearch.search(term: term, limit: limit, debounceMs: 8) { [weak self] hits in
             Task { @MainActor in
                 guard let self else { return }
                 guard self.query == expectedQuery, self.activeTab == expectedTab else { return }
                 self.cachedFileHits = hits
                 self.lastFileQueryTerm = term
                 self.isSearchingFiles = false
-                self.results = self.rankFileHits(hits, term: term)
+                let merged = self.mergeWithKnownFiles(hits, tokens: tokens)
+                self.results = self.rankFileHits(merged, term: term, tokens: tokens)
                 self.clampSelection()
             }
         }
     }
 
+    /// Instant 0ms Alfred-style Knowledge lookup against previously opened file/folder paths in `FrecencyStore`.
+    private func matchKnownFiles(tokens: [String]) -> [SpotlightFileHit] {
+        guard !tokens.isEmpty else { return [] }
+        let fm = FileManager.default
+        var hits: [SpotlightFileHit] = []
+        for entry in frecency.knownFilePaths() {
+            let path = entry.path
+            if SpotlightQueryHelper.isExcludedSpotlightPath(path) { continue }
+            let url = URL(fileURLWithPath: path)
+            let name = url.lastPathComponent
+            guard SpotlightQueryHelper.rankFileHitIfMatching(
+                name: name,
+                path: path,
+                isDirectory: false,
+                tokens: tokens
+            ) != nil else {
+                continue
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
+            let isApp = url.pathExtension.lowercased() == "app"
+            let parent = LauncherPathUtilities.abbreviatePath(url.deletingLastPathComponent().path)
+            hits.append(
+                SpotlightFileHit(
+                    id: "file:\(path)",
+                    name: name,
+                    path: path,
+                    parentDisplayPath: parent,
+                    isDirectory: isDir.boolValue && !isApp,
+                    isApplication: isApp,
+                    lastUsedDate: entry.lastUsed
+                )
+            )
+        }
+        return hits
+    }
+
+    private func mergeWithKnownFiles(_ hits: [SpotlightFileHit], tokens: [String]) -> [SpotlightFileHit] {
+        let known = matchKnownFiles(tokens: tokens)
+        guard !known.isEmpty else { return hits }
+        var seen = Set(hits.map(\.path))
+        var merged = hits
+        for item in known where seen.insert(item.path).inserted {
+            merged.append(item)
+        }
+        return merged
+    }
+
     private func triggerSpotlightAppSearch(term: String) {
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.searchApplications(term: term, debounceMs: 25) { [weak self] didDiscoverNew in
+        fileSearch.searchApplications(term: term, debounceMs: 20) { [weak self] didDiscoverNew in
             guard didDiscoverNew else { return }
             Task { @MainActor in
                 guard let self else { return }
@@ -484,23 +547,24 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    private func rankFileHits(_ hits: [SpotlightFileHit], term: String) -> [LauncherResultKind] {
-        let lowerTerm = term.lowercased()
+    private func rankFileHits(_ hits: [SpotlightFileHit], term: String, tokens: [String]) -> [LauncherResultKind] {
         let now = Date()
         var scored: [(hit: SpotlightFileHit, score: Int)] = []
         scored.reserveCapacity(hits.count)
 
         for hit in hits {
             let frecBonus = frecency.bonus(for: hit.id, query: term, now: now)
-            let score = SpotlightQueryHelper.rankFileHit(
+            guard let score = SpotlightQueryHelper.rankFileHitIfMatching(
                 name: hit.name,
                 path: hit.path,
                 isDirectory: hit.isDirectory,
-                lowerTerm: lowerTerm,
+                tokens: tokens,
                 lastUsedDate: hit.lastUsedDate,
                 frecencyBonus: frecBonus,
                 now: now
-            )
+            ) else {
+                continue
+            }
             scored.append((hit, score))
         }
 
