@@ -267,10 +267,12 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
 
     // MARK: - Drawing
 
+    override var isOpaque: Bool { false }
+
     override func draw(_ dirtyRect: NSRect) {
-        let defaultBg = TerminalColorPalette.defaultBackground(isDark: isDark)
-        defaultBg.withAlphaComponent(isDark ? 0.72 : 0.82).setFill()
-        bounds.fill()
+        // Clear cleanly with `.copy` so previous frames leave zero ghosting over the glass backdrop
+        NSColor.clear.setFill()
+        bounds.fill(using: .copy)
 
         guard let session else { return }
         let snap = session.emulator.snapshot()

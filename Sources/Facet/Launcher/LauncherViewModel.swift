@@ -128,6 +128,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var backdropOpacity: Double = 0.45
     @Published var terminalWidth: Double = 820
     @Published var terminalHeight: Double = 520
+    @Published var isMorphingFrame: Bool = false
     @Published var isCommandHeld: Bool = false
     @Published var copiedEntryID: UUID?
 

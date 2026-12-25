@@ -2,130 +2,128 @@ import AppKit
 import FacetCore
 import SwiftUI
 
-/// Warp-style Quick Terminal mode inside the floating Launcher panel.
-/// - Upper pane: scrollable command blocks (command, cwd, status, duration, ANSI-styled output, copy/rerun).
-/// - Lower pane: dedicated modern input editor separated clearly from output.
-/// - Seamlessly switches to native fullscreen `TerminalScreenView` when running TUI apps (`vim`, `less`, `top`, etc.).
+/// Warp-style Quick Terminal body hosted directly underneath the unified Launcher input header.
+/// Preserves the Launcher's native glass material with zero jarring dark box overlay,
+/// flows command output blocks top-down right beneath the input bar (newest block first),
+/// and switches seamlessly to native fullscreen `TerminalScreenView` for `vim` / `less` / `top`.
 struct TerminalModeView: View {
     @ObservedObject var vm: LauncherViewModel
     @ObservedObject var session: TerminalSession
     let scale: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
-    @FocusState private var inputFocused: Bool
     @State private var copiedBlockID: UUID?
 
     private var isDark: Bool { colorScheme == .dark }
     private var terminalAccent: Color { Color(red: 0.24, green: 0.78, blue: 0.68) }
     private var outputFontSize: CGFloat { max(11.5, min(14.5, round(12.2 * scale))) }
-    private var inputFontSize: CGFloat { max(12.5, min(16.0, round(13.5 * scale))) }
 
     var body: some View {
         VStack(spacing: 0) {
-            terminalTopBar
+            contextBar
 
-            Divider().opacity(isDark ? 0.50 : 0.35)
+            Divider().opacity(isDark ? 0.35 : 0.25)
 
             if session.isFullscreenTerminalActive {
                 fullscreenTUIPane
             } else {
-                warpOutputBlocksPane
-                warpInputDock
+                topDownBlocksPane
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             session.updateAppearance(isDark: isDark)
-            if !session.isFullscreenTerminalActive {
-                inputFocused = true
-            }
         }
         .onChange(of: colorScheme) { _, newScheme in
             session.updateAppearance(isDark: newScheme == .dark)
         }
-        .onChange(of: session.isFullscreenTerminalActive) { _, isFullscreen in
-            if !isFullscreen {
-                inputFocused = true
-                DispatchQueue.main.async {
-                    inputFocused = true
-                }
-            }
-        }
     }
 
-    // MARK: - Top Status Header
+    // MARK: - Slim Context Bar (matches Launcher noteModeHintBar visual language)
 
-    private var terminalTopBar: some View {
+    private var contextBar: some View {
         HStack(spacing: round(8 * scale)) {
-            ZStack {
-                RoundedRectangle(cornerRadius: round(6.5 * scale), style: .continuous)
-                    .fill(terminalAccent.opacity(0.18))
-                Image(systemName: "terminal.fill")
-                    .font(.system(size: round(12 * scale), weight: .semibold))
-                    .foregroundStyle(terminalAccent)
+            HStack(spacing: round(4.5 * scale)) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: round(9.5 * scale)))
+                    .foregroundStyle(terminalAccent.opacity(0.9))
+                Text(LauncherPathUtilities.abbreviatePath(session.currentCwd))
+                    .font(.system(size: round(10.5 * scale), weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color.primary.opacity(0.84))
+                    .lineLimit(1)
+                    .truncationMode(.head)
             }
-            .frame(width: round(24 * scale), height: round(24 * scale))
 
-            Text("クイックターミナル")
-                .font(.system(size: round(12.5 * scale), weight: .semibold))
-                .foregroundStyle(.primary)
+            if let branch = session.currentGitBranch {
+                HStack(spacing: round(3 * scale)) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: round(8.5 * scale), weight: .semibold))
+                    Text(branch)
+                        .font(.system(size: round(10 * scale), weight: .medium, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.primary.opacity(0.76))
+                .padding(.horizontal, round(6 * scale))
+                .padding(.vertical, round(1.5 * scale))
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            }
 
             if session.isFullscreenTerminalActive {
                 HStack(spacing: round(4 * scale)) {
                     Circle()
                         .fill(terminalAccent)
-                        .frame(width: round(6 * scale), height: round(6 * scale))
+                        .frame(width: round(5.5 * scale), height: round(5.5 * scale))
                     Text(session.isAlternateScreen ? "TUI 実行中" : "端末ビュー")
-                        .font(.system(size: round(10.5 * scale), weight: .semibold))
+                        .font(.system(size: round(10 * scale), weight: .semibold))
                 }
                 .foregroundStyle(terminalAccent)
-                .padding(.horizontal, round(7 * scale))
-                .padding(.vertical, round(2.5 * scale))
-                .background(terminalAccent.opacity(0.15), in: Capsule())
+                .padding(.horizontal, round(6.5 * scale))
+                .padding(.vertical, round(1.5 * scale))
+                .background(terminalAccent.opacity(0.14), in: Capsule())
             } else if !session.isShellReady {
-                HStack(spacing: round(5 * scale)) {
+                HStack(spacing: round(4 * scale)) {
                     ProgressView()
                         .controlSize(.mini)
-                        .scaleEffect(0.75)
-                    Text("シェル起動中…")
-                        .font(.system(size: round(10.5 * scale)))
-                        .foregroundStyle(.secondary)
+                        .scaleEffect(0.7)
+                    Text("起動中…")
+                        .font(.system(size: round(10 * scale)))
+                        .foregroundStyle(Color.secondary)
                 }
             } else if session.isCommandRunning {
-                HStack(spacing: round(5 * scale)) {
+                HStack(spacing: round(4 * scale)) {
                     ProgressView()
                         .controlSize(.mini)
-                        .scaleEffect(0.75)
+                        .scaleEffect(0.7)
                     Text("実行中")
-                        .font(.system(size: round(10.5 * scale), weight: .medium))
+                        .font(.system(size: round(10 * scale), weight: .medium))
                         .foregroundStyle(terminalAccent)
                 }
             }
 
-            if !session.terminalTitle.isEmpty && session.isFullscreenTerminalActive {
-                Text(session.terminalTitle)
-                    .font(.system(size: round(10.5 * scale), design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
             Spacer(minLength: round(6 * scale))
 
+            contextActions
+        }
+        .padding(.horizontal, round(16 * scale))
+        .padding(.vertical, round(7 * scale))
+    }
+
+    private var contextActions: some View {
+        HStack(spacing: round(7 * scale)) {
             if session.isCommandRunning {
                 Button {
                     session.interrupt()
                 } label: {
                     HStack(spacing: round(3 * scale)) {
                         Image(systemName: "stop.fill")
-                            .font(.system(size: round(8.5 * scale)))
+                            .font(.system(size: round(8 * scale)))
                         Text("中断 ⌃C")
-                            .font(.system(size: round(10 * scale), weight: .medium))
+                            .font(.system(size: round(9.5 * scale), weight: .medium))
                     }
                     .foregroundStyle(Color.red.opacity(0.92))
-                    .padding(.horizontal, round(7 * scale))
-                    .padding(.vertical, round(3 * scale))
-                    .background(Color.red.opacity(0.14), in: Capsule())
+                    .padding(.horizontal, round(6.5 * scale))
+                    .padding(.vertical, round(2 * scale))
+                    .background(Color.red.opacity(0.13), in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -134,19 +132,19 @@ struct TerminalModeView: View {
                 Button {
                     session.forceFullscreenView.toggle()
                 } label: {
-                    HStack(spacing: round(3.5 * scale)) {
+                    HStack(spacing: round(3 * scale)) {
                         Image(systemName: session.forceFullscreenView ? "rectangle.split.1x2" : "rectangle.inset.filled")
-                            .font(.system(size: round(10 * scale)))
-                        Text(session.forceFullscreenView ? "ブロック表示" : "端末ビュー")
-                            .font(.system(size: round(10 * scale), weight: .medium))
+                            .font(.system(size: round(9.5 * scale)))
+                        Text(session.forceFullscreenView ? "ブロック" : "端末")
+                            .font(.system(size: round(9.5 * scale), weight: .medium))
                     }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, round(7 * scale))
-                    .padding(.vertical, round(3 * scale))
+                    .foregroundStyle(Color.secondary)
+                    .padding(.horizontal, round(6.5 * scale))
+                    .padding(.vertical, round(2 * scale))
                     .background(Color.primary.opacity(0.07), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("ブロックUIと直接端末ビューを切り替え")
+                .help("ブロック表示と直接端末ビューを切り替え")
             }
 
             if !session.blocks.isEmpty && !session.isFullscreenTerminalActive {
@@ -154,34 +152,23 @@ struct TerminalModeView: View {
                     session.clearBlocks()
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: round(10.5 * scale), weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: round(22 * scale), height: round(22 * scale))
+                        .font(.system(size: round(10 * scale), weight: .medium))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: round(20 * scale), height: round(20 * scale))
                         .background(Color.primary.opacity(0.07), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("出力ブロックをクリア (⌘K)")
+                .help("出力をクリア (⌘K)")
             }
 
             Button {
                 vm.returnToAllMode()
             } label: {
-                HStack(spacing: round(3 * scale)) {
-                    Text("Esc")
-                        .font(.system(size: round(9.5 * scale), weight: .semibold, design: .rounded))
-                    Text("戻る")
-                        .font(.system(size: round(10 * scale), weight: .medium))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, round(7 * scale))
-                .padding(.vertical, round(3 * scale))
-                .background(Color.primary.opacity(0.07), in: Capsule())
+                keyHintChip(key: "Esc", label: "戻る")
             }
             .buttonStyle(.plain)
             .help("空行で Esc を押すとランチャーへ戻ります")
         }
-        .padding(.horizontal, round(13 * scale))
-        .padding(.vertical, round(8 * scale))
     }
 
     // MARK: - Fullscreen TUI Pane (vim / less / top / etc.)
@@ -195,42 +182,42 @@ struct TerminalModeView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider().opacity(isDark ? 0.45 : 0.30)
+            Divider().opacity(isDark ? 0.35 : 0.25)
 
-            HStack(spacing: round(10 * scale)) {
-                HStack(spacing: round(4 * scale)) {
-                    Image(systemName: "keyboard")
-                        .font(.system(size: round(10 * scale)))
-                    Text("キー入力（Esc / 矢印 / ⌃キー）はそのまま端末へ送信されています")
-                        .font(.system(size: round(10 * scale)))
-                }
-                .foregroundStyle(.secondary)
-
+            HStack(spacing: round(8 * scale)) {
+                Image(systemName: "keyboard")
+                    .font(.system(size: round(9.5 * scale)))
+                    .foregroundStyle(Color.secondary)
+                Text("キー入力（Esc / 矢印 / ⌃キー）はそのまま端末へ送信中")
+                    .font(.system(size: round(9.5 * scale)))
+                    .foregroundStyle(Color.secondary)
                 Spacer()
-
                 if session.isAlternateScreen {
                     Text("終了すると自動でブロック表示に戻ります")
-                        .font(.system(size: round(10 * scale)))
-                        .foregroundStyle(.secondary.opacity(0.85))
+                        .font(.system(size: round(9.5 * scale)))
+                        .foregroundStyle(Color.secondary.opacity(0.85))
                 }
             }
-            .padding(.horizontal, round(12 * scale))
-            .padding(.vertical, round(6 * scale))
-            .background(isDark ? Color.black.opacity(0.24) : Color.black.opacity(0.04))
+            .padding(.horizontal, round(14 * scale))
+            .padding(.vertical, round(5.5 * scale))
         }
     }
 
-    // MARK: - Upper Pane: Warp-Style Command Blocks
+    // MARK: - Top-Down Warp-Style Output Blocks (flows downward right below the input bar)
 
-    private var warpOutputBlocksPane: some View {
+    private var topDownBlocksPane: some View {
         Group {
             if session.blocks.isEmpty {
                 emptyOutputState
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: round(10 * scale)) {
-                            ForEach(session.blocks) { block in
+                        LazyVStack(alignment: .leading, spacing: round(9 * scale)) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("terminal-top-anchor")
+
+                            ForEach(session.blocks.reversed()) { block in
                                 TerminalBlockCard(
                                     block: block,
                                     scale: scale,
@@ -250,65 +237,51 @@ struct TerminalModeView: View {
                                 )
                                 .id(block.id)
                             }
-                            Color.clear
-                                .frame(height: 1)
-                                .id("terminal-bottom-anchor")
                         }
                         .padding(.horizontal, round(12 * scale))
                         .padding(.vertical, round(10 * scale))
                     }
                     .onChange(of: session.blocks.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            proxy.scrollTo("terminal-bottom-anchor", anchor: .bottom)
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo("terminal-top-anchor", anchor: .top)
                         }
-                    }
-                    .onChange(of: session.blocks.last?.plainText.count) { _, _ in
-                        proxy.scrollTo("terminal-bottom-anchor", anchor: .bottom)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(isDark ? Color.black.opacity(0.16) : Color.black.opacity(0.025))
     }
 
     private var emptyOutputState: some View {
-        VStack(spacing: round(10 * scale)) {
+        VStack(spacing: round(8 * scale)) {
             Spacer()
 
-            ZStack {
-                RoundedRectangle(cornerRadius: round(12 * scale), style: .continuous)
-                    .fill(terminalAccent.opacity(0.12))
-                    .frame(width: round(42 * scale), height: round(42 * scale))
-                Image(systemName: "terminal")
-                    .font(.system(size: round(19 * scale), weight: .medium))
-                    .foregroundStyle(terminalAccent)
-            }
+            Image(systemName: "terminal")
+                .font(.system(size: round(22 * scale), weight: .regular))
+                .foregroundStyle(Color.secondary.opacity(0.75))
 
-            VStack(spacing: round(3 * scale)) {
-                Text("使い捨てクイックターミナル")
-                    .font(.system(size: round(13 * scale), weight: .semibold))
-                    .foregroundStyle(.primary.opacity(0.9))
-                Text("コマンドごとに出力ブロックが分かれます · vim / less 等の対話アプリもそのまま動作します")
-                    .font(.system(size: round(10.5 * scale)))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
+            Text("コマンドを実行するとここに出力ブロックが流れます")
+                .font(.system(size: round(12 * scale), weight: .medium))
+                .foregroundStyle(Color.primary.opacity(0.82))
+
+            Text("vim / less 等の対話アプリにも対応 · フォーカスを外すと即破棄されます")
+                .font(.system(size: round(10.5 * scale)))
+                .foregroundStyle(Color.secondary)
 
             HStack(spacing: round(8 * scale)) {
                 keyHintChip(key: "↩", label: "実行")
                 keyHintChip(key: "⇧↩", label: "改行")
                 keyHintChip(key: "↑↓", label: "履歴")
-                keyHintChip(key: "Tab", label: "パス補完")
+                keyHintChip(key: "Tab", label: "補完")
                 keyHintChip(key: "⌃C", label: "中断")
                 keyHintChip(key: "Esc", label: "戻る")
             }
-            .padding(.top, round(2 * scale))
+            .padding(.top, round(3 * scale))
 
             if let err = session.lastError {
                 Text(err)
                     .font(.system(size: round(11 * scale), weight: .medium))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.red)
                     .padding(.top, round(4 * scale))
             }
 
@@ -318,150 +291,21 @@ struct TerminalModeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var inputSubmitColor: Color {
-        let isEmpty = vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return (isEmpty && !session.isCommandRunning) ? Color.secondary : terminalAccent
-    }
-
-    private var inputBorderColor: Color {
-        let base: Color = session.isCommandRunning ? Color.orange : terminalAccent
-        return base.opacity(inputFocused ? 0.55 : 0.22)
-    }
-
-    private var inputBoxBackground: Color {
-        isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.75)
-    }
-
-    private var dockBackground: Color {
-        isDark ? Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.78) : Color.white.opacity(0.52)
-    }
-
-    // MARK: - Lower Pane: Warp-Style Dedicated Input Editor
-
-    private var warpInputDock: some View {
-        VStack(alignment: .leading, spacing: round(6 * scale)) {
-            inputContextLine
-            inputEditorBox
-        }
-        .padding(.horizontal, round(12 * scale))
-        .padding(.top, round(9 * scale))
-        .padding(.bottom, round(11 * scale))
-        .background(dockBackground)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10))
-                .frame(height: 1)
-        }
-    }
-
-    private var inputContextLine: some View {
-        HStack(spacing: round(7 * scale)) {
-            HStack(spacing: round(4 * scale)) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: round(9.5 * scale)))
-                    .foregroundStyle(terminalAccent.opacity(0.9))
-                Text(LauncherPathUtilities.abbreviatePath(session.currentCwd))
-                    .font(.system(size: round(10.5 * scale), weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color.primary.opacity(0.82))
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            }
-
-            if let branch = session.currentGitBranch {
-                HStack(spacing: round(3 * scale)) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: round(9 * scale), weight: .semibold))
-                    Text(branch)
-                        .font(.system(size: round(10 * scale), weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(Color.purple.opacity(isDark ? 0.92 : 0.80))
-                .padding(.horizontal, round(6 * scale))
-                .padding(.vertical, round(1.5 * scale))
-                .background(Color.purple.opacity(0.14), in: Capsule())
-            }
-
-            Spacer(minLength: round(6 * scale))
-
-            if session.isCommandRunning {
-                Text("実行中 · Enter で標準入力へ送信 · ⌃C で中断")
-                    .font(.system(size: round(9.5 * scale), weight: .medium))
-                    .foregroundStyle(terminalAccent)
-            } else {
-                Text(vm.query.isEmpty ? "空行で Esc するとランチャーへ戻ります" : "↩ 実行 · ⇧↩ 改行 · Esc クリア")
-                    .font(.system(size: round(9.5 * scale)))
-                    .foregroundStyle(Color.secondary.opacity(0.85))
-            }
-        }
-    }
-
-    private var inputEditorBox: some View {
-        let promptSymbol = session.isCommandRunning ? "›" : "❯"
-        let promptColor: Color = session.isCommandRunning ? Color.orange : terminalAccent
-        let placeholder = session.isCommandRunning
-            ? "標準入力を送信…"
-            : "コマンドを入力…（例: ls -la, git status, vim README.md）"
-
-        return HStack(alignment: .top, spacing: round(8 * scale)) {
-            Text(promptSymbol)
-                .font(.system(size: inputFontSize, weight: .bold, design: .monospaced))
-                .foregroundStyle(promptColor)
-                .padding(.top, round(1 * scale))
-
-            TextField(placeholder, text: $vm.query, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: inputFontSize, weight: .regular, design: .monospaced))
-                .lineLimit(1...6)
-                .focused($inputFocused)
-                .disableAutocorrection(true)
-
-            if !vm.query.isEmpty {
-                Button {
-                    vm.query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: round(12.5 * scale)))
-                        .foregroundStyle(Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .padding(.top, round(2 * scale))
-            }
-
-            Button {
-                vm.submitTerminalInput()
-            } label: {
-                Image(systemName: "return")
-                    .font(.system(size: round(11 * scale), weight: .semibold))
-                    .foregroundStyle(inputSubmitColor)
-                    .frame(width: round(22 * scale), height: round(22 * scale))
-                    .background(terminalAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: round(6 * scale), style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help("実行 (Enter)")
-        }
-        .padding(.horizontal, round(10 * scale))
-        .padding(.vertical, round(8 * scale))
-        .background(
-            RoundedRectangle(cornerRadius: round(10 * scale), style: .continuous)
-                .fill(inputBoxBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: round(10 * scale), style: .continuous)
-                .strokeBorder(inputBorderColor, lineWidth: inputFocused ? 1.1 : 0.75)
-        )
-    }
-
     private func keyHintChip(key: String, label: String) -> some View {
-        HStack(spacing: round(3 * scale)) {
+        HStack(spacing: round(3.5 * scale)) {
             Text(key)
-                .font(.system(size: round(9 * scale), weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, round(4.5 * scale))
+                .font(.system(size: round(9.5 * scale), weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.secondary)
+                .padding(.horizontal, round(5 * scale))
                 .padding(.vertical, round(1.5 * scale))
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: round(4 * scale), style: .continuous))
+                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: round(4 * scale), style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: round(4 * scale), style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
             Text(label)
-                .font(.system(size: round(9.5 * scale)))
-                .foregroundStyle(.secondary)
+                .font(.system(size: round(10 * scale), weight: .medium))
+                .foregroundStyle(Color.secondary)
         }
     }
 
@@ -478,7 +322,7 @@ struct TerminalModeView: View {
     }
 }
 
-// MARK: - Individual Warp-Style Command Block Card
+// MARK: - Individual Warp-Style Command Block Card (Launcher-matched translucent glass)
 
 private struct TerminalBlockCard: View {
     let block: TerminalBlockModel
@@ -492,14 +336,18 @@ private struct TerminalBlockCard: View {
     let onToggleCollapse: () -> Void
 
     private var cardBackground: Color {
-        isDark ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.76) : Color.white.opacity(0.78)
+        Color.primary.opacity(isDark ? 0.055 : 0.04)
+    }
+
+    private var headerBackground: Color {
+        Color.primary.opacity(isDark ? 0.035 : 0.03)
     }
 
     private var cardBorderColor: Color {
         if (block.exitCode ?? 0) != 0 {
             return Color.red.opacity(0.32)
         }
-        return isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
+        return Color.primary.opacity(isDark ? 0.11 : 0.09)
     }
 
     private var statusColor: Color {
@@ -518,7 +366,7 @@ private struct TerminalBlockCard: View {
 
                 Text(block.command)
                     .font(.system(size: round(12 * scale), weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color.primary)
                     .textSelection(.enabled)
                     .lineLimit(3)
 
@@ -526,14 +374,14 @@ private struct TerminalBlockCard: View {
 
                 Text(LauncherPathUtilities.abbreviatePath(block.cwd))
                     .font(.system(size: round(9.5 * scale), design: .monospaced))
-                    .foregroundStyle(.secondary.opacity(0.75))
+                    .foregroundStyle(Color.secondary.opacity(0.75))
                     .lineLimit(1)
                     .truncationMode(.head)
 
                 if let duration = block.durationText {
                     Text(duration)
                         .font(.system(size: round(9.5 * scale), design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
 
                 statusBadge
@@ -553,7 +401,7 @@ private struct TerminalBlockCard: View {
                     Button(action: onRerun) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: round(10 * scale), weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                     .buttonStyle(.plain)
                     .help("このコマンドを再実行")
@@ -563,7 +411,7 @@ private struct TerminalBlockCard: View {
                     Button(action: onToggleCollapse) {
                         Image(systemName: block.isCollapsed ? "chevron.right" : "chevron.down")
                             .font(.system(size: round(9.5 * scale), weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                     .buttonStyle(.plain)
                     .help(block.isCollapsed ? "出力を展開" : "出力を折りたたむ")
@@ -571,7 +419,7 @@ private struct TerminalBlockCard: View {
             }
             .padding(.horizontal, round(10 * scale))
             .padding(.vertical, round(7 * scale))
-            .background(isDark ? Color.white.opacity(0.035) : Color.black.opacity(0.03))
+            .background(headerBackground)
 
             // Block Output Body
             if !block.isCollapsed {
@@ -582,7 +430,7 @@ private struct TerminalBlockCard: View {
                         if block.truncatedLineCount > 0 {
                             Text("… 先頭 \(block.truncatedLineCount) 行を省略しました …")
                                 .font(.system(size: round(9.5 * scale), design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                         }
 
                         Text(TerminalColorPalette.attributedString(for: block.renderedLines, fontSize: fontSize, isDark: isDark))
@@ -600,7 +448,7 @@ private struct TerminalBlockCard: View {
                         Text("フルスクリーン対話セッションを終了しました")
                             .font(.system(size: round(10 * scale)))
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                     .padding(.horizontal, round(10 * scale))
                     .padding(.vertical, round(6 * scale))
                 }

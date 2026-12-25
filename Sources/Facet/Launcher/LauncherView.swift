@@ -19,7 +19,7 @@ struct LauncherView: View {
     private var panelWidth: CGFloat { metrics.panelWidth }
 
     private var hasBodyContent: Bool {
-        if vm.effectiveMode == .clipboard || vm.effectiveMode == .note {
+        if vm.effectiveMode == .clipboard || vm.effectiveMode == .note || vm.effectiveMode == .terminal {
             return true
         }
         return !vm.results.isEmpty
@@ -30,29 +30,38 @@ struct LauncherView: View {
     }
 
     var body: some View {
-        Group {
-            if vm.effectiveMode == .terminal {
-                TerminalModeView(vm: vm, session: vm.terminalSession, scale: min(1.15, max(0.85, s / 1.2)))
+        let fillPanel = vm.effectiveMode == .terminal || vm.isMorphingFrame
+        VStack(spacing: 0) {
+            searchHeader
+
+            if hasBodyContent {
+                Divider().opacity(colorScheme == .dark ? 0.55 : 0.45)
+
+                if vm.effectiveMode == .terminal {
+                    TerminalModeView(
+                        vm: vm,
+                        session: vm.terminalSession,
+                        scale: min(1.15, max(0.85, s / 1.2))
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 0) {
-                    searchHeader
-
-                    if hasBodyContent {
-                        Divider().opacity(colorScheme == .dark ? 0.55 : 0.45)
-
-                        if vm.effectiveMode == .clipboard {
-                            clipboardSplitBody
-                        } else if vm.effectiveMode == .note {
-                            noteModeHintBar
-                        } else {
-                            standardListBody
-                        }
-                    }
+                } else if vm.effectiveMode == .clipboard {
+                    clipboardSplitBody
+                } else if vm.effectiveMode == .note {
+                    noteModeHintBar
+                } else {
+                    standardListBody
                 }
-                .frame(width: panelWidth)
             }
         }
+        .frame(
+            width: fillPanel ? nil : panelWidth,
+            alignment: .top
+        )
+        .frame(
+            maxWidth: fillPanel ? .infinity : nil,
+            maxHeight: fillPanel ? .infinity : nil,
+            alignment: .top
+        )
         .background(
             ZStack {
                 VisualEffectBackdrop()
@@ -70,12 +79,12 @@ struct LauncherView: View {
                 )
         )
         .onAppear {
-            if vm.effectiveMode != .terminal {
+            if !(vm.effectiveMode == .terminal && vm.terminalSession.isFullscreenTerminalActive) {
                 searchFocused = true
             }
         }
         .onChange(of: vm.effectiveMode) { _, newMode in
-            if newMode != .terminal {
+            if !(newMode == .terminal && vm.terminalSession.isFullscreenTerminalActive) {
                 searchFocused = true
                 DispatchQueue.main.async {
                     searchFocused = true
@@ -97,7 +106,7 @@ struct LauncherView: View {
     // MARK: - Search Header
 
     private var searchHeader: some View {
-        HStack(alignment: vm.effectiveMode == .note ? .top : .center, spacing: round(10 * s)) {
+        HStack(alignment: (vm.effectiveMode == .note || vm.effectiveMode == .terminal) ? .top : .center, spacing: round(10 * s)) {
             if vm.effectiveMode == .note {
                 ZStack {
                     RoundedRectangle(cornerRadius: round(7 * s), style: .continuous)
@@ -113,6 +122,7 @@ struct LauncherView: View {
                     .font(.system(size: round(18 * s), weight: .medium))
                     .foregroundStyle(headerAccent)
                     .frame(width: round(24 * s))
+                    .padding(.top, vm.effectiveMode == .terminal ? round(2 * s) : 0)
             }
 
             if vm.effectiveMode == .note {
@@ -122,6 +132,16 @@ struct LauncherView: View {
                     .lineLimit(1...10)
                     .focused($searchFocused)
                     .disableAutocorrection(true)
+                    .padding(.top, round(1 * s))
+            } else if vm.effectiveMode == .terminal {
+                TextField(placeholderText, text: $vm.query, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: round(17.5 * s), weight: .regular, design: .monospaced))
+                    .lineLimit(1...4)
+                    .focused($searchFocused)
+                    .disableAutocorrection(true)
+                    .disabled(vm.terminalSession.isFullscreenTerminalActive)
+                    .opacity(vm.terminalSession.isFullscreenTerminalActive ? 0.45 : 1.0)
                     .padding(.top, round(1 * s))
             } else {
                 TextField(placeholderText, text: $vm.query)
@@ -144,7 +164,7 @@ struct LauncherView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .padding(.top, vm.effectiveMode == .note ? round(4 * s) : 0)
+                .padding(.top, (vm.effectiveMode == .note || vm.effectiveMode == .terminal) ? round(4 * s) : 0)
             }
 
             if let badge = modeHeaderBadge {
@@ -155,6 +175,7 @@ struct LauncherView: View {
                     .padding(.vertical, round(3.5 * s))
                     .background(headerAccent.opacity(0.14), in: Capsule())
                     .fixedSize()
+                    .padding(.top, vm.effectiveMode == .terminal ? round(2 * s) : 0)
             }
         }
         .padding(.horizontal, round(16 * s))
@@ -267,7 +288,8 @@ struct LauncherView: View {
         switch vm.effectiveMode {
         case .files:     return "ドキュメント"
         case .clipboard: return "クリップボード"
-        case .all, .note, .terminal: return nil
+        case .terminal:  return "ターミナル"
+        case .all, .note: return nil
         }
     }
 
@@ -277,7 +299,11 @@ struct LauncherView: View {
         case .files:     return "ドキュメントを検索"
         case .clipboard: return "クリップボードを検索"
         case .note:      return "メモを入力…（#タグ で分類）"
-        case .terminal:  return "コマンドを入力…"
+        case .terminal:
+            if vm.terminalSession.isFullscreenTerminalActive {
+                return "フルスクリーン TUI 実行中（キー入力は下の端末へ送信）"
+            }
+            return vm.terminalSession.isCommandRunning ? "標準入力を送信…" : "コマンドを入力…"
         }
     }
 
