@@ -88,6 +88,7 @@ func runLauncherAndNotesTests() throws {
         check(SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/.Trash/old.txt"), "isExcludedSpotlightPath skips Trash entries")
         check(!SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/repo/dev/arch/dist/Arch.app"), "isExcludedSpotlightPath keeps top-level .app bundles")
         check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/node_modules/pkg/index.js"), "isNoisyPath filters node_modules")
+        check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/dev/proj/venv/lib/python3.9/site-packages/pkg/arch"), "isNoisyPath flags venv and site-packages")
         check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/dev/arch-android/app/build/intermediates/project_dex_archive/debug/ArchIconsKt.dex"), "isNoisyPath flags Gradle intermediate artifacts")
         check(SpotlightQueryHelper.noisePenalty(forPath: "/Users/alice/repo/dev/arch/dist/Arch.app") == 0, "noisePenalty keeps dist/ bundles unpenalized")
         check(SpotlightQueryHelper.noisePenalty(forPath: "/Users/alice/repo/dev/_archived/old/arch.md") < 0 && SpotlightQueryHelper.noisePenalty(forPath: "/Users/alice/repo/dev/_archived") == 0, "noisePenalty gently demotes items inside _archived/ without penalizing _archived itself")

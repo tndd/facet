@@ -602,6 +602,8 @@ public enum SpotlightQueryHelper {
             || path.contains("/DerivedData/")
             || path.contains("/__pycache__/")
             || path.contains("/.venv/")
+            || path.contains("/venv/")
+            || path.contains("/site-packages/")
             || path.contains("/.gradle/")
             || path.contains("/.swiftpm/")
             || path.contains("/Pods/")
