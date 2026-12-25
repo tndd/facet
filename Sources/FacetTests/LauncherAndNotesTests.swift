@@ -30,8 +30,12 @@ func runLauncherAndNotesTests() throws {
         check(qMailWord.mode == .all && qMailWord.term == "mail", "Word 'mail' without space after m stays in .all mode")
         let qKeepWord = ParsedLauncherQuery.parse("keep")
         check(qKeepWord.mode == .all && qKeepWord.term == "keep", "Word 'keep' without space after k stays in .all mode")
-        let qOldN = ParsedLauncherQuery.parse("n notes")
-        check(qOldN.mode == .all && qOldN.term == "n notes", "Former 'n ' prefix no longer conflicts with Notes search")
+        let qNoteN = ParsedLauncherQuery.parse("n buy coffee")
+        check(qNoteN.mode == .note && qNoteN.term == "buy coffee" && qNoteN.explicitPrefix, "Leading 'n ' enters note mode preserving body")
+        let qNoteNEmpty = ParsedLauncherQuery.parse("n ")
+        check(qNoteNEmpty.mode == .note && qNoteNEmpty.term == "" && qNoteNEmpty.explicitPrefix, "Bare 'n ' enters note mode with empty body")
+        let qNotesWord = ParsedLauncherQuery.parse("notes")
+        check(qNotesWord.mode == .all && qNotesWord.term == "notes", "Word 'notes' without space after n stays in .all mode")
 
         let sExact = FuzzyMatcher.score(query: "Safari", target: "Safari") ?? -1
         let sPrefix = FuzzyMatcher.score(query: "saf", target: "Safari") ?? -1
