@@ -104,12 +104,19 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
 
         let panel = ensurePanel()
-        morphGeneration &+= 1
-        isAnimatingMorph = false
-        hostingController?.sizingOptions = (mode == .terminal) ? [] : [.preferredContentSize]
+        stopMorphAnimation()
+
+        captureAnchorForCurrentScreen()
+        if mode == .terminal {
+            let target = clampedTerminalSize(for: panel)
+            viewModel.morphWidth = target.width
+            viewModel.morphHeight = target.height
+        } else {
+            viewModel.morphWidth = nil
+            viewModel.morphHeight = nil
+        }
 
         viewModel.prepareForOpen(initialMode: mode)
-        captureAnchorForCurrentScreen()
         positionPanel(panel, forceLayout: true)
         keyHandler.install(for: panel)
 
@@ -141,8 +148,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     func hide(restoreFocus: Bool) {
         stopMorphAnimation()
         keyHandler.remove()
+        viewModel.morphWidth = nil
+        viewModel.morphHeight = nil
         viewModel.cleanupOnClose()
-        hostingController?.sizingOptions = [.preferredContentSize]
         inputSourceSwitcher.restorePreviousIfNeeded()
         panel?.orderOut(nil)
         anchorCenterX = nil
@@ -165,7 +173,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        guard isVisible, !isRepositioning, !isAnimatingMorph, let panel else { return }
+        guard isVisible, !isRepositioning, let panel else { return }
         reanchorTopEdge(of: panel)
     }
 
@@ -297,6 +305,16 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         isRepositioning = false
     }
 
+    private func clampedTerminalSize(for panel: NSPanel) -> NSSize {
+        let visible = anchorScreenFrame.isEmpty
+            ? (panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900))
+            : anchorScreenFrame
+        let metrics = currentMetrics()
+        let w = min(metrics.terminalPanelWidth, max(480, visible.width - 32))
+        let h = min(metrics.terminalPanelHeight, max(280, visible.height - 48))
+        return NSSize(width: round(w / 2.0) * 2.0, height: round(h))
+    }
+
     private func handleModeChanged(from oldMode: LauncherSearchMode, to newMode: LauncherSearchMode) {
         guard let panel, panel.isVisible else {
             restoreInputFocusAfterModeChange()
@@ -307,7 +325,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             animatePanelMorph(to: newMode, in: panel)
         } else {
             stopMorphAnimation()
-            hostingController?.sizingOptions = [.preferredContentSize]
+            viewModel.morphWidth = nil
+            viewModel.morphHeight = nil
             restoreInputFocusAfterModeChange()
         }
     }
@@ -317,48 +336,51 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         morphTimer?.invalidate()
         morphTimer = nil
         isAnimatingMorph = false
-        if viewModel.isMorphingFrame {
-            viewModel.isMorphingFrame = false
-        }
     }
 
-    /// Smoothly morphs the floating panel frame at display refresh cadence while keeping
-    /// the current launcher's top edge and horizontal center locked as the visual anchor.
+    /// Smoothly morphs the SwiftUI content frame while `NSHostingController` keeps
+    /// `.preferredContentSize` active and `windowDidResize` re-anchors top-center every frame.
     private func animatePanelMorph(to newMode: LauncherSearchMode, in panel: LauncherPanel) {
         stopMorphAnimation()
         let gen = morphGeneration
         isAnimatingMorph = true
-        viewModel.isMorphingFrame = true
-        hostingController?.sizingOptions = []
 
-        // Lock to the live panel's exact top-center so the input bar stays rock-steady and never jumps!
+        // Lock to the live panel's exact top-center so the input bar never drifts horizontally or vertically
         let startFrame = panel.frame
-        let lockedMidX = startFrame.midX
-        let lockedMaxY = startFrame.maxY
-        anchorCenterX = lockedMidX
-        anchorTopY = lockedMaxY
+        anchorCenterX = startFrame.midX
+        anchorTopY = startFrame.maxY
         if let screenFrame = panel.screen?.visibleFrame {
             anchorScreenFrame = screenFrame
             anchorMinY = screenFrame.minY + 24
         }
 
-        let endFrame = frameForMode(
-            newMode,
-            in: panel,
-            measureContent: false,
-            anchorMidX: lockedMidX,
-            anchorMaxY: lockedMaxY
-        )
+        let startW = startFrame.width
+        let startH = startFrame.height
 
-        // Ensure the panel starts cleanly at `startFrame` without any abrupt SwiftUI sizing jump
-        isRepositioning = true
-        panel.setFrame(startFrame, display: true)
-        isRepositioning = false
+        let endW: CGFloat
+        let endH: CGFloat
+        if newMode == .terminal {
+            let target = clampedTerminalSize(for: panel)
+            endW = target.width
+            endH = target.height
+        } else {
+            let metrics = currentMetrics()
+            endW = metrics.panelWidth
+            endH = metrics.fallbackPanelHeight(
+                mode: newMode,
+                resultCount: viewModel.results.count,
+                maxVisibleResults: viewModel.maxVisibleResults
+            )
+        }
+
+        // Seed SwiftUI frame at the exact current panel dimensions before the first tick
+        viewModel.morphWidth = round(startW / 2.0) * 2.0
+        viewModel.morphHeight = round(startH)
 
         // Keep input focus seamlessly on the top bar during morph
         restoreInputFocusAfterModeChange()
 
-        let duration: CFTimeInterval = (newMode == .terminal) ? 0.36 : 0.28
+        let duration: CFTimeInterval = (newMode == .terminal) ? 0.36 : 0.26
         let startTime = CACurrentMediaTime()
 
         let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self, weak panel] _ in
@@ -370,23 +392,24 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
                 let elapsed = CACurrentMediaTime() - startTime
                 let rawT = min(1.0, max(0.0, elapsed / duration))
-                // Gentle quintic ease-out: smooth expansion with a soft deceleration settle
+                // Smooth quartic ease-out: glides gently into the target size
                 let eased = 1.0 - pow(1.0 - rawT, 4.0)
 
-                let curW = round(startFrame.width + (endFrame.width - startFrame.width) * eased)
-                let curH = round(startFrame.height + (endFrame.height - startFrame.height) * eased)
-                let curX = round(startFrame.minX + (endFrame.minX - startFrame.minX) * eased)
-                let curY = round(startFrame.minY + (endFrame.minY - startFrame.minY) * eased)
+                // Even pixel rounding keeps horizontal center perfectly symmetric with zero 0.5pt jitter
+                let curW = round((startW + (endW - startW) * eased) / 2.0) * 2.0
+                let curH = round(startH + (endH - startH) * eased)
 
-                self.isRepositioning = true
-                panel.setFrame(NSRect(x: curX, y: curY, width: curW, height: curH), display: true)
-                self.isRepositioning = false
+                self.viewModel.morphWidth = curW
+                self.viewModel.morphHeight = curH
 
                 if rawT >= 1.0 {
                     self.stopMorphAnimation()
-                    if self.viewModel.effectiveMode != .terminal {
-                        self.hostingController?.sizingOptions = [.preferredContentSize]
-                        self.positionPanel(panel, forceLayout: true)
+                    if self.viewModel.effectiveMode == .terminal {
+                        self.viewModel.morphWidth = endW
+                        self.viewModel.morphHeight = endH
+                    } else {
+                        self.viewModel.morphWidth = nil
+                        self.viewModel.morphHeight = nil
                     }
                     self.restoreInputFocusAfterModeChange()
                 }
@@ -398,24 +421,28 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
 
     func updateTerminalDimensionsIfVisible() {
         guard isVisible, viewModel.effectiveMode == .terminal, let panel, !isAnimatingMorph else { return }
-        let startFrame = panel.frame
-        let targetFrame = frameForMode(
-            .terminal,
-            in: panel,
-            measureContent: false,
-            anchorMidX: startFrame.midX,
-            anchorMaxY: startFrame.maxY
-        )
-        isRepositioning = true
-        panel.setFrame(targetFrame, display: true)
-        isRepositioning = false
+        let target = clampedTerminalSize(for: panel)
+        viewModel.morphWidth = target.width
+        viewModel.morphHeight = target.height
     }
 
     private func reanchorTopEdge(of panel: NSPanel) {
         guard let centerX = anchorCenterX, let topY = anchorTopY else { return }
         let frame = panel.frame
-        let x = round(centerX - frame.width / 2.0)
-        let y = round(max(anchorMinY, topY - frame.height))
+        let visible = anchorScreenFrame.isEmpty
+            ? (panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame)
+            : anchorScreenFrame
+
+        var x = round(centerX - frame.width / 2.0)
+        var y = round(max(anchorMinY, topY - frame.height))
+        if let visible {
+            let minX = visible.minX + 16
+            let maxX = max(minX, visible.maxX - frame.width - 16)
+            x = min(max(x, minX), maxX)
+            let minY = visible.minY + 24
+            let maxY = max(minY, visible.maxY - frame.height - 16)
+            y = min(max(y, minY), maxY)
+        }
         guard abs(frame.origin.x - x) > 0.5 || abs(frame.origin.y - y) > 0.5 else { return }
         isRepositioning = true
         panel.setFrameOrigin(NSPoint(x: x, y: y))

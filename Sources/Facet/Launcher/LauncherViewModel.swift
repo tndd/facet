@@ -128,7 +128,9 @@ final class LauncherViewModel: ObservableObject {
     @Published var backdropOpacity: Double = 0.45
     @Published var terminalWidth: Double = 820
     @Published var terminalHeight: Double = 520
-    @Published var isMorphingFrame: Bool = false
+    /// Explicit panel dimensions driven during terminal mode and smooth morph transitions.
+    @Published var morphWidth: CGFloat?
+    @Published var morphHeight: CGFloat?
     @Published var isCommandHeld: Bool = false
     @Published var copiedEntryID: UUID?
 

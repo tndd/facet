@@ -30,7 +30,6 @@ struct LauncherView: View {
     }
 
     var body: some View {
-        let fillPanel = vm.effectiveMode == .terminal || vm.isMorphingFrame
         VStack(spacing: 0) {
             searchHeader
 
@@ -54,12 +53,8 @@ struct LauncherView: View {
             }
         }
         .frame(
-            width: fillPanel ? nil : panelWidth,
-            alignment: .top
-        )
-        .frame(
-            maxWidth: fillPanel ? .infinity : nil,
-            maxHeight: fillPanel ? .infinity : nil,
+            width: vm.morphWidth ?? panelWidth,
+            height: vm.morphHeight,
             alignment: .top
         )
         .background(
