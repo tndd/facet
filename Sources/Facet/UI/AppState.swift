@@ -6,52 +6,19 @@ import FacetCore
 import MonitorCore
 import AntiSleepCore
 
-enum SettingsTab: String, CaseIterable, Identifiable {
-    case dashboard = "概要"
-    case performance = "パフォーマンス"
-    case battery = "バッテリー"
-    case keys = "キーとジェスチャー"
-    case mouse = "ウィンドウとマウス"
-    case menuBar = "メニューバー"
-    case launcher = "ランチャー"
-    case notes = "メモ"
-
-    var id: String { rawValue }
-    var title: String { rawValue }
-
-    var symbol: String {
-        switch self {
-        case .dashboard:   return "square.grid.2x2.fill"
-        case .performance: return "gauge.with.dots.needle.33percent"
-        case .battery:     return "battery.100percent.bolt"
-        case .keys:        return "keyboard"
-        case .mouse:       return "computermouse.fill"
-        case .menuBar:     return "menubar.rectangle"
-        case .launcher:    return "magnifyingglass"
-        case .notes:       return "note.text"
-        }
-    }
-
-    var badgeColors: (top: Color, bottom: Color) {
-        switch self {
-        case .dashboard:   return (Color(red: 0.20, green: 0.52, blue: 1.00), Color(red: 0.10, green: 0.36, blue: 0.92))
-        case .performance: return (Color(red: 1.00, green: 0.56, blue: 0.18), Color(red: 0.90, green: 0.36, blue: 0.12))
-        case .battery:     return (Color(red: 0.24, green: 0.78, blue: 0.36), Color(red: 0.11, green: 0.60, blue: 0.26))
-        case .keys:        return (Color(red: 0.36, green: 0.44, blue: 0.98), Color(red: 0.25, green: 0.29, blue: 0.85))
-        case .mouse:       return (Color(red: 0.68, green: 0.36, blue: 0.96), Color(red: 0.52, green: 0.20, blue: 0.84))
-        case .menuBar:     return (Color(red: 0.16, green: 0.72, blue: 0.70), Color(red: 0.08, green: 0.54, blue: 0.56))
-        case .launcher:    return (Color(red: 0.26, green: 0.64, blue: 0.98), Color(red: 0.14, green: 0.42, blue: 0.90))
-        case .notes:       return (Color(red: 0.98, green: 0.80, blue: 0.22), Color(red: 0.92, green: 0.62, blue: 0.10))
-        }
-    }
-}
-
 @MainActor
 final class AppState: ObservableObject {
+    private static let watchedConflictingApps: [(bundleID: String, label: String)] = [
+        ("local.codex.MenuDrawer", "MenuDrawer"),
+        ("com.hegenberg.BetterTouchTool", "BetterTouchTool"),
+        ("com.lujjjh.LinearMouse", "LinearMouse")
+    ]
+
     @Published var config: AppConfig {
         didSet {
-            ConfigStore.save(config, to: configDefaults)
-            onConfigChanged?(config)
+            guard config != oldValue else { return }
+            scheduleConfigSave()
+            onConfigChanged?(oldValue, config)
         }
     }
     @Published var selectedTab: SettingsTab = .dashboard {
@@ -125,10 +92,29 @@ final class AppState: ObservableObject {
     private var liveScreenOnMap: [Int: Double] = [:]     // hourKey -> minutes
     private var lastScreenOnTick: Date?
     private var sampleTickCounter: Int = 0
+    private var pendingConfigSave: DispatchWorkItem?
 
-    var onConfigChanged: ((AppConfig) -> Void)?
+    var onConfigChanged: ((AppConfig, AppConfig) -> Void)?
     var onStatusVisualsChanged: (() -> Void)?
     var onRequestOpenSettings: ((SettingsTab?) -> Void)?
+
+    private func scheduleConfigSave() {
+        pendingConfigSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingConfigSave = nil
+            ConfigStore.save(self.config, to: self.configDefaults)
+        }
+        pendingConfigSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    func flushConfig() {
+        guard let work = pendingConfigSave else { return }
+        work.cancel()
+        pendingConfigSave = nil
+        ConfigStore.save(config, to: configDefaults)
+    }
 
     init(environment: AppEnvironment = .current()) {
         self.environment = environment
@@ -280,6 +266,7 @@ final class AppState: ObservableObject {
                         self.launcherFrecency.flush()
                         self.batteryHistory.flush()
                         self.noteStore.flush()
+                        self.flushConfig()
                     }
                 }
             )
@@ -292,12 +279,7 @@ final class AppState: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self else { return }
-                    self.isDisplayOrSystemAsleep = false
-                    self.forceTouchMonitor.resumeFromSleep()
-                    self.clipboardMonitor.setAsleep(false)
-                    self.updateSamplingCadence()
-                    self.sampleOnce()
+                    await self?.handleWake(refreshPowerlog: false)
                 }
             }
         )
@@ -309,13 +291,7 @@ final class AppState: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self else { return }
-                    self.isDisplayOrSystemAsleep = false
-                    self.forceTouchMonitor.resumeFromSleep()
-                    self.clipboardMonitor.setAsleep(false)
-                    self.updateSamplingCadence()
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    self.refreshPowerlogData(includeBatteryBackfill: true)
+                    await self?.handleWake(refreshPowerlog: true)
                 }
             }
         )
@@ -372,12 +348,26 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func handleWake(refreshPowerlog: Bool) async {
+        isDisplayOrSystemAsleep = false
+        forceTouchMonitor.resumeFromSleep()
+        clipboardMonitor.setAsleep(false)
+        updateSamplingCadence()
+        if refreshPowerlog {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            refreshPowerlogData(includeBatteryBackfill: true)
+        } else {
+            sampleOnce()
+        }
+    }
+
     func shutdownServices() async {
         monitorTimer?.invalidate()
         monitorTimer = nil
         powerTimer?.invalidate()
         powerTimer = nil
         clamshellMonitor.stop()
+        flushConfig()
         batteryHistory.flush()
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
@@ -405,15 +395,10 @@ final class AppState: ObservableObject {
     }
 
     func refreshConflicts() {
-        let watched: [(String, String)] = [
-            ("local.codex.MenuDrawer", "MenuDrawer"),
-            ("com.hegenberg.BetterTouchTool", "BetterTouchTool"),
-            ("com.lujjjh.LinearMouse", "LinearMouse")
-        ]
         var found: [String] = []
-        for (bundle, label) in watched {
-            if !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
-                found.append(label)
+        for entry in Self.watchedConflictingApps {
+            if !NSRunningApplication.runningApplications(withBundleIdentifier: entry.bundleID).isEmpty {
+                found.append(entry.label)
             }
         }
         conflictingApps = found
@@ -429,9 +414,8 @@ final class AppState: ObservableObject {
     }
 
     func terminateConflictingApps() {
-        let bundles = ["local.codex.MenuDrawer", "com.hegenberg.BetterTouchTool", "com.lujjjh.LinearMouse"]
-        for bundle in bundles {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundle) {
+        for entry in Self.watchedConflictingApps {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: entry.bundleID) {
                 app.terminate()
             }
         }
@@ -442,22 +426,9 @@ final class AppState: ObservableObject {
     }
 
     func refreshPermissionsAndEngines() {
-        accessibilityTrusted = AXIsProcessTrusted()
+        let trusted = AXIsProcessTrusted()
         refreshHelperAvailabilityAsync(force: false)
-        if isStaging {
-            tapActive = accessibilityTrusted
-            forceTouchMonitor.setTapDeliversPressure(false)
-            clipboardMonitor.setHasTapCopyDetector(false)
-            return
-        }
-        if accessibilityTrusted {
-            tapActive = inputEngine.start()
-        } else {
-            tapActive = false
-        }
-        forceTouchMonitor.setTapDeliversPressure(tapActive)
-        clipboardMonitor.setHasTapCopyDetector(tapActive)
-        syncLauncherHotKeys()
+        applyAccessibilityTrust(trusted)
     }
 
     private func refreshHelperAvailabilityAsync(force: Bool) {
@@ -474,23 +445,22 @@ final class AppState: ObservableObject {
 
     private func refreshPermissionsIfNeeded() {
         let trusted = AXIsProcessTrusted()
-        if trusted != accessibilityTrusted {
-            accessibilityTrusted = trusted
-            if isStaging {
-                tapActive = trusted
-                forceTouchMonitor.setTapDeliversPressure(false)
-                clipboardMonitor.setHasTapCopyDetector(false)
-                return
-            }
-            if trusted {
-                tapActive = inputEngine.start()
-            } else {
-                tapActive = false
-            }
-            forceTouchMonitor.setTapDeliversPressure(tapActive)
-            clipboardMonitor.setHasTapCopyDetector(tapActive)
-            syncLauncherHotKeys()
+        guard trusted != accessibilityTrusted else { return }
+        applyAccessibilityTrust(trusted)
+    }
+
+    private func applyAccessibilityTrust(_ trusted: Bool) {
+        accessibilityTrusted = trusted
+        if isStaging {
+            tapActive = trusted
+            forceTouchMonitor.setTapDeliversPressure(false)
+            clipboardMonitor.setHasTapCopyDetector(false)
+            return
         }
+        tapActive = trusted ? inputEngine.start() : false
+        forceTouchMonitor.setTapDeliversPressure(tapActive)
+        clipboardMonitor.setHasTapCopyDetector(tapActive)
+        syncLauncherHotKeys()
     }
 
     func promptAccessibilityPermission() {
@@ -948,15 +918,31 @@ final class AppState: ObservableObject {
         launcherController.toggle(mode: mode)
     }
 
-    func updateLauncherConfig(_ cfg: LauncherConfig) {
+    func updateLauncherConfig(_ cfg: LauncherConfig, from oldCfg: LauncherConfig? = nil) {
         launcherController.viewModel.maxVisibleResults = max(3, min(12, cfg.maxVisibleResults))
         launcherController.viewModel.windowScale = max(0.75, min(1.4, cfg.uiScale))
         launcherController.viewModel.widthScale = max(0.7, min(1.5, cfg.widthScale))
         launcherController.viewModel.backdropOpacity = max(0.0, min(0.85, cfg.backdropOpacity))
-        appIndexService.update(includeSystemSettings: cfg.includeSystemSettings)
-        clipboardMonitor.update(enabled: cfg.enabled && cfg.clipboardEnabled, maxItems: cfg.clipboardMaxItems)
-        syncLauncherHotKeys()
-        refreshLauncherHotkeyConflicts()
+
+        if oldCfg == nil || oldCfg?.includeSystemSettings != cfg.includeSystemSettings {
+            appIndexService.update(includeSystemSettings: cfg.includeSystemSettings)
+        }
+        if oldCfg == nil
+            || oldCfg?.enabled != cfg.enabled
+            || oldCfg?.clipboardEnabled != cfg.clipboardEnabled
+            || oldCfg?.clipboardMaxItems != cfg.clipboardMaxItems {
+            clipboardMonitor.update(enabled: cfg.enabled && cfg.clipboardEnabled, maxItems: cfg.clipboardMaxItems)
+        }
+        if oldCfg == nil
+            || oldCfg?.enabled != cfg.enabled
+            || oldCfg?.hotkey != cfg.hotkey
+            || oldCfg?.clipboardEnabled != cfg.clipboardEnabled
+            || oldCfg?.clipboardHotkey != cfg.clipboardHotkey {
+            syncLauncherHotKeys()
+        }
+        if oldCfg == nil || oldCfg?.enabled != cfg.enabled || oldCfg?.hotkey != cfg.hotkey {
+            refreshLauncherHotkeyConflicts()
+        }
     }
 
     func syncLauncherHotKeys() {
