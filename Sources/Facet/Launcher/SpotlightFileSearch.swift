@@ -14,13 +14,15 @@ struct SpotlightFileHit: Identifiable, Sendable {
 
 /// Low-latency, zero-background-cost Spotlight search using CoreServices MDQuery.
 /// - Zero idle cost when launcher is closed (no timers, no background indexing).
-/// - Files mode uses a 2-lane parallel query:
-///   - Lane A (priority): exact name matches & word-prefix folders (`maxRawCount: 150`) so real project folders
-///     never get crowded out even when thousands of build artifacts share the same prefix.
-///   - Lane B (broad): word-prefix (`cdw`) matches (`maxRawCount: 500`), falling back to `*term*` only when
-///     fewer than 4 clean (non-noisy) hits are found.
-/// - Noisy build/cache artifacts are demoted by `SpotlightQueryHelper.noisePenalty` rather than hard-dropped,
-///   while `dist/` stays unpenalized and `.app/` internal files / `.Trash/` are excluded.
+/// - Uses prefetched `MDQueryGetAttributeValueOfResultAtIndex` for contentType / displayName / lastUsedDate
+///   (avoiding per-item XPC round-trips; ~6ms vs ~330ms for 500 items).
+/// - Files mode uses a 2-lane parallel query with streaming delivery:
+///   - Lane A (priority): exact name matches & word-prefix folders (`maxRawCount: 150`) — streams to UI
+///     immediately as soon as it finishes (~25ms), never blocked by the broader lane.
+///   - Lane B (broad): word-prefix (`cdw`) matches (`maxRawCount: 250–500`), merging into the results once done
+///     and falling back to `*leaf*` only when fewer than 4 clean (non-noisy) hits are found.
+/// - Supports multi-token path-hierarchy queries (e.g. `dev arch` -> `**/dev/**/arch`) as well as multi-word
+///   filenames (e.g. `mac pass` -> `Mac Passthrough.app`).
 /// - All mode also gets an on-demand Spotlight `.app` lane + session cache (Alfred-style) so custom bundles like
 ///   `~/repo/dev/*/dist/*.app` appear automatically alongside the 0ms in-memory `AppIndexService`.
 final class SpotlightFileSearch {
@@ -54,12 +56,14 @@ final class SpotlightFileSearch {
     private static let maxCacheEntries = 24
     private static let maxDiscoveredApps = 128
     private static let priorityLaneMaxRawCount = 150
+    private static let broadLaneShortQueryMaxRawCount = 250
     private static let broadLaneMaxRawCount = 500
     private static let fallbackLaneMaxRawCount = 300
     private static let appLaneMaxRawCount = 80
 
+    /// Note: `kMDItemPath` is NOT populated in `MDQueryGetAttributeValueOfResultAtIndex`, so we only request
+    /// attributes that Spotlight actually prefetches into the query value list (avoiding per-item XPC IPC).
     private static let prefetchAttributes: CFArray = [
-        kMDItemPath!,
         kMDItemFSName!,
         kMDItemDisplayName!,
         kMDItemContentType!,
@@ -105,10 +109,11 @@ final class SpotlightFileSearch {
         cancelAppSearch()
     }
 
-    /// Returns cached hits synchronously if this exact term was searched within the last 30 seconds.
+    /// Returns cached hits synchronously if this exact normalized query was searched within the last 30 seconds.
     func cachedResults(for rawTerm: String) -> [SpotlightFileHit]? {
-        let key = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard key.count >= 2 else { return nil }
+        let tokens = SpotlightQueryHelper.parseFileSearchTokens(rawTerm)
+        guard !tokens.isEmpty, rawTerm.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { return nil }
+        let key = tokens.joined(separator: " ")
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         defer { lock.unlock() }
@@ -125,23 +130,24 @@ final class SpotlightFileSearch {
         return Array(discoveredAppsByPath.values)
     }
 
-    /// Searches home-scoped Spotlight files using the 2-lane strategy (priority exact/folder + broad word-prefix).
+    /// Searches home-scoped Spotlight files using the 2-lane streaming strategy (priority exact/folder + broad word-prefix).
     /// Returns up to `candidatePoolSize` pre-ranked hits so the caller can apply live frecency/query-latch ranking.
     func search(
         term rawTerm: String,
         limit: Int = 40,
-        debounceMs: Int = 15,
+        debounceMs: Int = 8,
         completion: @escaping @Sendable ([SpotlightFileHit]) -> Void
     ) {
-        let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = SpotlightQueryHelper.parseFileSearchTokens(trimmed)
         cancel()
-        guard term.count >= 2 else {
+        guard trimmed.count >= 2, !tokens.isEmpty else {
             DispatchQueue.main.async { completion([]) }
             return
         }
 
         let poolLimit = max(limit, 40)
-        if let cached = cachedResults(for: term) {
+        if let cached = cachedResults(for: trimmed) {
             DispatchQueue.main.async { completion(Array(cached.prefix(poolLimit))) }
             return
         }
@@ -152,7 +158,7 @@ final class SpotlightFileSearch {
 
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.executeFileSearch(term: term, limit: poolLimit, expectedGeneration: myGen, completion: completion)
+            self.executeFileSearch(tokens: tokens, limit: poolLimit, expectedGeneration: myGen, completion: completion)
         }
 
         lock.lock()
@@ -170,7 +176,7 @@ final class SpotlightFileSearch {
     /// Calls `completion(true)` on the main thread if new apps were added to the session cache.
     func searchApplications(
         term rawTerm: String,
-        debounceMs: Int = 25,
+        debounceMs: Int = 20,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
         let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -232,60 +238,91 @@ final class SpotlightFileSearch {
         return resolved
     }
 
-    // MARK: - Files Mode 2-Lane Execution
+    // MARK: - Files Mode 2-Lane Streaming Execution
 
     private func executeFileSearch(
-        term: String,
+        tokens: [String],
         limit: Int,
         expectedGeneration: UInt64,
         completion: @escaping @Sendable ([SpotlightFileHit]) -> Void
     ) {
+        guard let leafToken = tokens.last else { return }
         let scopes = resolveSearchScopes()
-        let escaped = SpotlightQueryHelper.escapeQueryLiteral(term)
-        let lowerTerm = term.lowercased()
+        let escapedLeaf = SpotlightQueryHelper.escapeQueryLiteral(leafToken)
+        let cacheKey = tokens.joined(separator: " ")
         let now = Date()
 
-        // Lane A (Priority): exact name matches + word-prefix folders so project dirs (e.g. ~/repo/dev/arch)
-        // are never crowded out by thousands of intermediate build files.
-        let priorityPredicate = "((kMDItemFSName == '\(escaped)'cd || kMDItemDisplayName == '\(escaped)'cd) || ((kMDItemFSName == '\(escaped)*'cdw || kMDItemDisplayName == '\(escaped)*'cdw) && kMDItemContentType == 'public.folder'))"
+        // Lane A (Priority): exact leaf matches + word-prefix folders (~25ms).
+        // Streams directly to the UI as soon as it finishes without waiting for the broader lane.
+        let priorityPredicate = "((kMDItemFSName == '\(escapedLeaf)'cd || kMDItemDisplayName == '\(escapedLeaf)'cd) || ((kMDItemFSName == '\(escapedLeaf)*'cdw || kMDItemDisplayName == '\(escapedLeaf)*'cdw) && kMDItemContentType == 'public.folder'))"
 
-        // Lane B (Broad): word-boundary prefix match (`cdw`) with generous cap.
-        let broadPredicate = "(kMDItemFSName == '\(escaped)*'cdw || kMDItemDisplayName == '\(escaped)*'cdw)"
+        // Lane B (Broad): word-boundary prefix match (`cdw`) on the leaf token.
+        let broadPredicate = "(kMDItemFSName == '\(escapedLeaf)*'cdw || kMDItemDisplayName == '\(escapedLeaf)*'cdw)"
+        let broadMaxCount = (tokens.count == 1 && leafToken.count <= 2)
+            ? Self.broadLaneShortQueryMaxRawCount
+            : Self.broadLaneMaxRawCount
 
         let group = DispatchGroup()
+        let stateLock = NSLock()
         var priorityHits: [SpotlightFileHit] = []
         var broadHits: [SpotlightFileHit] = []
+        var streamedPaths: [String] = []
+        var broadFinished = false
 
         group.enter()
         queue.async { [weak self] in
             defer { group.leave() }
             guard let self else { return }
-            priorityHits = self.runFileMDQuery(
+            let hits = self.runFileMDQuery(
                 predicate: priorityPredicate,
                 scopes: scopes,
                 maxRawCount: Self.priorityLaneMaxRawCount,
                 expectedGeneration: expectedGeneration
             )
+            guard self.isCurrent(expectedGeneration) else { return }
+
+            let ranked = self.mergeAndRankFileHits([hits], tokens: tokens, now: now, limit: limit)
+            stateLock.lock()
+            priorityHits = hits
+            let shouldStreamNow = !broadFinished && !ranked.isEmpty
+            if shouldStreamNow {
+                streamedPaths = ranked.map(\.path)
+            }
+            stateLock.unlock()
+
+            if shouldStreamNow {
+                DispatchQueue.main.async { completion(ranked) }
+            }
         }
 
         group.enter()
         queue.async { [weak self] in
             defer { group.leave() }
             guard let self else { return }
-            broadHits = self.runFileMDQuery(
+            let hits = self.runFileMDQuery(
                 predicate: broadPredicate,
                 scopes: scopes,
-                maxRawCount: Self.broadLaneMaxRawCount,
+                maxRawCount: broadMaxCount,
                 expectedGeneration: expectedGeneration
             )
+            stateLock.lock()
+            broadHits = hits
+            broadFinished = true
+            stateLock.unlock()
         }
 
         group.wait()
         guard isCurrent(expectedGeneration) else { return }
 
+        stateLock.lock()
+        let pHits = priorityHits
+        let bHits = broadHits
+        let alreadyStreamed = streamedPaths
+        stateLock.unlock()
+
         let primaryRanked = mergeAndRankFileHits(
-            [priorityHits, broadHits],
-            lowerTerm: lowerTerm,
+            [pHits, bHits],
+            tokens: tokens,
             now: now,
             limit: limit
         )
@@ -293,18 +330,22 @@ final class SpotlightFileSearch {
             $0 + (SpotlightQueryHelper.noisePenalty(forPath: $1.path) == 0 ? 1 : 0)
         }
 
-        // Deliver primary results immediately with zero wait for fallback.
         if !primaryRanked.isEmpty {
             if cleanPrimaryCount >= 4 {
-                storeCache(term: lowerTerm, hits: primaryRanked)
+                storeCache(key: cacheKey, hits: primaryRanked)
             }
-            DispatchQueue.main.async { completion(primaryRanked) }
+            if primaryRanked.map(\.path) != alreadyStreamed {
+                DispatchQueue.main.async { completion(primaryRanked) }
+            }
+        } else if alreadyStreamed.isEmpty && leafToken.count < 2 {
+            DispatchQueue.main.async { completion([]) }
+            return
         }
 
-        // Run slower mid-word `*term*` fallback only when fewer than 4 clean hits were found.
-        guard cleanPrimaryCount < 4 else { return }
+        // Run slower mid-word `*leaf*` fallback only when fewer than 4 clean hits were found and leaf >= 2 chars.
+        guard cleanPrimaryCount < 4, leafToken.count >= 2 else { return }
 
-        let fallbackPredicate = "(kMDItemFSName == '*\(escaped)*'cd || kMDItemDisplayName == '*\(escaped)*'cd)"
+        let fallbackPredicate = "(kMDItemFSName == '*\(escapedLeaf)*'cd || kMDItemDisplayName == '*\(escapedLeaf)*'cd)"
         let fallbackHits = runFileMDQuery(
             predicate: fallbackPredicate,
             scopes: scopes,
@@ -316,17 +357,19 @@ final class SpotlightFileSearch {
 
         let finalRanked = mergeAndRankFileHits(
             [primaryRanked, fallbackHits],
-            lowerTerm: lowerTerm,
+            tokens: tokens,
             now: now,
             limit: limit
         )
-        storeCache(term: lowerTerm, hits: finalRanked)
-        DispatchQueue.main.async { completion(finalRanked) }
+        storeCache(key: cacheKey, hits: finalRanked)
+        if finalRanked.map(\.path) != primaryRanked.map(\.path) || primaryRanked.isEmpty {
+            DispatchQueue.main.async { completion(finalRanked) }
+        }
     }
 
     private func mergeAndRankFileHits(
         _ batches: [[SpotlightFileHit]],
-        lowerTerm: String,
+        tokens: [String],
         now: Date,
         limit: Int
     ) -> [SpotlightFileHit] {
@@ -336,15 +379,17 @@ final class SpotlightFileSearch {
 
         for batch in batches {
             for hit in batch where seen.insert(hit.path).inserted {
-                let rank = SpotlightQueryHelper.rankFileHit(
+                guard let rank = SpotlightQueryHelper.rankFileHitIfMatching(
                     name: hit.name,
                     path: hit.path,
                     isDirectory: hit.isDirectory,
-                    lowerTerm: lowerTerm,
+                    tokens: tokens,
                     lastUsedDate: hit.lastUsedDate,
                     frecencyBonus: 0,
                     now: now
-                )
+                ) else {
+                    continue
+                }
                 scored.append((hit, rank))
             }
         }
@@ -408,15 +453,17 @@ final class SpotlightFileSearch {
         for i in 0..<total {
             guard let raw = MDQueryGetResultAtIndex(query, i) else { continue }
             let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
+            // `kMDItemPath` is locally cached on MDItem (~6ms for 500 items), while all other
+            // attributes are read in 0.1ms from Spotlight's prefetched value list (zero per-item XPC).
             guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String else { continue }
             if SpotlightQueryHelper.isExcludedSpotlightPath(path) { continue }
 
             let url = URL(fileURLWithPath: path)
             let name = url.lastPathComponent
-            let contentType = MDItemCopyAttribute(item, kMDItemContentType) as? String ?? ""
+            let contentType: String = Self.prefetchedAttribute(query, kMDItemContentType, at: i) ?? ""
             let isDir = (contentType == "public.folder")
             let isApp = (contentType == "com.apple.application-bundle") || url.pathExtension.lowercased() == "app"
-            let lastUsedDate = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date
+            let lastUsedDate: Date? = Self.prefetchedAttribute(query, kMDItemLastUsedDate, at: i)
             let parent = LauncherPathUtilities.abbreviatePath(url.deletingLastPathComponent().path)
 
             hits.append(
@@ -494,7 +541,7 @@ final class SpotlightFileSearch {
 
             let url = URL(fileURLWithPath: path)
             let rawName = url.deletingPathExtension().lastPathComponent
-            let mdDisplay = (MDItemCopyAttribute(item, kMDItemDisplayName) as? String) ?? rawName
+            let mdDisplay: String = Self.prefetchedAttribute(query, kMDItemDisplayName, at: i) ?? rawName
             let localized = mdDisplay.hasSuffix(".app")
                 ? String(mdDisplay.dropLast(4))
                 : mdDisplay
@@ -523,7 +570,6 @@ final class SpotlightFileSearch {
             }
             discoveredAppsByPath[app.path] = app
         }
-        // Keep session cache bounded
         if discoveredAppsByPath.count > Self.maxDiscoveredApps {
             let overflow = discoveredAppsByPath.count - Self.maxDiscoveredApps
             for key in discoveredAppsByPath.keys.prefix(overflow) {
@@ -540,6 +586,11 @@ final class SpotlightFileSearch {
 
     // MARK: - Helpers
 
+    private static func prefetchedAttribute<T>(_ query: MDQuery, _ attr: CFString, at index: CFIndex) -> T? {
+        guard let raw = MDQueryGetAttributeValueOfResultAtIndex(query, attr, index) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? T
+    }
+
     private func isCurrent(_ expectedGeneration: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -552,7 +603,7 @@ final class SpotlightFileSearch {
         return appGeneration == expectedGeneration
     }
 
-    private func storeCache(term: String, hits: [SpotlightFileHit]) {
+    private func storeCache(key: String, hits: [SpotlightFileHit]) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         if recentCache.count >= Self.maxCacheEntries {
@@ -560,7 +611,7 @@ final class SpotlightFileSearch {
                 recentCache.removeValue(forKey: oldestKey)
             }
         }
-        recentCache[term] = CacheEntry(timestamp: now, hits: hits)
+        recentCache[key] = CacheEntry(timestamp: now, hits: hits)
         lock.unlock()
     }
 
