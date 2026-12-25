@@ -116,12 +116,17 @@ enum MenuBarRenderer {
         ]
     }
 
+    /// Round displayed percentages to 5% steps so minor jitter never forces menu bar redraws.
+    private static func roundedPercentStep(_ value: Double) -> Int {
+        min(100, max(0, Int((value * 20.0).rounded()) * 5))
+    }
+
     static func expandedRenderKey(snapshot: Snapshot, antiSleepActive: Bool) -> ExpandedRenderKey {
         let vals = percentages(snapshot)
         return ExpandedRenderKey(
-            cpuPercent: vals[0].map { Int(($0 * 100).rounded()) },
-            gpuPercent: vals[1].map { Int(($0 * 100).rounded()) },
-            memPercent: vals[2].map { Int(($0 * 100).rounded()) },
+            cpuPercent: vals[0].map(roundedPercentStep),
+            gpuPercent: vals[1].map(roundedPercentStep),
+            memPercent: vals[2].map(roundedPercentStep),
             antiSleepActive: antiSleepActive
         )
     }
@@ -155,7 +160,7 @@ enum MenuBarRenderer {
                 }
                 facetDrawText(entry.0, NSRect(x: x + 8, y: 13, width: 30, height: 9),
                               size: 6.5, color: labelColor, weight: .medium)
-                facetDrawText(entry.1.map { String(format: "%.0f%%", $0 * 100) } ?? "—",
+                facetDrawText(entry.1.map { "\(roundedPercentStep($0))%" } ?? "—",
                               NSRect(x: x + 8, y: 0, width: 30, height: 14),
                               size: 10, color: textColor, weight: .medium, align: .right, mono: true)
             }

@@ -505,6 +505,7 @@ final class AppState: ObservableObject {
     // MARK: - Monitoring & Energy-Saving Cadence
 
     func setSettingsWindowVisible(_ visible: Bool) {
+        guard isSettingsWindowVisible != visible else { return }
         isSettingsWindowVisible = visible
         updateSamplingCadence()
         updateForceTouchLiveGate()
@@ -535,11 +536,11 @@ final class AppState: ObservableObject {
 
         let needsFast = (isSettingsWindowVisible && selectedTab == .performance)
             || isPopoverVisible
-            || (config.menuBarMode == .expanded)
+        let expandedMenuBar = (config.menuBarMode == .expanded)
         let viewingBattery = isSettingsWindowVisible && selectedTab == .battery
         // When no live UI is visible, macOS Powerlog already logs history at zero cost,
         // so a 5-minute heartbeat keeps memory & wakeups virtually zero.
-        let desired: TimeInterval = needsFast ? 2.0 : (viewingBattery ? 10.0 : 300.0)
+        let desired: TimeInterval = needsFast ? 2.0 : (expandedMenuBar ? 5.0 : (viewingBattery ? 10.0 : 300.0))
         guard abs(desired - monitorInterval) > 0.1 || monitorTimer == nil else { return }
 
         monitorTimer?.invalidate()
@@ -550,7 +551,7 @@ final class AppState: ObservableObject {
             }
         }
         // Allow macOS timer coalescing to save significant wakeups & energy
-        timer.tolerance = needsFast ? 0.4 : (viewingBattery ? 2.0 : 30.0)
+        timer.tolerance = needsFast ? 0.4 : (expandedMenuBar ? 1.0 : (viewingBattery ? 2.0 : 30.0))
         monitorTimer = timer
     }
 
@@ -584,7 +585,8 @@ final class AppState: ObservableObject {
 
     private func onMonitorTick() {
         sampleTickCounter += 1
-        sampleOnce()
+        let needsBattery = isSettingsWindowVisible || isPopoverVisible || (sampleTickCounter % 12 == 0)
+        sampleOnce(includeBattery: needsBattery)
         // Avoid polling TCC every tick once Accessibility permission is granted and tap is active.
         if !accessibilityTrusted || !tapActive {
             refreshPermissionsIfNeeded()
@@ -632,18 +634,22 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func sampleOnce() {
+    private func sampleOnce(includeBattery: Bool = true) {
         let shouldNotifyVisuals = isPopoverVisible || config.menuBarMode == .expanded
         samplerQueue.async { [weak self] in
             guard let self else { return }
-            let snap = self.sampler.sample()
+            let snap = self.sampler.sample(includeBattery: includeBattery)
             DispatchQueue.main.async {
-                self.telemetry.snapshot = snap
-                self.telemetry.appendPulseHistories(from: snap)
-                self.trackLiveScreenOn(now: snap.date)
-                if let b = snap.battery {
-                    self.batteryHistory.record(BatterySample(date: snap.date, level: b.level, charging: b.charging, isSleep: false))
-                    self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: snap.date)
+                var merged = snap
+                if !includeBattery {
+                    merged.battery = self.telemetry.snapshot.battery
+                }
+                self.telemetry.snapshot = merged
+                self.telemetry.appendPulseHistories(from: merged)
+                self.trackLiveScreenOn(now: merged.date)
+                if includeBattery, let b = merged.battery {
+                    self.batteryHistory.record(BatterySample(date: merged.date, level: b.level, charging: b.charging, isSleep: false))
+                    self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: merged.date)
                 }
                 if shouldNotifyVisuals {
                     self.onStatusVisualsChanged?()

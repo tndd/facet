@@ -388,8 +388,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
-        if (notification.object as? NSWindow) === settingsWindow {
-            state.setSettingsWindowVisible(true)
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            state.setSettingsWindowVisible(win.isVisible && win.occlusionState.contains(.visible))
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            let visible = win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+            state.setSettingsWindowVisible(visible)
         }
     }
 
