@@ -588,24 +588,120 @@ public enum SpotlightQueryHelper {
         return out
     }
 
-    public static func isNoisyPath(_ path: String) -> Bool {
-        path.contains("/.git/")
+    /// Paths that should never appear in Spotlight results (files inside `.app` bundles and Trash).
+    public static func isExcludedSpotlightPath(_ path: String) -> Bool {
+        path.contains(".app/") || path.contains("/.Trash/")
+    }
+
+    /// Returns a negative ranking penalty for noisy build/cache/archive paths instead of hiding them completely.
+    /// `dist/` paths are intentionally never penalized so built distribution bundles stay prominent.
+    public static func noisePenalty(forPath path: String) -> Int {
+        if path.contains("/.git/")
             || path.contains("/node_modules/")
             || path.contains("/.build/")
             || path.contains("/DerivedData/")
             || path.contains("/__pycache__/")
             || path.contains("/.venv/")
+            || path.contains("/.gradle/")
+            || path.contains("/.swiftpm/")
+            || path.contains("/Pods/")
+            || path.contains("/build/intermediates/")
+            || path.contains("/build/tmp/")
+            || path.contains("/build/generated/")
+            || path.contains("/build/reports/")
+            || path.contains("/build/test-results/")
+            || path.contains("/build/outputs/")
+        {
+            return -700
+        }
+
+        let lowerPath = path.lowercased()
+        let noisyExtensions = [".class", ".dex", ".o", ".d", ".swiftmodule", ".swiftdoc", ".pyc", ".map"]
+        for ext in noisyExtensions where lowerPath.hasSuffix(ext) {
+            return -700
+        }
+
+        if !path.contains("/dist/") && (path.contains("/build/") || path.contains("/target/")) {
+            return -300
+        }
+
+        if path.contains("/_archived/") {
+            return -80
+        }
+
+        return 0
     }
 
-    public static func rankFileHit(name: String, path: String, isDirectory: Bool, lowerTerm: String) -> Int {
+    public static func isNoisyPath(_ path: String) -> Bool {
+        noisePenalty(forPath: path) <= -700
+    }
+
+    /// Ranking penalty for `.app` bundles discovered via Spotlight outside standard Applications folders.
+    /// Keeps `dist/*.app` unpenalized while demoting intermediate build/archive bundles.
+    public static func appPathPenalty(forPath path: String) -> Int {
+        if path.contains("/.build/")
+            || path.contains("/DerivedData/")
+            || path.contains("/node_modules/")
+            || path.contains("/build/intermediates/")
+            || path.contains("/build/tmp/")
+        {
+            return -600
+        }
+        if !path.contains("/dist/") && (path.contains("/build/") || path.contains("/target/")) {
+            return -220
+        }
+        if path.contains("/_archived/") {
+            return -120
+        }
+        return 0
+    }
+
+    public static func recencyBonus(lastUsedDate: Date?, now: Date = Date()) -> Int {
+        guard let lastUsedDate else { return 0 }
+        let ageHours = max(0, now.timeIntervalSince(lastUsedDate) / 3600.0)
+        if ageHours < 2.0 { return 220 }
+        if ageHours < 24.0 { return 160 }
+        if ageHours < 24.0 * 7.0 { return 110 }
+        if ageHours < 24.0 * 30.0 { return 60 }
+        if ageHours < 24.0 * 90.0 { return 25 }
+        return 0
+    }
+
+    public static func rankFileHit(
+        name: String,
+        path: String,
+        isDirectory: Bool,
+        lowerTerm: String,
+        lastUsedDate: Date? = nil,
+        frecencyBonus: Int = 0,
+        now: Date = Date()
+    ) -> Int {
         let lowerName = name.lowercased()
         var rank = 0
-        if lowerName == lowerTerm { rank += 1000 }
-        else if lowerName.hasPrefix(lowerTerm) { rank += 500 }
-        else if lowerName.contains(lowerTerm) { rank += 200 }
-        if isDirectory { rank += 30 }
+        if lowerName == lowerTerm {
+            rank += 1000
+        } else if let dotIdx = lowerName.lastIndex(of: "."),
+                  dotIdx != lowerName.startIndex,
+                  lowerName[..<dotIdx] == lowerTerm {
+            rank += 850
+        } else if lowerName.hasPrefix(lowerTerm) {
+            rank += 500
+        } else if let range = lowerName.range(of: lowerTerm) {
+            let atBoundary: Bool
+            if range.lowerBound == lowerName.startIndex {
+                atBoundary = true
+            } else {
+                let prev = lowerName[lowerName.index(before: range.lowerBound)]
+                atBoundary = prev == " " || prev == "-" || prev == "_" || prev == "."
+            }
+            rank += atBoundary ? 320 : 200
+        }
+        if isDirectory { rank += 60 }
         let depth = path.split(separator: "/").count
         rank -= depth * 12
+        rank += recencyBonus(lastUsedDate: lastUsedDate, now: now)
+        rank += frecencyBonus
+        rank += noisePenalty(forPath: path)
         return rank
     }
 }
