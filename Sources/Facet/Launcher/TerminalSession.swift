@@ -1,0 +1,791 @@
+import AppKit
+import CTerminal
+import Darwin
+import FacetCore
+import Foundation
+
+struct TerminalBlockModel: Identifiable, Equatable {
+    let id: UUID
+    let command: String
+    let cwd: String
+    let startedAt: Date
+    var finishedAt: Date?
+    var exitCode: Int?
+    var isRunning: Bool
+    var usedAlternateScreen: Bool
+    var renderedLines: [[TerminalStyledSpan]]
+    var plainText: String
+    var truncatedLineCount: Int
+    var isCollapsed: Bool = false
+
+    var durationText: String? {
+        guard let finishedAt else { return nil }
+        let elapsed = max(0, finishedAt.timeIntervalSince(startedAt))
+        if elapsed < 0.01 { return nil }
+        if elapsed < 1.0 {
+            return String(format: "%.0fms", elapsed * 1000)
+        }
+        if elapsed < 60.0 {
+            return String(format: "%.1fs", elapsed)
+        }
+        let mins = Int(elapsed) / 60
+        let secs = Int(elapsed) % 60
+        return "\(mins)m\(secs)s"
+    }
+}
+
+/// Disposable PTY-backed shell session for the launcher's Quick Terminal (`t `).
+/// Creates a fresh interactive login shell on start and tears down all child processes,
+/// temporary ZDOTDIR files, history, and output buffers immediately upon termination.
+@MainActor
+final class TerminalSession: ObservableObject {
+    @Published private(set) var blocks: [TerminalBlockModel] = []
+    @Published private(set) var currentCwd: String = NSHomeDirectory()
+    @Published private(set) var currentGitBranch: String?
+    @Published private(set) var isShellReady: Bool = false
+    @Published private(set) var isCommandRunning: Bool = false
+    @Published private(set) var isAlternateScreen: Bool = false
+    @Published var forceFullscreenView: Bool = false {
+        didSet {
+            if forceFullscreenView != oldValue {
+                onFullscreenStateChanged?(isFullscreenTerminalActive)
+            }
+        }
+    }
+    @Published private(set) var terminalTitle: String = ""
+    @Published private(set) var screenRevision: UInt64 = 0
+    @Published private(set) var commandHistory: [String] = []
+    @Published private(set) var lastError: String?
+
+    var isFullscreenTerminalActive: Bool {
+        isAlternateScreen || forceFullscreenView
+    }
+
+    var onRequestExit: (() -> Void)?
+    var onFullscreenStateChanged: ((Bool) -> Void)?
+
+    let emulator = TerminalEmulator(cols: 96, rows: 28)
+
+    private var masterFD: Int32 = -1
+    private var childPID: pid_t = -1
+    private var readSource: DispatchSourceRead?
+    private let readQueue = DispatchQueue(label: "facet.terminal.pty.read", qos: .userInteractive)
+    private var tempConfigDir: URL?
+    private var pendingCommand: String?
+    private var activeBlockID: UUID?
+    private var hasReceivedInitialReady = false
+    private var sessionGeneration: UInt64 = 0
+
+    private var pendingUIWorkItem: DispatchWorkItem?
+    private var needsBlockSync = false
+    private var needsScreenSync = false
+
+    init() {
+        emulator.onEvent = { [weak self] event in
+            self?.handleEmulatorEvent(event)
+        }
+    }
+
+    deinit {
+        let fd = masterFD
+        let pid = childPID
+        let dir = tempConfigDir
+        readSource?.cancel()
+        if fd >= 0 {
+            Darwin.close(fd)
+        }
+        if pid > 0 {
+            _ = facet_pty_terminate_group(pid)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+                facet_pty_force_kill_group(pid)
+            }
+        }
+        if let dir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    func start(initialDirectory: String? = nil, cols: Int = 96, rows: Int = 28, isDark: Bool = true) {
+        terminate()
+
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        let startDir = initialDirectory ?? NSHomeDirectory()
+
+        emulator.isDarkAppearance = isDark
+        emulator.resize(cols: cols, rows: rows)
+        emulator.reset()
+
+        currentCwd = startDir
+        currentGitBranch = Self.detectGitBranch(in: startDir)
+        isShellReady = false
+        isCommandRunning = false
+        isAlternateScreen = false
+        forceFullscreenView = false
+        terminalTitle = ""
+        lastError = nil
+        hasReceivedInitialReady = false
+        pendingCommand = nil
+        activeBlockID = nil
+
+        let shellPath = Self.resolveShellPath()
+        let isZsh = shellPath.hasSuffix("/zsh") || shellPath == "zsh"
+        let isBash = shellPath.hasSuffix("/bash") || shellPath == "bash"
+
+        let launchSpec: (argv: [String], extraEnv: [String: String], tempDir: URL?)
+        if isZsh, let zdotDir = Self.createZshIntegrationDirectory() {
+            launchSpec = (
+                argv: [shellPath, "-l", "-i"],
+                extraEnv: [
+                    "ZDOTDIR": zdotDir.path,
+                    "FACET_ORIG_ZDOTDIR": ProcessInfo.processInfo.environment["ZDOTDIR"] ?? NSHomeDirectory(),
+                    "POWERLEVEL9K_INSTANT_PROMPT": "off"
+                ],
+                tempDir: zdotDir
+            )
+        } else if isBash, let rcDir = Self.createBashIntegrationDirectory() {
+            let rcFile = rcDir.appendingPathComponent("facet.bashrc").path
+            launchSpec = (
+                argv: [shellPath, "--rcfile", rcFile, "-i"],
+                extraEnv: [:],
+                tempDir: rcDir
+            )
+        } else {
+            launchSpec = (argv: [shellPath, "-i"], extraEnv: [:], tempDir: nil)
+        }
+
+        tempConfigDir = launchSpec.tempDir
+
+        var env = ProcessInfo.processInfo.environment
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["TERM_PROGRAM"] = "Facet"
+        if env["LANG"] == nil || env["LANG"]?.isEmpty == true {
+            env["LANG"] = "en_US.UTF-8"
+        }
+        if env["LC_CTYPE"] == nil || env["LC_CTYPE"]?.isEmpty == true {
+            env["LC_CTYPE"] = "UTF-8"
+        }
+        for (k, v) in launchSpec.extraEnv {
+            env[k] = v
+        }
+
+        let envStrings = env.map { "\($0.key)=\($0.value)" }
+
+        var spawnedFD: Int32 = -1
+        var spawnedPID: pid_t = -1
+        let status = Self.withCStringArray(launchSpec.argv) { cArgv in
+            Self.withCStringArray(envStrings) { cEnvp in
+                shellPath.withCString { cShell in
+                    startDir.withCString { cCwd in
+                        facet_pty_spawn(
+                            cShell,
+                            cArgv,
+                            cEnvp,
+                            cCwd,
+                            UInt16(max(10, min(500, cols))),
+                            UInt16(max(4, min(200, rows))),
+                            &spawnedFD,
+                            &spawnedPID
+                        )
+                    }
+                }
+            }
+        }
+
+        guard status == 0, spawnedFD >= 0, spawnedPID > 0 else {
+            lastError = "シェルの起動に失敗しました"
+            cleanupTempDir()
+            return
+        }
+
+        masterFD = spawnedFD
+        childPID = spawnedPID
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: spawnedFD, queue: readQueue)
+        source.setEventHandler { [weak self] in
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            var chunks: [Data] = []
+            var eof = false
+
+            while true {
+                let n = Darwin.read(spawnedFD, &buffer, buffer.count)
+                if n > 0 {
+                    chunks.append(Data(buffer[0..<n]))
+                    if chunks.count >= 16 { break }
+                } else if n == 0 {
+                    eof = true
+                    break
+                } else {
+                    if errno == EAGAIN || errno == EWOULDBLOCK {
+                        break
+                    }
+                    eof = true
+                    break
+                }
+            }
+
+            if !chunks.isEmpty {
+                let combined: Data
+                if chunks.count == 1 {
+                    combined = chunks[0]
+                } else {
+                    var merged = Data()
+                    merged.reserveCapacity(chunks.reduce(0) { $0 + $1.count })
+                    for c in chunks { merged.append(c) }
+                    combined = merged
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionGeneration == gen else { return }
+                    self.consumePTYData(combined)
+                }
+            }
+
+            if eof {
+                source.cancel()
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionGeneration == gen else { return }
+                    self.handleShellExited()
+                }
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(spawnedFD)
+        }
+        readSource = source
+        source.resume()
+
+        // Fallback readiness in case a non-standard shell doesn't emit OSC 633;A
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self, self.sessionGeneration == gen, !self.isShellReady else { return }
+            self.isShellReady = true
+            self.flushPendingCommandIfNeeded()
+        }
+    }
+
+    func terminate() {
+        sessionGeneration &+= 1
+        pendingUIWorkItem?.cancel()
+        pendingUIWorkItem = nil
+        needsBlockSync = false
+        needsScreenSync = false
+
+        if let source = readSource {
+            readSource = nil
+            masterFD = -1
+            source.cancel()
+        } else if masterFD >= 0 {
+            Darwin.close(masterFD)
+            masterFD = -1
+        }
+
+        let pid = childPID
+        childPID = -1
+        if pid > 0 {
+            let reaped = facet_pty_terminate_group(pid)
+            if reaped == 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.18) {
+                    facet_pty_force_kill_group(pid)
+                }
+            }
+        }
+
+        cleanupTempDir()
+
+        blocks.removeAll()
+        commandHistory.removeAll()
+        emulator.activeBlockBuffer = nil
+        emulator.reset()
+        activeBlockID = nil
+        pendingCommand = nil
+        isShellReady = false
+        isCommandRunning = false
+        isAlternateScreen = false
+        forceFullscreenView = false
+        terminalTitle = ""
+        hasReceivedInitialReady = false
+        screenRevision &+= 1
+    }
+
+    func updateAppearance(isDark: Bool) {
+        emulator.isDarkAppearance = isDark
+    }
+
+    func resize(cols: Int, rows: Int) {
+        let clampedCols = max(20, min(400, cols))
+        let clampedRows = max(6, min(160, rows))
+        guard clampedCols != emulator.cols || clampedRows != emulator.rows else { return }
+        emulator.resize(cols: clampedCols, rows: clampedRows)
+        if masterFD >= 0 {
+            _ = facet_pty_set_winsize(masterFD, UInt16(clampedCols), UInt16(clampedRows))
+        }
+        screenRevision &+= 1
+    }
+
+    func clearBlocks() {
+        blocks.removeAll()
+        if isCommandRunning {
+            activeBlockID = nil
+            emulator.activeBlockBuffer = nil
+        }
+    }
+
+    func toggleCollapse(blockID: UUID) {
+        guard let idx = blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        blocks[idx].isCollapsed.toggle()
+    }
+
+    func executeCommand(_ rawCommand: String) {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if trimmed == "clear" {
+            clearBlocks()
+            return
+        }
+        if trimmed == "exit" || trimmed == "logout" {
+            onRequestExit?()
+            return
+        }
+
+        if commandHistory.last != rawCommand {
+            commandHistory.append(rawCommand)
+        }
+
+        let block = TerminalBlockModel(
+            id: UUID(),
+            command: rawCommand,
+            cwd: currentCwd,
+            startedAt: Date(),
+            finishedAt: nil,
+            exitCode: nil,
+            isRunning: true,
+            usedAlternateScreen: false,
+            renderedLines: [],
+            plainText: "",
+            truncatedLineCount: 0
+        )
+        blocks.append(block)
+        activeBlockID = block.id
+        emulator.activeBlockBuffer = TerminalBlockBuffer()
+        isCommandRunning = true
+
+        if isShellReady {
+            sendRawInput(rawCommand + "\n")
+        } else {
+            pendingCommand = rawCommand
+        }
+    }
+
+    func sendStdinLine(_ line: String) {
+        sendRawInput(line + "\n")
+    }
+
+    func sendRawInput(_ text: String) {
+        guard masterFD >= 0, !text.isEmpty else { return }
+        writeDataToPTY(Data(text.utf8))
+    }
+
+    func sendPaste(_ text: String) {
+        guard !text.isEmpty else { return }
+        if emulator.bracketedPasteMode {
+            sendRawInput("\u{1B}[200~" + text + "\u{1B}[201~")
+        } else {
+            sendRawInput(text)
+        }
+    }
+
+    func sendControl(_ byte: UInt8) {
+        guard masterFD >= 0 else { return }
+        writeDataToPTY(Data([byte]))
+    }
+
+    func interrupt() {
+        sendControl(0x03) // Ctrl+C (SIGINT)
+    }
+
+    /// Lightweight Tab completion for file/folder paths relative to `currentCwd`.
+    func completePath(for input: String) -> String? {
+        guard !input.isEmpty else { return nil }
+        // Find the last whitespace-delimited token
+        let tokenStart: String.Index
+        if let spaceIdx = input.lastIndex(where: { $0 == " " || $0 == "\t" }) {
+            tokenStart = input.index(after: spaceIdx)
+        } else {
+            tokenStart = input.startIndex
+        }
+        let token = String(input[tokenStart...])
+        guard !token.isEmpty else { return nil }
+
+        let expandedToken: String
+        let usedTildePrefix: Bool
+        if token == "~" {
+            return input + "/"
+        } else if token.hasPrefix("~/") {
+            expandedToken = NSHomeDirectory() + String(token.dropFirst(1))
+            usedTildePrefix = true
+        } else if token.hasPrefix("/") {
+            expandedToken = token
+            usedTildePrefix = false
+        } else {
+            expandedToken = (currentCwd as NSString).appendingPathComponent(token)
+            usedTildePrefix = false
+        }
+
+        let nsExpanded = expandedToken as NSString
+        let searchDir: String
+        let prefix: String
+        if token.hasSuffix("/") {
+            searchDir = expandedToken
+            prefix = ""
+        } else {
+            searchDir = nsExpanded.deletingLastPathComponent
+            prefix = nsExpanded.lastPathComponent
+        }
+
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: searchDir) else {
+            return nil
+        }
+
+        let showHidden = prefix.hasPrefix(".")
+        let matches = entries.filter { name in
+            if !showHidden && name.hasPrefix(".") { return false }
+            return prefix.isEmpty || name.hasPrefix(prefix)
+        }.sorted()
+
+        guard let first = matches.first else { return nil }
+
+        var common = first
+        for candidate in matches.dropFirst() {
+            common = commonPrefix(common, candidate)
+            if common.isEmpty { break }
+        }
+        guard common.count >= prefix.count else { return nil }
+
+        var suffix = String(common.dropFirst(prefix.count))
+        if matches.count == 1 {
+            let fullMatchPath = (searchDir as NSString).appendingPathComponent(first)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: fullMatchPath, isDirectory: &isDir), isDir.boolValue {
+                suffix += "/"
+            }
+        }
+        _ = usedTildePrefix
+        guard !suffix.isEmpty else { return nil }
+        return input + suffix
+    }
+
+    // MARK: - Private PTY I/O & Event Dispatch
+
+    private func writeDataToPTY(_ data: Data) {
+        let fd = masterFD
+        guard fd >= 0 else { return }
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < data.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
+                if written > 0 {
+                    offset += written
+                } else if errno == EAGAIN || errno == EINTR {
+                    usleep(1000)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    private func consumePTYData(_ data: Data) {
+        emulator.feed(data)
+        needsScreenSync = true
+        if activeBlockID != nil && !isAlternateScreen {
+            needsBlockSync = true
+        }
+        scheduleUIFlush()
+    }
+
+    private func handleEmulatorEvent(_ event: TerminalEmulatorEvent) {
+        switch event {
+        case .shellReady:
+            hasReceivedInitialReady = true
+            if !isShellReady {
+                isShellReady = true
+                flushPendingCommandIfNeeded()
+            }
+
+        case .commandStarted:
+            if activeBlockID != nil {
+                isCommandRunning = true
+            }
+
+        case .commandFinished(let exitCode):
+            guard hasReceivedInitialReady else {
+                // Ignore the initial prompt marker emitted right after shell startup
+                return
+            }
+            finishActiveBlock(exitCode: exitCode)
+
+        case .cwdChanged(let path):
+            if currentCwd != path {
+                currentCwd = path
+                currentGitBranch = Self.detectGitBranch(in: path)
+            }
+
+        case .titleChanged(let title):
+            if terminalTitle != title {
+                terminalTitle = title
+            }
+
+        case .alternateScreenChanged(let entered):
+            isAlternateScreen = entered
+            if entered, let activeID = activeBlockID,
+               let idx = blocks.firstIndex(where: { $0.id == activeID }) {
+                blocks[idx].usedAlternateScreen = true
+            }
+            flushUINow()
+            onFullscreenStateChanged?(isFullscreenTerminalActive)
+
+        case .deviceResponse(let response):
+            sendRawInput(response)
+        }
+    }
+
+    private func flushPendingCommandIfNeeded() {
+        guard let cmd = pendingCommand else { return }
+        pendingCommand = nil
+        sendRawInput(cmd + "\n")
+    }
+
+    private func finishActiveBlock(exitCode: Int) {
+        syncActiveBlockFromBuffer()
+        if let activeID = activeBlockID,
+           let idx = blocks.firstIndex(where: { $0.id == activeID }) {
+            blocks[idx].isRunning = false
+            blocks[idx].exitCode = exitCode
+            blocks[idx].finishedAt = Date()
+        }
+        activeBlockID = nil
+        emulator.activeBlockBuffer = nil
+        isCommandRunning = false
+        flushUINow()
+    }
+
+    private func handleShellExited() {
+        if isCommandRunning {
+            finishActiveBlock(exitCode: 0)
+        }
+        onRequestExit?()
+    }
+
+    private func scheduleUIFlush() {
+        guard pendingUIWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushUINow()
+        }
+        pendingUIWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: work)
+    }
+
+    private func flushUINow() {
+        pendingUIWorkItem?.cancel()
+        pendingUIWorkItem = nil
+
+        if needsBlockSync {
+            needsBlockSync = false
+            syncActiveBlockFromBuffer()
+        }
+        if needsScreenSync {
+            needsScreenSync = false
+            screenRevision &+= 1
+        }
+    }
+
+    private func syncActiveBlockFromBuffer() {
+        guard let activeID = activeBlockID,
+              let buffer = emulator.activeBlockBuffer,
+              let idx = blocks.firstIndex(where: { $0.id == activeID }) else {
+            return
+        }
+        blocks[idx].renderedLines = buffer.renderedLines()
+        blocks[idx].plainText = buffer.plainText()
+        blocks[idx].truncatedLineCount = buffer.truncatedLineCount
+    }
+
+    private func cleanupTempDir() {
+        if let dir = tempConfigDir {
+            try? FileManager.default.removeItem(at: dir)
+            tempConfigDir = nil
+        }
+    }
+
+    // MARK: - Shell Integration Bootstrap & Helpers
+
+    private static func resolveShellPath() -> String {
+        if let envShell = ProcessInfo.processInfo.environment["SHELL"],
+           !envShell.isEmpty,
+           FileManager.default.isExecutableFile(atPath: envShell) {
+            return envShell
+        }
+        if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {
+            return "/bin/zsh"
+        }
+        return "/bin/bash"
+    }
+
+    private static func createZshIntegrationDirectory() -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("facet-zdotdir-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+            let zshenv = """
+            if [[ -f "${FACET_ORIG_ZDOTDIR:-$HOME}/.zshenv" ]]; then
+                source "${FACET_ORIG_ZDOTDIR:-$HOME}/.zshenv"
+            fi
+            """
+            let zprofile = """
+            if [[ -f "${FACET_ORIG_ZDOTDIR:-$HOME}/.zprofile" ]]; then
+                source "${FACET_ORIG_ZDOTDIR:-$HOME}/.zprofile"
+            fi
+            """
+            let zshrc = """
+            export ZDOTDIR="${FACET_ORIG_ZDOTDIR:-$HOME}"
+            if [[ -f "${ZDOTDIR}/.zshrc" ]]; then
+                source "${ZDOTDIR}/.zshrc"
+            fi
+            unsetopt zle prompt_sp prompt_cr 2>/dev/null
+            PROMPT=""
+            RPROMPT=""
+            PS1=""
+            RPS1=""
+            PROMPT2=""
+            SPROMPT=""
+            precmd_functions=()
+            preexec_functions=()
+            __facet_preexec() {
+                stty echo 2>/dev/null
+                printf '\\033]633;C\\007'
+            }
+            __facet_precmd() {
+                local __facet_ec=$?
+                stty -echo 2>/dev/null
+                printf '\\033]633;D;%d\\007\\033]633;P;Cwd=%s\\007\\033]633;A\\007' "$__facet_ec" "$PWD"
+            }
+            preexec_functions=(__facet_preexec)
+            precmd_functions=(__facet_precmd)
+            """
+            let zlogin = """
+            if [[ -f "${FACET_ORIG_ZDOTDIR:-$HOME}/.zlogin" ]]; then
+                source "${FACET_ORIG_ZDOTDIR:-$HOME}/.zlogin"
+            fi
+            """
+
+            try zshenv.write(to: dir.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+            try zprofile.write(to: dir.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
+            try zshrc.write(to: dir.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+            try zlogin.write(to: dir.appendingPathComponent(".zlogin"), atomically: true, encoding: .utf8)
+            return dir
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            return nil
+        }
+    }
+
+    private static func createBashIntegrationDirectory() -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("facet-bashrc-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let bashrc = """
+            if [ -f /etc/profile ]; then source /etc/profile; fi
+            if [ -f "$HOME/.bash_profile" ]; then source "$HOME/.bash_profile"; fi
+            if [ -f "$HOME/.bashrc" ]; then source "$HOME/.bashrc"; fi
+            PS1=""
+            PS2=""
+            __facet_running=0
+            __facet_preexec() {
+                if [ "$__facet_running" = "0" ] && [ "$BASH_COMMAND" != "__facet_precmd" ]; then
+                    __facet_running=1
+                    stty echo 2>/dev/null
+                    printf '\\033]633;C\\007'
+                fi
+            }
+            __facet_precmd() {
+                local __facet_ec=$?
+                __facet_running=0
+                stty -echo 2>/dev/null
+                printf '\\033]633;D;%d\\007\\033]633;P;Cwd=%s\\007\\033]633;A\\007' "$__facet_ec" "$PWD"
+            }
+            trap '__facet_preexec' DEBUG
+            PROMPT_COMMAND="__facet_precmd"
+            """
+            try bashrc.write(to: dir.appendingPathComponent("facet.bashrc"), atomically: true, encoding: .utf8)
+            return dir
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            return nil
+        }
+    }
+
+    private static func detectGitBranch(in directory: String) -> String? {
+        var url = URL(fileURLWithPath: directory)
+        let fm = FileManager.default
+        for _ in 0..<12 {
+            let dotGit = url.appendingPathComponent(".git")
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dotGit.path, isDirectory: &isDir) {
+                let headURL: URL
+                if isDir.boolValue {
+                    headURL = dotGit.appendingPathComponent("HEAD")
+                } else if let pointer = try? String(contentsOf: dotGit, encoding: .utf8),
+                          pointer.hasPrefix("gitdir:") {
+                    let rawPath = pointer.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let gitDirURL = rawPath.hasPrefix("/")
+                        ? URL(fileURLWithPath: rawPath)
+                        : url.appendingPathComponent(rawPath)
+                    headURL = gitDirURL.appendingPathComponent("HEAD")
+                } else {
+                    return nil
+                }
+                if let head = try? String(contentsOf: headURL, encoding: .utf8)
+                    .trimmingCharacters(in: .whitespacesAndNewlines) {
+                    if head.hasPrefix("ref: refs/heads/") {
+                        return String(head.dropFirst("ref: refs/heads/".count))
+                    }
+                    return String(head.prefix(7))
+                }
+                return nil
+            }
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            url = parent
+        }
+        return nil
+    }
+
+    private func commonPrefix(_ a: String, _ b: String) -> String {
+        var result = ""
+        for (ca, cb) in zip(a, b) {
+            if ca == cb {
+                result.append(ca)
+            } else {
+                break
+            }
+        }
+        return result
+    }
+
+    private static func withCStringArray<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R) -> R {
+        var ptrs: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        ptrs.append(nil)
+        defer {
+            for p in ptrs where p != nil {
+                free(p)
+            }
+        }
+        return ptrs.withUnsafeBufferPointer { buf in
+            body(buf.baseAddress!)
+        }
+    }
+}

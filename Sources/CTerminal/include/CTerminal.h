@@ -6,8 +6,8 @@
 /// Returns 0 on success and populates `outMasterFD` and `outChildPID`; returns -1 on error.
 int32_t facet_pty_spawn(
     const char * _Nonnull shellPath,
-    char * const _Nonnull * _Nonnull argv,
-    char * const _Nonnull * _Nonnull envp,
+    char * _Nullable const * _Nonnull argv,
+    char * _Nullable const * _Nonnull envp,
     const char * _Nonnull cwd,
     uint16_t cols,
     uint16_t rows,
