@@ -53,7 +53,7 @@ struct LauncherSettingsPane: View {
             } header: {
                 Text("動作確認")
             } footer: {
-                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード、k / m でメモへ即切替できます。")
+                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード、k / m / n でメモへ即切替できます。")
             }
 
             Section {

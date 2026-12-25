@@ -23,7 +23,7 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
     /// Parses raw search input while respecting an explicit tab override.
     /// - Leading space `" "`, `"'"`, or `"f "` enters File Search mode (Alfred-style).
     /// - Leading `"cb "` or `"clip "` enters Clipboard History mode.
-    /// - Leading `"k "` or `"m "` enters Quick Note mode.
+    /// - Leading `"k "`, `"m "`, or `"n "` enters Quick Note mode.
     public static func parse(_ raw: String, forcedMode: LauncherSearchMode? = nil) -> ParsedLauncherQuery {
         if let forcedMode, forcedMode != .all {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -51,7 +51,7 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
             let rest = lower == "clip" ? "" : String(raw.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             return ParsedLauncherQuery(mode: .clipboard, term: rest, explicitPrefix: true)
         }
-        if lower.hasPrefix("k ") || lower.hasPrefix("m ") {
+        if lower.hasPrefix("k ") || lower.hasPrefix("m ") || lower.hasPrefix("n ") {
             let rest = String(raw.dropFirst(2))
             return ParsedLauncherQuery(mode: .note, term: rest, explicitPrefix: true)
         }
