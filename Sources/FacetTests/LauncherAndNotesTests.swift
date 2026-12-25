@@ -84,11 +84,67 @@ func runLauncherAndNotesTests() throws {
         check(LauncherPathUtilities.abbreviatePath("/Users/alice/Documents", homeDirectory: "/Users/alice") == "~/Documents", "abbreviatePath collapses home directory prefix")
         check(LauncherPathUtilities.abbreviatePath("/Users/alice", homeDirectory: "/Users/alice") == "~", "abbreviatePath collapses exact home directory")
         check(SpotlightQueryHelper.escapeQueryLiteral("foo*bar'baz\"") == #"foo\*bar\'baz\""#, "escapeQueryLiteral escapes Spotlight wildcards and quotes")
+        check(SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/repo/dev/arch/dist/Arch.app/Contents/MacOS/Arch"), "isExcludedSpotlightPath skips files inside .app bundles")
+        check(SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/.Trash/old.txt"), "isExcludedSpotlightPath skips Trash entries")
+        check(!SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/repo/dev/arch/dist/Arch.app"), "isExcludedSpotlightPath keeps top-level .app bundles")
         check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/node_modules/pkg/index.js"), "isNoisyPath filters node_modules")
+        check(SpotlightQueryHelper.isNoisyPath("/Users/alice/repo/dev/arch-android/app/build/intermediates/project_dex_archive/debug/ArchIconsKt.dex"), "isNoisyPath flags Gradle intermediate artifacts")
+        check(SpotlightQueryHelper.noisePenalty(forPath: "/Users/alice/repo/dev/arch/dist/Arch.app") == 0, "noisePenalty keeps dist/ bundles unpenalized")
+        check(SpotlightQueryHelper.noisePenalty(forPath: "/Users/alice/repo/dev/_archived/old/arch.md") < 0 && SpotlightQueryHelper.noisePenalty(forPath: "/Users/alice/repo/dev/_archived") == 0, "noisePenalty gently demotes items inside _archived/ without penalizing _archived itself")
         check(!SpotlightQueryHelper.isNoisyPath("/Users/alice/Documents/notes.md"), "isNoisyPath keeps normal user paths")
+        check(SpotlightQueryHelper.appPathPenalty(forPath: "/Users/alice/repo/dev/arch/dist/Arch.app") == 0, "appPathPenalty keeps dist/*.app unpenalized")
+        check(SpotlightQueryHelper.appPathPenalty(forPath: "/Users/alice/repo/dev/foo/.build/debug/Foo.app") < 0, "appPathPenalty demotes intermediate .build/*.app")
         let exactRank = SpotlightQueryHelper.rankFileHit(name: "README.md", path: "/Users/alice/README.md", isDirectory: false, lowerTerm: "readme.md")
         let deepRank = SpotlightQueryHelper.rankFileHit(name: "my_readme.md", path: "/Users/alice/a/b/c/d/my_readme.md", isDirectory: false, lowerTerm: "readme.md")
         check(exactRank > deepRank, "rankFileHit prefers exact & shallow matches")
+        let projectFolderRank = SpotlightQueryHelper.rankFileHit(
+            name: "arch",
+            path: "/Users/alice/repo/dev/arch",
+            isDirectory: true,
+            lowerTerm: "arch",
+            lastUsedDate: t0.addingTimeInterval(-86_400 * 5),
+            frecencyBonus: 0,
+            now: t0
+        )
+        let gradleArtifactRank = SpotlightQueryHelper.rankFileHit(
+            name: "archproto",
+            path: "/Users/alice/repo/dev/arch-android/app/build/tmp/kotlin-classes/debug/ai/muse/archproto",
+            isDirectory: true,
+            lowerTerm: "arch",
+            lastUsedDate: t0,
+            frecencyBonus: 0,
+            now: t0
+        )
+        check(projectFolderRank > gradleArtifactRank + 800, "rankFileHit strongly prefers project folder ~/repo/dev/arch over Gradle build artifacts")
+        let recentFileRank = SpotlightQueryHelper.rankFileHit(
+            name: "arch-notes.md",
+            path: "/Users/alice/Documents/arch-notes.md",
+            isDirectory: false,
+            lowerTerm: "arch",
+            lastUsedDate: t0.addingTimeInterval(-300),
+            frecencyBonus: 0,
+            now: t0
+        )
+        let staleFileRank = SpotlightQueryHelper.rankFileHit(
+            name: "arch-notes.md",
+            path: "/Users/alice/Documents/arch-notes.md",
+            isDirectory: false,
+            lowerTerm: "arch",
+            lastUsedDate: nil,
+            frecencyBonus: 0,
+            now: t0
+        )
+        check(recentFileRank > staleFileRank, "rankFileHit boosts recently used Spotlight items via lastUsedDate")
+        let latchedFileRank = SpotlightQueryHelper.rankFileHit(
+            name: "arch-notes.md",
+            path: "/Users/alice/Documents/arch-notes.md",
+            isDirectory: false,
+            lowerTerm: "arch",
+            lastUsedDate: nil,
+            frecencyBonus: 900,
+            now: t0
+        )
+        check(latchedFileRank > recentFileRank, "rankFileHit incorporates Alfred-style frecency/query-latch bonuses")
     }
 
     // 9. NotesCore: hashtag parser, backward-compatible snapshot decoding, archive/trash/label scopes, NotesDocument
