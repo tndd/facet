@@ -146,6 +146,63 @@ func runLauncherAndNotesTests() throws {
             now: t0
         )
         check(latchedFileRank > recentFileRank, "rankFileHit incorporates Alfred-style frecency/query-latch bonuses")
+
+        // Multi-token path-hierarchy (`dev arch` -> `**/dev/**/arch`) & multi-word filename (`mac pass`) matching
+        let devArchTokens = SpotlightQueryHelper.parseFileSearchTokens("  dev   arch ")
+        check(devArchTokens == ["dev", "arch"], "parseFileSearchTokens splits and lowercases whitespace-delimited tokens")
+        let directDevArch = SpotlightQueryHelper.rankFileHitIfMatching(
+            name: "arch",
+            path: "/Users/alice/repo/dev/arch",
+            isDirectory: true,
+            tokens: devArchTokens,
+            now: t0
+        )
+        let nestedDevArch = SpotlightQueryHelper.rankFileHitIfMatching(
+            name: "Arch",
+            path: "/Users/alice/repo/dev/arch/Sources/Arch",
+            isDirectory: true,
+            tokens: devArchTokens,
+            now: t0
+        )
+        let nonDevArch = SpotlightQueryHelper.rankFileHitIfMatching(
+            name: "Arch",
+            path: "/Users/alice/probe/Sources/Arch",
+            isDirectory: true,
+            tokens: devArchTokens,
+            now: t0
+        )
+        let reversedOrder = SpotlightQueryHelper.rankFileHitIfMatching(
+            name: "arch",
+            path: "/Users/alice/dev/repo/arch",
+            isDirectory: true,
+            tokens: ["repo", "dev", "arch"],
+            now: t0
+        )
+        let forwardOrder = SpotlightQueryHelper.rankFileHitIfMatching(
+            name: "arch",
+            path: "/Users/alice/repo/dev/arch",
+            isDirectory: true,
+            tokens: ["repo", "dev", "arch"],
+            now: t0
+        )
+        check(directDevArch != nil && nestedDevArch != nil && directDevArch! > nestedDevArch!, "Multi-token path search prefers direct parent match ~/repo/dev/arch over deeper nested matches")
+        check(nonDevArch == nil, "Multi-token path search rejects matches without required parent segment")
+        check(forwardOrder != nil && reversedOrder == nil, "Multi-token path search enforces segment order (**/repo/**/dev/**/arch)")
+        let multiWordName = SpotlightQueryHelper.rankFileHitIfMatching(
+            name: "Mac Passthrough.app",
+            path: "/Users/alice/Downloads/Mac Passthrough.app",
+            isDirectory: false,
+            tokens: ["mac", "pass"],
+            now: t0
+        )
+        check(multiWordName != nil, "Multi-token search still matches multi-word filenames like 'mac pass'")
+
+        let fileFrec = FrecencyStore()
+        fileFrec.recordUse(id: "app:/Applications/Safari.app", query: "saf", now: t0)
+        fileFrec.recordUse(id: "file:/Users/alice/repo/dev/old", query: "old", now: t0.addingTimeInterval(-60))
+        fileFrec.recordUse(id: "file:/Users/alice/repo/dev/arch", query: "dev arch", now: t0.addingTimeInterval(60))
+        let knownFiles = fileFrec.knownFilePaths()
+        check(knownFiles.map(\.path) == ["/Users/alice/repo/dev/arch", "/Users/alice/repo/dev/old"], "knownFilePaths returns file entries newest-first while excluding apps")
     }
 
     // 9. NotesCore: hashtag parser, backward-compatible snapshot decoding, archive/trash/label scopes, NotesDocument
