@@ -66,7 +66,7 @@ enum LauncherResultKind: Identifiable {
             case .application:    return nil
             case .systemSetting:  return "設定"
             }
-        case .file(let hit):      return hit.isDirectory ? "フォルダ" : "ドキュメント"
+        case .file(let hit):      return hit.isApplication ? "アプリ" : (hit.isDirectory ? "フォルダ" : "ドキュメント")
         case .clipboard:          return nil
         case .command:            return "Facet"
         }
@@ -236,7 +236,7 @@ final class LauncherViewModel: ObservableObject {
 
     func prepareForOpen(initialMode: LauncherSearchMode) {
         clipboardMonitor.checkNow()
-        fileSearch.cancel()
+        fileSearch.cancelAll()
         cachedFileHits = []
         lastFileQueryTerm = ""
         isSearchingFiles = false
@@ -250,7 +250,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func cleanupOnClose() {
-        fileSearch.cancel()
+        fileSearch.cancelAll()
         isSearchingFiles = false
         isCommandHeld = false
         frecency.flush()
@@ -259,7 +259,7 @@ final class LauncherViewModel: ObservableObject {
     func cycleTab() {
         switch activeTab {
         case .all, .files:
-            fileSearch.cancel()
+            fileSearch.cancelAll()
             cachedFileHits = []
             lastFileQueryTerm = ""
             isSearchingFiles = false
@@ -278,7 +278,7 @@ final class LauncherViewModel: ObservableObject {
 
     /// Exits Files / Clipboard / Note sub-mode and returns cleanly to the main All launcher mode.
     func returnToAllMode() {
-        fileSearch.cancel()
+        fileSearch.cancelAll()
         cachedFileHits = []
         lastFileQueryTerm = ""
         isSearchingFiles = false
@@ -390,22 +390,23 @@ final class LauncherViewModel: ObservableObject {
 
         switch parsed.mode {
         case .note:
-            fileSearch.cancel()
+            fileSearch.cancelAll()
             isSearchingFiles = false
             results = []
             selectedIndex = 0
             return
 
         case .clipboard:
-            fileSearch.cancel()
+            fileSearch.cancelAll()
             isSearchingFiles = false
             let hits = clipboardMonitor.store.search(query: parsed.term)
             results = hits.map { .clipboard($0) }
             clampSelection()
 
         case .files:
+            fileSearch.cancelAppSearch()
             let term = parsed.term
-            let fileLimit = max(maxVisibleResults, 8)
+            let candidatePoolLimit = max(maxVisibleResults * 4, 40)
             if term.count < 2 {
                 fileSearch.cancel()
                 cachedFileHits = []
@@ -415,34 +416,39 @@ final class LauncherViewModel: ObservableObject {
                 selectedIndex = 0
             } else {
                 if term == lastFileQueryTerm {
-                    results = Array(cachedFileHits.prefix(maxVisibleResults).map { .file($0) })
+                    results = rankFileHits(cachedFileHits, term: term)
                 } else {
                     // Instant 0ms local refinement while Spotlight refreshes in the background
                     if let cached = fileSearch.cachedResults(for: term) {
                         cachedFileHits = cached
                         lastFileQueryTerm = term
                         isSearchingFiles = false
-                        results = Array(cached.prefix(maxVisibleResults).map { .file($0) })
+                        results = rankFileHits(cached, term: term)
                     } else {
                         if !lastFileQueryTerm.isEmpty && term.lowercased().hasPrefix(lastFileQueryTerm.lowercased()) {
                             let lower = term.lowercased()
                             let narrowed = cachedFileHits.filter { $0.name.lowercased().contains(lower) }
                             if !narrowed.isEmpty {
-                                results = Array(narrowed.prefix(maxVisibleResults).map { .file($0) })
+                                results = rankFileHits(narrowed, term: term)
                             }
                         }
-                        triggerSpotlightSearch(term: term, limit: fileLimit)
+                        triggerSpotlightSearch(term: term, limit: candidatePoolLimit)
                     }
                 }
                 clampSelection()
             }
 
         case .all:
-            // Normal search stays strictly in-memory (apps, system settings, Facet commands) —
-            // files are only searched explicitly in File mode (Space / ' / f ).
+            // Instant 0ms in-memory matching (standard apps, session-cached custom apps, settings, commands),
+            // augmented asynchronously by an on-demand Spotlight `.app` lane for custom bundles like `dist/*.app`.
             fileSearch.cancel()
             isSearchingFiles = false
             results = matchAppsAndCommands(term: parsed.term)
+            if parsed.term.count >= 2 {
+                triggerSpotlightAppSearch(term: parsed.term)
+            } else {
+                fileSearch.cancelAppSearch()
+            }
             clampSelection()
         }
     }
@@ -458,15 +464,58 @@ final class LauncherViewModel: ObservableObject {
                 self.cachedFileHits = hits
                 self.lastFileQueryTerm = term
                 self.isSearchingFiles = false
-                self.results = Array(hits.prefix(self.maxVisibleResults).map { .file($0) })
+                self.results = self.rankFileHits(hits, term: term)
                 self.clampSelection()
             }
         }
     }
 
+    private func triggerSpotlightAppSearch(term: String) {
+        let expectedQuery = query
+        let expectedTab = activeTab
+        fileSearch.searchApplications(term: term, debounceMs: 25) { [weak self] didDiscoverNew in
+            guard didDiscoverNew else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.query == expectedQuery, self.activeTab == expectedTab, self.effectiveMode == .all else { return }
+                self.results = self.matchAppsAndCommands(term: term)
+                self.clampSelection()
+            }
+        }
+    }
+
+    private func rankFileHits(_ hits: [SpotlightFileHit], term: String) -> [LauncherResultKind] {
+        let lowerTerm = term.lowercased()
+        let now = Date()
+        var scored: [(hit: SpotlightFileHit, score: Int)] = []
+        scored.reserveCapacity(hits.count)
+
+        for hit in hits {
+            let frecBonus = frecency.bonus(for: hit.id, query: term, now: now)
+            let score = SpotlightQueryHelper.rankFileHit(
+                name: hit.name,
+                path: hit.path,
+                isDirectory: hit.isDirectory,
+                lowerTerm: lowerTerm,
+                lastUsedDate: hit.lastUsedDate,
+                frecencyBonus: frecBonus,
+                now: now
+            )
+            scored.append((hit, score))
+        }
+
+        scored.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.hit.name.localizedCaseInsensitiveCompare(rhs.hit.name) == .orderedAscending
+        }
+
+        return Array(scored.prefix(maxVisibleResults).map { .file($0.hit) })
+    }
+
     private func matchAppsAndCommands(term: String) -> [LauncherResultKind] {
         let now = Date()
-        let apps = appIndex.snapshot()
+        let standardApps = appIndex.snapshot()
+        let discoveredApps = fileSearch.cachedDiscoveredApps()
 
         if term.isEmpty {
             // Keep launcher minimal until the user actually types a query
@@ -475,17 +524,33 @@ final class LauncherViewModel: ObservableObject {
 
         var scored: [(item: LauncherResultKind, score: Int)] = []
         scored.reserveCapacity(16)
+        var seenAppPaths = Set<String>()
 
-        for app in apps {
+        func scoreApp(_ app: IndexedApp) {
+            if case .application = app.kind {
+                guard seenAppPaths.insert(app.path).inserted else { return }
+            }
             if let s = FuzzyMatcher.bestScore(query: term, candidates: app.searchCandidates) {
                 let kindBonus: Int
+                let pathPenalty: Int
                 switch app.kind {
-                case .application:   kindBonus = 120
-                case .systemSetting: kindBonus = 0
+                case .application:
+                    kindBonus = 120
+                    pathPenalty = SpotlightQueryHelper.appPathPenalty(forPath: app.path)
+                case .systemSetting:
+                    kindBonus = 0
+                    pathPenalty = 0
                 }
-                let total = s + kindBonus + frecency.bonus(for: app.id, query: term, now: now)
+                let total = s + kindBonus + pathPenalty + frecency.bonus(for: app.id, query: term, now: now)
                 scored.append((.app(app), total))
             }
+        }
+
+        for app in standardApps {
+            scoreApp(app)
+        }
+        for app in discoveredApps {
+            scoreApp(app)
         }
 
         for cmd in Self.builtInCommands {

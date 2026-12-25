@@ -305,6 +305,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             }
 
         case .file(let hit):
+            let parsedTerm = ParsedLauncherQuery.parse(
+                viewModel.query,
+                forcedMode: viewModel.activeTab == .all ? nil : viewModel.activeTab
+            ).term
+            viewModel.frecency.recordUse(id: hit.id, query: parsedTerm)
             hide(restoreFocus: false)
             let url = URL(fileURLWithPath: hit.path)
             if alternate {
