@@ -109,6 +109,7 @@ final class AppState: ObservableObject {
     private let powerQueue = DispatchQueue(label: "facet.power.serial", qos: .utility)
     private nonisolated let systemPower = SystemPower()
     private nonisolated let protectionSwitch: ProtectionSwitch
+    private let clamshellMonitor = ClamshellMonitor()
     private var monitorTimer: Timer?
     private var monitorInterval: TimeInterval = 0
     private var powerTimer: Timer?
@@ -376,6 +377,7 @@ final class AppState: ObservableObject {
         monitorTimer = nil
         powerTimer?.invalidate()
         powerTimer = nil
+        clamshellMonitor.stop()
         batteryHistory.flush()
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
@@ -463,7 +465,7 @@ final class AppState: ObservableObject {
         guard force || now.timeIntervalSince(lastHelperCheckDate) >= 60.0 else { return }
         lastHelperCheckDate = now
         powerQueue.async { [weak self] in
-            let available = PowerHelper.availablePath() != nil
+            let available = PowerHelper.availablePath(force: force) != nil
             DispatchQueue.main.async {
                 self?.helperAvailable = available
             }
@@ -556,16 +558,23 @@ final class AppState: ObservableObject {
         guard !isStaging && antiSleepState.enabled else {
             powerTimer?.invalidate()
             powerTimer = nil
+            clamshellMonitor.stop()
             return
         }
-        guard powerTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.reconcileAntiSleep()
+        if powerTimer == nil {
+            // IORegistry reads + ClamshellMonitor handle lid transitions immediately;
+            // keep only a relaxed 30s safety check to self-heal external pmset changes.
+            let timer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.reconcileAntiSleep()
+                }
             }
+            timer.tolerance = 10.0
+            powerTimer = timer
         }
-        timer.tolerance = 1.5
-        powerTimer = timer
+        clamshellMonitor.start { [weak self] _ in
+            self?.reconcileAntiSleep()
+        }
     }
 
     private func updateForceTouchLiveGate() {
@@ -802,7 +811,7 @@ final class AppState: ObservableObject {
         powerQueue.async { [weak self] in
             guard let self else { return }
             let state = self.protectionSwitch.setEnabled(enabled)
-            let helperOK = PowerHelper.availablePath() != nil
+            let helperOK = PowerHelper.availablePath(force: false) != nil
             DispatchQueue.main.async {
                 self.antiSleepState = state
                 self.helperAvailable = helperOK
@@ -819,6 +828,7 @@ final class AppState: ObservableObject {
             guard self.protectionSwitch.enabled else { return }
             let state = self.protectionSwitch.reconcile()
             DispatchQueue.main.async {
+                guard state != self.antiSleepState else { return }
                 self.antiSleepState = state
                 self.onStatusVisualsChanged?()
             }
