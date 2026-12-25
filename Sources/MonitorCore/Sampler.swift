@@ -13,7 +13,7 @@ public final class Sampler {
         self.cachedChipName = Self.readChipName()
     }
 
-    public func sample() -> Snapshot {
+    public func sample(includeBattery: Bool = true) -> Snapshot {
         var out = Snapshot()
         out.chipName = cachedChipName
 
@@ -50,7 +50,9 @@ public final class Sampler {
         }
 
         out.gpu = Self.gpuUsage()
-        out.battery = Self.battery()
+        if includeBattery {
+            out.battery = Self.battery()
+        }
         return out
     }
 

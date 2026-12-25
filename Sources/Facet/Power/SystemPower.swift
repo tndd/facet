@@ -42,6 +42,10 @@ enum ShellCommand {
 enum PowerHelper {
     static let ownPath = "/Library/PrivilegedHelperTools/anti-sleep-pmset"
     static let legacyPath = "/Library/PrivilegedHelperTools/capsomnia-pmset"
+    private static let cacheLock = NSLock()
+    private static var cachedPath: String?
+    private static var lastChecked: Date = .distantPast
+    private static let cacheTTL: TimeInterval = 60.0
 
     static func isTrusted(_ path: String) -> Bool {
         guard [ownPath, legacyPath].contains(path),
@@ -52,11 +56,29 @@ enum PowerHelper {
         return permissions & 0o022 == 0 && FileManager.default.isExecutableFile(atPath: path)
     }
 
-    static func availablePath() -> String? {
-        for path in [ownPath, legacyPath] where isTrusted(path) {
-            if ShellCommand.run("/usr/bin/sudo", ["-n", "-l", path, "on"]).status == 0 { return path }
+    static func availablePath(force: Bool = false) -> String? {
+        cacheLock.lock()
+        let now = Date()
+        if !force && now.timeIntervalSince(lastChecked) < cacheTTL {
+            let result = cachedPath
+            cacheLock.unlock()
+            return result
         }
-        return nil
+        cacheLock.unlock()
+
+        var found: String?
+        for path in [ownPath, legacyPath] where isTrusted(path) {
+            if ShellCommand.run("/usr/bin/sudo", ["-n", "-l", path, "on"]).status == 0 {
+                found = path
+                break
+            }
+        }
+
+        cacheLock.lock()
+        cachedPath = found
+        lastChecked = Date()
+        cacheLock.unlock()
+        return found
     }
 
     static func run(_ path: String, disabled: Bool) -> Bool {
@@ -129,7 +151,17 @@ final class SystemPower: PowerBackend {
 
     func readSleepDisabled() -> Bool? { Self.sleepDisabled() }
 
+    static func readRootDomainBool(_ key: String) -> Bool? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        return IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
+    }
+
     static func sleepDisabled() -> Bool? {
+        if let direct = readRootDomainBool("SleepDisabled") {
+            return direct
+        }
         let r = ShellCommand.run("/usr/bin/pmset", ["-g"])
         return r.status == 0 ? SleepSettingParser.parse(r.output) : nil
     }
@@ -187,13 +219,66 @@ final class SystemPower: PowerBackend {
     }
 
     func lidIsClosed() -> Bool? {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard service != 0 else { return nil }
-        defer { IOObjectRelease(service) }
-        return IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
+        Self.readRootDomainBool("AppleClamshellState")
     }
 
     func turnDisplaysOff() -> Bool {
         ShellCommand.run("/usr/bin/pmset", ["displaysleepnow"]).status == 0
+    }
+}
+
+/// Event-driven clamshell (lid open/close) observer using `IOPMrootDomain` IORegistry notifications.
+/// Eliminates high-frequency polling when Anti-Sleep protection is enabled.
+final class ClamshellMonitor {
+    private var notifyPort: IONotificationPortRef?
+    private var notification: io_object_t = 0
+    private var lastClosed: Bool?
+    private var onChange: ((Bool) -> Void)?
+
+    func start(onChange: @escaping (Bool) -> Void) {
+        stop()
+        self.onChange = onChange
+        self.lastClosed = SystemPower.readRootDomainBool("AppleClamshellState")
+
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != 0 else { return }
+        defer { IOObjectRelease(service) }
+
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        notifyPort = port
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let callback: IOServiceInterestCallback = { refcon, service, _, _ in
+            guard let refcon else { return }
+            let monitor = Unmanaged<ClamshellMonitor>.fromOpaque(refcon).takeUnretainedValue()
+            let closed = IORegistryEntryCreateCFProperty(
+                service,
+                "AppleClamshellState" as CFString,
+                kCFAllocatorDefault,
+                0
+            )?.takeRetainedValue() as? Bool
+            guard let closed, closed != monitor.lastClosed else { return }
+            monitor.lastClosed = closed
+            monitor.onChange?(closed)
+        }
+        IOServiceAddInterestNotification(port, service, kIOGeneralInterest, callback, refcon, &notification)
+    }
+
+    func stop() {
+        if notification != 0 {
+            IOObjectRelease(notification)
+            notification = 0
+        }
+        if let notifyPort {
+            IONotificationPortDestroy(notifyPort)
+            self.notifyPort = nil
+        }
+        onChange = nil
+        lastClosed = nil
+    }
+
+    deinit {
+        stop()
     }
 }

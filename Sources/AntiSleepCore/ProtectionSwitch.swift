@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ProtectionSwitchState: Sendable {
+public struct ProtectionSwitchState: Equatable, Sendable {
     public let enabled: Bool
     public let protection: ProtectionStatus?
     public let restoreFailed: Bool

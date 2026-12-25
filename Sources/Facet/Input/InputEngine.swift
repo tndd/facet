@@ -23,7 +23,9 @@ final class InputEngine {
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var tapCapturesMouseMoved = false
+    private var mouseMoveTap: CFMachPort?
+    private var mouseMoveRunLoopSource: CFRunLoopSource?
+    private var mouseMoveTapEnabled = false
     private var bypassForDrawer = false
     private var captureHandler: ((UInt16) -> Void)?
     private var frontmostBundleID: String?
@@ -47,9 +49,8 @@ final class InputEngine {
         lock.unlock()
         functionKeyMapper.apply(config: config)
         let wantsMouseMoved = config.windowControl.moveEnabled || config.windowControl.resizeEnabled
-        if eventTap != nil && wantsMouseMoved != tapCapturesMouseMoved {
-            stop()
-            _ = start()
+        if !wantsMouseMoved {
+            setMouseMoveTapEnabled(false)
         }
     }
 
@@ -58,6 +59,7 @@ final class InputEngine {
         bypassForDrawer = bypassing
         lock.unlock()
         if bypassing {
+            setMouseMoveTapEnabled(false)
             if Thread.isMainThread {
                 eikana.cancelCurrentTap()
                 hoverDrag.reset()
@@ -92,14 +94,13 @@ final class InputEngine {
         if eventTap != nil { return true }
         guard AXIsProcessTrusted() else { return false }
 
-        let wantsMouseMoved = currentConfig.windowControl.moveEnabled || currentConfig.windowControl.resizeEnabled
+        // Keep mouseMoved OUT of the primary defaultTap mask so normal 120Hz+ cursor motion
+        // never wakes Facet. A dedicated listen-only mouseMoved tap is enabled ONLY while
+        // the configured move/resize modifier is actively held.
         var mask: CGEventMask = 0
         mask |= (1 << CGEventType.flagsChanged.rawValue)
         mask |= (1 << CGEventType.keyDown.rawValue)
         mask |= (1 << CGEventType.keyUp.rawValue)
-        if wantsMouseMoved {
-            mask |= (1 << CGEventType.mouseMoved.rawValue)
-        }
         mask |= (1 << CGEventType.leftMouseDown.rawValue)
         mask |= (1 << CGEventType.leftMouseDragged.rawValue)
         mask |= (1 << CGEventType.leftMouseUp.rawValue)
@@ -126,7 +127,30 @@ final class InputEngine {
 
         guard let tap else { return false }
         eventTap = tap
-        tapCapturesMouseMoved = wantsMouseMoved
+
+        // Prepare disabled listen-only mouseMoved tap lazily for zero-cost idle cursor movement.
+        let moveMask: CGEventMask = (1 << CGEventType.mouseMoved.rawValue)
+        let moveCallback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let engine = Unmanaged<InputEngine>.fromOpaque(userInfo).takeUnretainedValue()
+            return engine.handleMouseMovedEvent(type: type, event: event)
+        }
+        if let moveTap = CGEvent.tapCreate(
+            tap: .cghidEventTap, place: .headInsertEventTap, options: .listenOnly,
+            eventsOfInterest: moveMask, callback: moveCallback, userInfo: context
+        ) ?? CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+            eventsOfInterest: moveMask, callback: moveCallback, userInfo: context
+        ) {
+            mouseMoveTap = moveTap
+            let moveSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, moveTap, 0)
+            mouseMoveRunLoopSource = moveSource
+            if let moveSource {
+                CFRunLoopAddSource(CFRunLoopGetMain(), moveSource, .commonModes)
+            }
+            CGEvent.tapEnable(tap: moveTap, enable: false)
+            mouseMoveTapEnabled = false
+        }
 
         // Track frontmost app via notification (O(1) cached read in CGEventTap, zero per-event IPC)
         updateFrontmostApp(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
@@ -151,6 +175,16 @@ final class InputEngine {
     }
 
     func stop() {
+        if let moveTap = mouseMoveTap {
+            CGEvent.tapEnable(tap: moveTap, enable: false)
+            CFMachPortInvalidate(moveTap)
+            mouseMoveTap = nil
+        }
+        if let moveSource = mouseMoveRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), moveSource, .commonModes)
+            mouseMoveRunLoopSource = nil
+        }
+        mouseMoveTapEnabled = false
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -168,6 +202,46 @@ final class InputEngine {
         functionKeyMapper.resetSync()
     }
 
+    private func setMouseMoveTapEnabled(_ enable: Bool) {
+        lock.lock()
+        guard let moveTap = mouseMoveTap, mouseMoveTapEnabled != enable else {
+            lock.unlock()
+            return
+        }
+        mouseMoveTapEnabled = enable
+        lock.unlock()
+        CGEvent.tapEnable(tap: moveTap, enable: enable)
+    }
+
+    private func handleMouseMovedEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let moveTap = mouseMoveTap, mouseMoveTapEnabled {
+                CGEvent.tapEnable(tap: moveTap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        guard type == .mouseMoved else { return Unmanaged.passUnretained(event) }
+
+        lock.lock()
+        let bypassing = bypassForDrawer
+        let cfg = config
+        lock.unlock()
+
+        if bypassing {
+            setMouseMoveTapEnabled(false)
+            return Unmanaged.passUnretained(event)
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if hoverDrag.handleMouseMoved(cursor: event.location, flags: event.flags, config: cfg.windowControl, now: now) {
+            eikana.cancelCurrentTap()
+        }
+        if hoverDrag.isIdle {
+            setMouseMoveTapEnabled(false)
+        }
+        return Unmanaged.passUnretained(event)
+    }
+
     // MARK: - Unified Event Dispatch (Runs on Main RunLoop)
 
     private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -178,14 +252,6 @@ final class InputEngine {
 
         if event.getIntegerValueField(.eventSourceUserData) == SystemActions.syntheticEventTag {
             return Unmanaged.passUnretained(event)
-        }
-
-        // Zero-allocation fast-path for 120Hz mouse moves when no modifier is held and no drag is active.
-        if type == .mouseMoved {
-            let activeMods = event.flags.intersection([.maskControl, .maskAlternate, .maskCommand, .maskShift])
-            if activeMods.isEmpty && hoverDrag.isIdle {
-                return Unmanaged.passUnretained(event)
-            }
         }
 
         lock.lock()
@@ -226,17 +292,16 @@ final class InputEngine {
         case .flagsChanged:
             handleFlagsChanged(event: event, config: cfg, frontmostBundleID: frontBundle, now: now)
             hoverDrag.updateIntent(for: event.flags, config: cfg.windowControl)
+            setMouseMoveTapEnabled(!hoverDrag.isIdle)
             return Unmanaged.passUnretained(event)
 
         case .mouseMoved:
-            if hoverDrag.handleMouseMoved(cursor: event.location, flags: event.flags, config: cfg.windowControl, now: now) {
-                eikana.cancelCurrentTap()
-            }
             return Unmanaged.passUnretained(event)
 
         case .keyDown:
             eikana.cancelCurrentTap()
             hoverDrag.suppressForKeyPress()
+            setMouseMoveTapEnabled(false)
             if handleKeyDown(event: event, config: cfg) {
                 return nil
             }

@@ -20,15 +20,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         setupMainMenuAndShortcuts()
 
         setupPopover()
-        state.onConfigChanged = { [weak self] cfg in
+        state.onConfigChanged = { [weak self] oldCfg, newCfg in
             guard let self else { return }
             if !self.state.isStaging {
-                self.state.inputEngine.update(config: cfg)
+                let inputChanged = oldCfg.windowControl != newCfg.windowControl
+                    || oldCfg.eikana != newCfg.eikana
+                    || oldCfg.scroll != newCfg.scroll
+                    || oldCfg.keyBindings != newCfg.keyBindings
+                    || oldCfg.remapTopRowWithoutFn != newCfg.remapTopRowWithoutFn
+                    || oldCfg.launcher.enabled != newCfg.launcher.enabled
+                    || oldCfg.launcher.hotkey != newCfg.launcher.hotkey
+                    || oldCfg.launcher.clipboardEnabled != newCfg.launcher.clipboardEnabled
+                    || oldCfg.launcher.clipboardHotkey != newCfg.launcher.clipboardHotkey
+                if inputChanged {
+                    self.state.inputEngine.update(config: newCfg)
+                }
             }
-            self.state.updateLauncherConfig(cfg.launcher)
-            self.state.forceTouchMonitor.update(config: cfg.forceTouch)
-            self.applyMenuBarMode()
-            self.state.updateSamplingCadence()
+            if oldCfg.launcher != newCfg.launcher {
+                self.state.updateLauncherConfig(newCfg.launcher, from: oldCfg.launcher)
+            }
+            if oldCfg.forceTouch != newCfg.forceTouch {
+                self.state.forceTouchMonitor.update(config: newCfg.forceTouch)
+            }
+            if oldCfg.menuBarMode != newCfg.menuBarMode {
+                self.applyMenuBarMode()
+                self.state.updateSamplingCadence()
+            }
         }
         state.onStatusVisualsChanged = { [weak self] in
             guard let self else { return }
@@ -388,8 +405,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
-        if (notification.object as? NSWindow) === settingsWindow {
-            state.setSettingsWindowVisible(true)
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            state.setSettingsWindowVisible(win.isVisible && win.occlusionState.contains(.visible))
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            let visible = win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+            state.setSettingsWindowVisible(visible)
         }
     }
 
