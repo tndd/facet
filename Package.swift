@@ -20,6 +20,11 @@ let package = Package(
             publicHeadersPath: "include"
         ),
         .target(
+            name: "CTerminal",
+            path: "Sources/CTerminal",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "MonitorCore",
             dependencies: ["CMetrics"],
             path: "Sources/MonitorCore",
@@ -41,7 +46,8 @@ let package = Package(
                 "FacetCore",
                 "MonitorCore",
                 "AntiSleepCore",
-                "CMultitouch"
+                "CMultitouch",
+                "CTerminal"
             ],
             path: "Sources/Facet",
             linkerSettings: [
@@ -59,7 +65,8 @@ let package = Package(
             dependencies: [
                 "FacetCore",
                 "MonitorCore",
-                "AntiSleepCore"
+                "AntiSleepCore",
+                "CTerminal"
             ],
             path: "Sources/FacetTests"
         )
