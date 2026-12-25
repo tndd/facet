@@ -233,6 +233,10 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     public var widthScale: Double = 1.0
     /// Tint opacity overlaid on the translucent glass backdrop (`0.0` pure glass .. `0.85` dense glass).
     public var backdropOpacity: Double = 0.45
+    /// Width in points when the launcher morphs into Quick Terminal mode (`t `).
+    public var terminalWidth: Double = 820
+    /// Height in points when the launcher morphs into Quick Terminal mode (`t `).
+    public var terminalHeight: Double = 520
     public var forceAsciiInputSource: Bool = true
     public var clipboardEnabled: Bool = true
     public var clipboardHotkey: ClipboardHotkey = .optionShiftV
@@ -253,6 +257,10 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
         widthScale = max(0.7, min(1.5, rawWidth))
         let rawBackdrop = try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? 0.45
         backdropOpacity = max(0.0, min(0.85, rawBackdrop))
+        let rawTermW = try c.decodeIfPresent(Double.self, forKey: .terminalWidth) ?? 820
+        terminalWidth = max(540, min(1440, rawTermW))
+        let rawTermH = try c.decodeIfPresent(Double.self, forKey: .terminalHeight) ?? 520
+        terminalHeight = max(320, min(960, rawTermH))
         forceAsciiInputSource = try c.decodeIfPresent(Bool.self, forKey: .forceAsciiInputSource) ?? true
         clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
         clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV
