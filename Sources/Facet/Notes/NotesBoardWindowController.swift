@@ -43,11 +43,19 @@ final class NotesBoardWindowController {
     init(
         store: NoteStore,
         defaults: UserDefaults = .standard,
-        frameAutosaveName: String = "FacetNotesBoardWindowV2"
+        frameAutosaveName: String = "FacetNotesBoardWindowV2",
+        initialDetailUIScale: Double = 1.0
     ) {
         self.store = store
         self.defaults = defaults
         self.frameAutosaveName = frameAutosaveName
+        self.commandBus.detailUIScale = initialDetailUIScale
+    }
+
+    func updateDetailUIScale(_ scale: Double) {
+        if abs(commandBus.detailUIScale - scale) > 0.001 {
+            commandBus.detailUIScale = scale
+        }
     }
 
     func owns(_ candidate: NSWindow) -> Bool {

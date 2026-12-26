@@ -1,11 +1,44 @@
 import SwiftUI
 import FacetCore
 
+// MARK: - Note Editor Layout Metrics
+
+struct NoteEditorLayoutMetrics {
+    /// Physical baseline multiplier so `uiScale == 1.0` (100%) is a roomier, more readable default size.
+    static let baseScale: CGFloat = 1.2
+
+    let uiScale: Double
+
+    init(uiScale: Double = 1.0) {
+        self.uiScale = max(0.75, min(1.4, uiScale))
+    }
+
+    var scale: CGFloat { CGFloat(uiScale) * Self.baseScale }
+    var sheetWidth: CGFloat { round(580 * scale) }
+    var sheetHeight: CGFloat { round(460 * scale) }
+    var titleFontSize: CGFloat { round(18 * scale * 2) / 2 }
+    var bodyFontSize: CGFloat { round(14 * scale * 2) / 2 }
+    var bodyLineSpacing: CGFloat { round(4.5 * scale * 2) / 2 }
+    var timestampFontSize: CGFloat { round(11 * scale * 2) / 2 }
+    var iconButtonSize: CGFloat { round(28 * scale) }
+    var headerIconSize: CGFloat { round(13 * scale * 2) / 2 }
+    var actionIconSize: CGFloat { round(12.5 * scale * 2) / 2 }
+    var headerHorizontalPadding: CGFloat { round(22 * scale) }
+    var headerTopPadding: CGFloat { round(20 * scale) }
+    var headerBottomPadding: CGFloat { round(10 * scale) }
+    var bodyHorizontalPadding: CGFloat { round(17 * scale) }
+    var footerHorizontalPadding: CGFloat { round(16 * scale) }
+    var footerVerticalPadding: CGFloat { round(10 * scale) }
+    var chipHorizontalPadding: CGFloat { round(20 * scale) }
+    var doneButtonControlSize: ControlSize { scale >= 1.1 ? .regular : .small }
+}
+
 // MARK: - Spacious Google Keep-Style Modal Note Editor
 
 struct NoteEditorSheet: View {
     let noteID: UUID
     @ObservedObject var store: NoteStore
+    var uiScale: Double = 1.0
     let onJumpToLabel: (String) -> Void
     let onClose: () -> Void
 
@@ -18,15 +51,20 @@ struct NoteEditorSheet: View {
     @State private var justCopied: Bool = false
     @FocusState private var titleFocused: Bool
 
+    private var metrics: NoteEditorLayoutMetrics {
+        NoteEditorLayoutMetrics(uiScale: uiScale)
+    }
+
     var body: some View {
+        let m = metrics
         Group {
             if let note = store.note(id: noteID), !note.isTrashed {
                 VStack(alignment: .leading, spacing: 0) {
                     // Header: Borderless title + pin/float toggles
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: round(10 * m.scale)) {
                         TextField("タイトル", text: $localTitle, axis: .vertical)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 18, weight: .bold))
+                            .font(.system(size: m.titleFontSize, weight: .bold))
                             .lineLimit(1...3)
                             .focused($titleFocused)
                             .onChange(of: localTitle) { _, newVal in
@@ -34,14 +72,14 @@ struct NoteEditorSheet: View {
                                 store.updateNote(noteID) { $0.title = newVal }
                             }
 
-                        HStack(spacing: 4) {
+                        HStack(spacing: round(4 * m.scale)) {
                             NoteIconButton(
                                 systemName: note.isPinned ? "pin.fill" : "pin",
                                 helpText: note.isPinned ? "ピン留めを解除" : "ピン留め",
                                 isActive: note.isPinned,
                                 activeColor: NoteColor.pinAccent,
-                                size: 28,
-                                iconSize: 13
+                                size: m.iconButtonSize,
+                                iconSize: m.headerIconSize
                             ) {
                                 store.togglePin(id: noteID)
                             }
@@ -51,71 +89,76 @@ struct NoteEditorSheet: View {
                                 helpText: note.isFloating ? "デスクトップ付箋を閉じる" : "付箋として浮かせる",
                                 isActive: note.isFloating,
                                 activeColor: NoteColor.pinAccent,
-                                size: 28,
-                                iconSize: 13
+                                size: m.iconButtonSize,
+                                iconSize: m.headerIconSize
                             ) {
                                 store.toggleFloating(id: noteID)
                             }
                         }
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.top, 20)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, m.headerHorizontalPadding)
+                    .padding(.top, m.headerTopPadding)
+                    .padding(.bottom, m.headerBottomPadding)
 
                     // Main editor area with placeholder
                     PlaceholderTextEditor(
                         text: $localBody,
                         placeholder: "メモを入力…（#タグ でラベル追加）",
-                        fontSize: 14,
-                        lineSpacing: 4.5
+                        fontSize: m.bodyFontSize,
+                        lineSpacing: m.bodyLineSpacing
                     )
                     .onChange(of: localBody) { _, newVal in
                         guard didLoadInitial else { return }
                         store.updateNote(noteID) { $0.body = newVal }
                     }
-                    .padding(.horizontal, 17)
+                    .padding(.horizontal, m.bodyHorizontalPadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     // Live `#tag` autocomplete strip while typing `#...`
                     if let prefix = NoteTagParser.trailingTagPrefix(in: localBody) {
                         InlineHashtagSuggestionStrip(
                             prefix: prefix,
-                            existingLabels: store.allLabels
+                            existingLabels: store.allLabels,
+                            scale: m.scale
                         ) { chosen in
                             localBody = NoteTagParser.strippingTrailingTagPrefix(from: localBody)
                             store.addLabel(chosen, to: noteID)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 8)
+                        .padding(.horizontal, m.chipHorizontalPadding)
+                        .padding(.bottom, round(8 * m.scale))
                     }
 
                     // Label chips inside editor
                     if !note.labels.isEmpty {
-                        FlowTagLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                        FlowTagLayout(
+                            horizontalSpacing: round(6 * m.scale),
+                            verticalSpacing: round(5 * m.scale)
+                        ) {
                             ForEach(note.labels, id: \.self) { label in
                                 NoteLabelChip(
                                     name: label,
+                                    scale: m.scale,
                                     onTap: { onJumpToLabel(label) },
                                     onRemove: { store.removeLabel(label, from: noteID) }
                                 )
                             }
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 12)
+                        .padding(.horizontal, m.chipHorizontalPadding)
+                        .padding(.bottom, round(12 * m.scale))
                     }
 
                     Divider()
                         .opacity(colorScheme == .dark ? 0.25 : 0.45)
 
                     // Bottom action bar
-                    HStack(spacing: 4) {
+                    HStack(spacing: round(4 * m.scale)) {
                         NoteIconButton(
                             systemName: "paintpalette",
                             helpText: "背景色を変更",
                             isActive: showColorPopover || note.color != .neutral,
                             activeColor: note.color == .neutral ? .accentColor : note.color.swatchColor,
-                            size: 28,
-                            iconSize: 13
+                            size: m.iconButtonSize,
+                            iconSize: m.headerIconSize
                         ) {
                             showColorPopover.toggle()
                         }
@@ -130,8 +173,8 @@ struct NoteEditorSheet: View {
                             systemName: "tag",
                             helpText: "ラベルを追加・編集",
                             isActive: showLabelPopover || !note.labels.isEmpty,
-                            size: 28,
-                            iconSize: 12.5
+                            size: m.iconButtonSize,
+                            iconSize: m.actionIconSize
                         ) {
                             showLabelPopover.toggle()
                         }
@@ -147,8 +190,8 @@ struct NoteEditorSheet: View {
                         NoteIconButton(
                             systemName: note.isArchived ? "tray.and.arrow.up" : "archivebox",
                             helpText: note.isArchived ? "アーカイブを解除" : "アーカイブ",
-                            size: 28,
-                            iconSize: 12.5
+                            size: m.iconButtonSize,
+                            iconSize: m.actionIconSize
                         ) {
                             store.toggleArchive(id: noteID)
                             finishAndClose()
@@ -159,8 +202,8 @@ struct NoteEditorSheet: View {
                             helpText: "テキストをコピー",
                             isActive: justCopied,
                             activeColor: .green,
-                            size: 28,
-                            iconSize: 12.5
+                            size: m.iconButtonSize,
+                            iconSize: m.actionIconSize
                         ) {
                             NoteClipboard.copy(note)
                             withAnimation(.easeOut(duration: 0.15)) { justCopied = true }
@@ -173,8 +216,8 @@ struct NoteEditorSheet: View {
                             systemName: "trash",
                             helpText: "ゴミ箱に移動",
                             isDestructive: true,
-                            size: 28,
-                            iconSize: 12.5
+                            size: m.iconButtonSize,
+                            iconSize: m.actionIconSize
                         ) {
                             store.moveToTrash(id: noteID)
                             onClose()
@@ -183,21 +226,21 @@ struct NoteEditorSheet: View {
                         Spacer()
 
                         Text(NoteTimestampFormatter.editorLabel(for: note.updatedAt))
-                            .font(.system(size: 11))
+                            .font(.system(size: m.timestampFontSize))
                             .foregroundStyle(.tertiary)
-                            .padding(.trailing, 8)
+                            .padding(.trailing, round(8 * m.scale))
 
                         Button("完了") {
                             finishAndClose()
                         }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .controlSize(m.doneButtonControlSize)
                         .keyboardShortcut(.return, modifiers: .command)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, m.footerHorizontalPadding)
+                    .padding(.vertical, m.footerVerticalPadding)
                 }
-                .frame(width: 580, height: 460)
+                .frame(width: m.sheetWidth, height: m.sheetHeight)
                 .background(note.color.cardBackground(for: colorScheme))
                 .onAppear {
                     if !didLoadInitial {

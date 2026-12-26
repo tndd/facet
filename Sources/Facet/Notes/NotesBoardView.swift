@@ -14,6 +14,7 @@ final class NotesBoardCommandBus: ObservableObject {
     @Published var focusSearchTrigger: Int = 0
     @Published var focusComposerTrigger: Int = 0
     @Published var toggleSidebarTrigger: Int = 0
+    @Published var detailUIScale: Double = 1.0
 
     func requestFocusSearch() {
         focusSearchTrigger &+= 1
@@ -149,6 +150,7 @@ struct NotesBoardView: View {
                 NoteEditorSheet(
                     noteID: id,
                     store: store,
+                    uiScale: commandBus.detailUIScale,
                     onJumpToLabel: { label in
                         editingNoteID = nil
                         scope = .label(label)

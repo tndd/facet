@@ -188,6 +188,7 @@ struct NoteIconButton: View {
 
 struct NoteLabelChip: View {
     let name: String
+    var scale: CGFloat = 1.0
     var onTap: (() -> Void)? = nil
     var onRemove: (() -> Void)? = nil
 
@@ -195,27 +196,27 @@ struct NoteLabelChip: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: round(4 * scale)) {
             Text(name)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: round(10.5 * scale * 2) / 2, weight: .medium))
                 .foregroundStyle(.primary.opacity(0.84))
                 .lineLimit(1)
 
             if let onRemove, isHovered {
                 Button(action: onRemove) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: round(8.5 * scale * 2) / 2, weight: .bold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 13, height: 13)
+                        .frame(width: round(13 * scale), height: round(13 * scale))
                         .background(Color.primary.opacity(0.10), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("ラベル「\(name)」を外す")
             }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, (onRemove != nil && isHovered) ? 4 : 8)
-        .padding(.vertical, 3)
+        .padding(.leading, round(8 * scale))
+        .padding(.trailing, (onRemove != nil && isHovered) ? round(4 * scale) : round(8 * scale))
+        .padding(.vertical, round(3 * scale))
         .background(
             Capsule()
                 .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.065))
@@ -374,6 +375,7 @@ struct NoteLabelPickerPopover: View {
 struct InlineHashtagSuggestionStrip: View {
     let prefix: String
     let existingLabels: [String]
+    var scale: CGFloat = 1.0
     let onPick: (String) -> Void
 
     private var matches: [String] {
@@ -391,9 +393,9 @@ struct InlineHashtagSuggestionStrip: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: round(6 * scale)) {
                 Image(systemName: "tag")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: round(10.5 * scale * 2) / 2, weight: .semibold))
                     .foregroundStyle(.secondary)
 
                 ForEach(matches, id: \.self) { label in
@@ -401,10 +403,10 @@ struct InlineHashtagSuggestionStrip: View {
                         onPick(label)
                     } label: {
                         Text("#\(label)")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: round(11 * scale * 2) / 2, weight: .medium))
                             .foregroundStyle(.primary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, round(8 * scale))
+                            .padding(.vertical, round(3 * scale))
                             .background(Color.primary.opacity(0.08), in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -414,15 +416,15 @@ struct InlineHashtagSuggestionStrip: View {
                     Button {
                         onPick(prefix)
                     } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: round(3 * scale)) {
                             Image(systemName: "plus")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: round(9.5 * scale * 2) / 2, weight: .bold))
                             Text("#\(prefix) を作成")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: round(11 * scale * 2) / 2, weight: .semibold))
                         }
                         .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, round(8 * scale))
+                        .padding(.vertical, round(3 * scale))
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
