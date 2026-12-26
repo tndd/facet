@@ -165,9 +165,11 @@ final class LauncherKeyHandler {
 
     private func handleTerminalBlockKeyDown(_ event: NSEvent, mods: NSEvent.ModifierFlags, in panel: NSPanel) -> NSEvent? {
         switch event.keyCode {
-        case 53: // Esc -> hide launcher when input line is empty; otherwise clear input line first
+        case 53: // Esc -> hide launcher when input line is empty; dismiss completions or clear input otherwise
             if viewModel.query.isEmpty {
                 onHide()
+            } else if !viewModel.terminalCompletions.isEmpty {
+                viewModel.clearTerminalCompletions()
             } else {
                 viewModel.query = ""
             }
@@ -201,9 +203,9 @@ final class LauncherKeyHandler {
                 return nil
             }
 
-        case 48: // Tab -> path completion
-            if mods.isEmpty {
-                viewModel.completeTerminalPath()
+        case 48: // Tab / Shift+Tab -> command & path completion
+            if mods.isEmpty || mods == .shift {
+                viewModel.completeTerminalInput(reverse: mods == .shift)
                 moveCursorToEnd(in: panel)
                 return nil
             }

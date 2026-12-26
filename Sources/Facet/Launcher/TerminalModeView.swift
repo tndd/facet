@@ -23,6 +23,11 @@ struct TerminalModeView: View {
         VStack(spacing: 0) {
             contextBar
 
+            if !vm.terminalCompletions.isEmpty && !session.isFullscreenTerminalActive {
+                Divider().opacity(isDark ? 0.28 : 0.2)
+                completionBar
+            }
+
             Divider().opacity(isDark ? 0.35 : 0.25)
 
             if session.isFullscreenTerminalActive {
@@ -169,6 +174,53 @@ struct TerminalModeView: View {
             }
             .buttonStyle(.plain)
             .help("空行で Esc を押すとランチャーを閉じます")
+        }
+    }
+
+    // MARK: - Tab Completion Candidates Strip
+
+    private var completionBar: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: round(5 * scale)) {
+                    ForEach(Array(vm.terminalCompletions.enumerated()), id: \.element.id) { idx, candidate in
+                        let isSelected = idx == vm.terminalCompletionIndex
+                        Button {
+                            vm.applyTerminalCompletion(candidate)
+                        } label: {
+                            HStack(spacing: round(3.5 * scale)) {
+                                Image(systemName: candidate.isDirectory ? "folder.fill" : (candidate.isCommand ? "terminal" : "doc"))
+                                    .font(.system(size: round(9 * scale)))
+                                    .foregroundStyle(isSelected ? terminalAccent : Color.secondary.opacity(0.85))
+                                Text(candidate.label)
+                                    .font(.system(size: round(10.5 * scale), weight: isSelected ? .semibold : .medium, design: .monospaced))
+                                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.82))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, round(7 * scale))
+                            .padding(.vertical, round(3 * scale))
+                            .background(
+                                isSelected ? terminalAccent.opacity(isDark ? 0.24 : 0.18) : Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: round(5 * scale), style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: round(5 * scale), style: .continuous)
+                                    .strokeBorder(isSelected ? terminalAccent.opacity(0.6) : Color.primary.opacity(0.08), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .id(candidate.id)
+                    }
+                }
+                .padding(.horizontal, round(12 * scale))
+                .padding(.vertical, round(5 * scale))
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: vm.terminalCompletionIndex) { _, newIdx in
+                if vm.terminalCompletions.indices.contains(newIdx) {
+                    proxy.scrollTo(vm.terminalCompletions[newIdx].id, anchor: .center)
+                }
+            }
         }
     }
 

@@ -4,6 +4,14 @@ import Darwin
 import FacetCore
 import Foundation
 
+struct TerminalCompletionCandidate: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let replacement: String
+    let isDirectory: Bool
+    let isCommand: Bool
+}
+
 struct TerminalBlockModel: Identifiable, Equatable {
     let id: UUID
     let command: String
@@ -94,6 +102,7 @@ final class TerminalSession: ObservableObject {
     private var pendingUIWorkItem: DispatchWorkItem?
     private var needsBlockSync = false
     private var needsScreenSync = false
+    private var cachedCommandNames: [String]?
 
     init() {
         emulator.onEvent = { [weak self] event in
@@ -419,38 +428,111 @@ final class TerminalSession: ObservableObject {
         sendControl(0x03) // Ctrl+C (SIGINT)
     }
 
-    /// Lightweight Tab completion for file/folder paths relative to `currentCwd`.
-    func completePath(for input: String) -> String? {
-        guard !input.isEmpty else { return nil }
-        // Find the last whitespace-delimited token
+    /// Tab completion for commands (first token from `$PATH` + builtins) and file/folder paths relative to `currentCwd`.
+    func completions(for input: String) -> (tokenStart: String.Index, commonInput: String?, candidates: [TerminalCompletionCandidate]) {
         let tokenStart: String.Index
+        var isCommandPosition = true
+
+        // Find the last command-separator boundary or whitespace-delimited token
         if let spaceIdx = input.lastIndex(where: { $0 == " " || $0 == "\t" }) {
             tokenStart = input.index(after: spaceIdx)
+            let before = input[..<spaceIdx].trimmingCharacters(in: .whitespaces)
+            if before.isEmpty
+                || before.hasSuffix("|")
+                || before.hasSuffix("&&")
+                || before.hasSuffix("||")
+                || before.hasSuffix(";") {
+                isCommandPosition = true
+            } else {
+                isCommandPosition = false
+            }
         } else {
             tokenStart = input.startIndex
+            isCommandPosition = true
         }
-        let token = String(input[tokenStart...])
-        guard !token.isEmpty else { return nil }
 
+        let token = String(input[tokenStart...])
+        let basePrefix = String(input[..<tokenStart])
+
+        // Command completion (first word, non-path token)
+        if isCommandPosition && !token.isEmpty && !token.contains("/") && !token.hasPrefix(".") && !token.hasPrefix("~") {
+            let names = loadCommandNames()
+            let matches = names.filter { $0.hasPrefix(token) }
+            guard let first = matches.first else {
+                return (tokenStart, nil, [])
+            }
+
+            var common = first
+            for candidate in matches.dropFirst() {
+                common = commonPrefix(common, candidate)
+                if common.isEmpty { break }
+            }
+
+            let limited = matches.prefix(40).map { name in
+                TerminalCompletionCandidate(
+                    id: "cmd:\(name)",
+                    label: name,
+                    replacement: basePrefix + name,
+                    isDirectory: false,
+                    isCommand: true
+                )
+            }
+            let commonInput: String?
+            if matches.count == 1 {
+                commonInput = basePrefix + first
+            } else if common.count > token.count {
+                commonInput = basePrefix + common
+            } else {
+                commonInput = nil
+            }
+            return (tokenStart, commonInput, Array(limited))
+        }
+
+        // Path completion (supports empty token after space, ~, ~/..., absolute /..., and relative paths)
         let expandedToken: String
-        let usedTildePrefix: Bool
+        let tokenDisplayPrefix: String
         if token == "~" {
-            return input + "/"
+            return (
+                tokenStart,
+                basePrefix + "~/",
+                [TerminalCompletionCandidate(id: "path:~/", label: "~/", replacement: basePrefix + "~/", isDirectory: true, isCommand: false)]
+            )
         } else if token.hasPrefix("~/") {
             expandedToken = NSHomeDirectory() + String(token.dropFirst(1))
-            usedTildePrefix = true
+            let nsTok = token as NSString
+            if token.hasSuffix("/") {
+                tokenDisplayPrefix = token
+            } else {
+                let dir = nsTok.deletingLastPathComponent
+                tokenDisplayPrefix = dir.hasSuffix("/") ? dir : (dir + "/")
+            }
         } else if token.hasPrefix("/") {
             expandedToken = token
-            usedTildePrefix = false
+            let nsTok = token as NSString
+            if token.hasSuffix("/") {
+                tokenDisplayPrefix = token
+            } else {
+                let dir = nsTok.deletingLastPathComponent
+                tokenDisplayPrefix = dir.hasSuffix("/") ? dir : (dir + "/")
+            }
+        } else if token.isEmpty {
+            expandedToken = currentCwd + "/"
+            tokenDisplayPrefix = ""
         } else {
             expandedToken = (currentCwd as NSString).appendingPathComponent(token)
-            usedTildePrefix = false
+            if token.hasSuffix("/") {
+                tokenDisplayPrefix = token
+            } else if let slash = token.lastIndex(of: "/") {
+                tokenDisplayPrefix = String(token[...slash])
+            } else {
+                tokenDisplayPrefix = ""
+            }
         }
 
         let nsExpanded = expandedToken as NSString
         let searchDir: String
         let prefix: String
-        if token.hasSuffix("/") {
+        if token.isEmpty || token.hasSuffix("/") {
             searchDir = expandedToken
             prefix = ""
         } else {
@@ -459,35 +541,77 @@ final class TerminalSession: ObservableObject {
         }
 
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: searchDir) else {
-            return nil
+            return (tokenStart, nil, [])
         }
 
         let showHidden = prefix.hasPrefix(".")
         let matches = entries.filter { name in
             if !showHidden && name.hasPrefix(".") { return false }
             return prefix.isEmpty || name.hasPrefix(prefix)
-        }.sorted()
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 
-        guard let first = matches.first else { return nil }
+        guard let first = matches.first else {
+            return (tokenStart, nil, [])
+        }
 
         var common = first
         for candidate in matches.dropFirst() {
             common = commonPrefix(common, candidate)
             if common.isEmpty { break }
         }
-        guard common.count >= prefix.count else { return nil }
 
-        var suffix = String(common.dropFirst(prefix.count))
-        if matches.count == 1 {
-            let fullMatchPath = (searchDir as NSString).appendingPathComponent(first)
+        let fm = FileManager.default
+        let candidates: [TerminalCompletionCandidate] = matches.prefix(40).map { name in
+            let fullMatchPath = (searchDir as NSString).appendingPathComponent(name)
             var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: fullMatchPath, isDirectory: &isDir), isDir.boolValue {
-                suffix += "/"
+            let dirFlag = fm.fileExists(atPath: fullMatchPath, isDirectory: &isDir) && isDir.boolValue
+            let label = dirFlag ? name + "/" : name
+            let replacement = basePrefix + tokenDisplayPrefix + label
+            return TerminalCompletionCandidate(
+                id: "path:\(fullMatchPath)",
+                label: label,
+                replacement: replacement,
+                isDirectory: dirFlag,
+                isCommand: false
+            )
+        }
+
+        let commonInput: String?
+        if matches.count == 1, let only = candidates.first {
+            commonInput = only.replacement
+        } else if common.count > prefix.count {
+            commonInput = basePrefix + tokenDisplayPrefix + common
+        } else {
+            commonInput = nil
+        }
+
+        return (tokenStart, commonInput, candidates)
+    }
+
+    private func loadCommandNames() -> [String] {
+        if let cachedCommandNames {
+            return cachedCommandNames
+        }
+        var seen = Set<String>([
+            "cd", "echo", "exit", "clear", "export", "source", "alias", "unalias",
+            "history", "pwd", "which", "type", "unset", "eval", "exec", "jobs",
+            "fg", "bg", "kill", "set", "setopt", "unsetopt", "true", "false", "open"
+        ])
+        let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let fm = FileManager.default
+        for dir in pathEnv.split(separator: ":").map(String.init) where !dir.isEmpty {
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in items where !name.hasPrefix(".") {
+                if seen.contains(name) { continue }
+                let fullPath = (dir as NSString).appendingPathComponent(name)
+                if fm.isExecutableFile(atPath: fullPath) {
+                    seen.insert(name)
+                }
             }
         }
-        _ = usedTildePrefix
-        guard !suffix.isEmpty else { return nil }
-        return input + suffix
+        let sorted = seen.sorted()
+        cachedCommandNames = sorted
+        return sorted
     }
 
     // MARK: - Private PTY I/O & Event Dispatch

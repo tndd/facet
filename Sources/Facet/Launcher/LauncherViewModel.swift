@@ -93,6 +93,9 @@ final class LauncherViewModel: ObservableObject {
     @Published var query: String = "" {
         didSet {
             if query != oldValue && !isBatchUpdating {
+                if !isApplyingCompletion && !terminalCompletions.isEmpty {
+                    clearTerminalCompletions()
+                }
                 recomputeResults()
             }
         }
@@ -133,6 +136,8 @@ final class LauncherViewModel: ObservableObject {
     @Published var morphHeight: CGFloat?
     @Published var isCommandHeld: Bool = false
     @Published var copiedEntryID: UUID?
+    @Published var terminalCompletions: [TerminalCompletionCandidate] = []
+    @Published var terminalCompletionIndex: Int = 0
 
     let appIndex: AppIndexService
     let fileSearch: SpotlightFileSearch
@@ -153,6 +158,7 @@ final class LauncherViewModel: ObservableObject {
     private var isTerminalSessionActive: Bool = false
     private var terminalHistoryIndex: Int?
     private var terminalDraftBeforeHistory: String = ""
+    private var isApplyingCompletion: Bool = false
 
     static let builtInCommands: [LauncherCommand] = [
         LauncherCommand(
@@ -341,10 +347,12 @@ final class LauncherViewModel: ObservableObject {
         }
         terminalHistoryIndex = nil
         terminalDraftBeforeHistory = ""
+        clearTerminalCompletions()
     }
 
     func submitTerminalInput() {
         guard effectiveMode == .terminal else { return }
+        clearTerminalCompletions()
         let raw = query
         if terminalSession.isCommandRunning {
             query = ""
@@ -387,11 +395,50 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
-    func completeTerminalPath() {
+    func completeTerminalInput(reverse: Bool = false) {
         guard effectiveMode == .terminal, !terminalSession.isCommandRunning else { return }
-        if let completed = terminalSession.completePath(for: query) {
-            query = completed
+
+        if !terminalCompletions.isEmpty {
+            let count = terminalCompletions.count
+            let delta = reverse ? -1 : 1
+            let nextIdx = (terminalCompletionIndex + delta + count) % count
+            terminalCompletionIndex = nextIdx
+            applyCompletionSilently(terminalCompletions[nextIdx].replacement)
+            return
         }
+
+        let result = terminalSession.completions(for: query)
+        guard !result.candidates.isEmpty else { return }
+
+        if result.candidates.count == 1 {
+            applyCompletionSilently(result.candidates[0].replacement)
+            clearTerminalCompletions()
+            return
+        }
+
+        terminalCompletions = result.candidates
+        terminalCompletionIndex = 0
+        if let common = result.commonInput, common != query {
+            applyCompletionSilently(common)
+        }
+    }
+
+    func applyTerminalCompletion(_ candidate: TerminalCompletionCandidate) {
+        applyCompletionSilently(candidate.replacement)
+        clearTerminalCompletions()
+    }
+
+    func clearTerminalCompletions() {
+        if !terminalCompletions.isEmpty {
+            terminalCompletions = []
+            terminalCompletionIndex = 0
+        }
+    }
+
+    private func applyCompletionSilently(_ text: String) {
+        isApplyingCompletion = true
+        query = text
+        isApplyingCompletion = false
     }
 
     private func performBatchUpdate(_ updates: () -> Void) {
