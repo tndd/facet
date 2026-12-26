@@ -85,37 +85,71 @@ public struct TerminalStyledSpan: Equatable, Sendable {
 }
 
 /// Lightweight line-oriented output buffer for a single Warp-style command block.
-/// Properly handles `\r` progress overwrites, `\b`, `\t`, ANSI colors, and `CSI K` line clears.
+/// Properly handles `\r` progress overwrites, `\b`, `\t`, wide CJK/emoji cells, combining scalars, ANSI colors, and `CSI K` line clears.
 public struct TerminalBlockBuffer: Equatable, Sendable {
     public static let maxLines = 1500
     public static let maxColumnsPerLine = 2000
+    private static let compactionThreshold = 512
 
     private var lines: [[TerminalCell]] = [[]]
+    private var headIndex: Int = 0
     private var row: Int = 0
     private var col: Int = 0
     public private(set) var truncatedLineCount: Int = 0
 
     public init() {}
 
+    public static func == (lhs: TerminalBlockBuffer, rhs: TerminalBlockBuffer) -> Bool {
+        lhs.row == rhs.row
+            && lhs.col == rhs.col
+            && lhs.truncatedLineCount == rhs.truncatedLineCount
+            && lhs.lines[lhs.headIndex...].elementsEqual(rhs.lines[rhs.headIndex...])
+    }
+
     public var isEmpty: Bool {
-        lines.count == 1 && lines[0].isEmpty
+        lineCount == 1 && lines[headIndex].isEmpty
     }
 
     public var lineCount: Int {
-        lines.count
+        lines.count - headIndex
     }
 
     public mutating func writeScalar(_ scalar: UnicodeScalar, style: TerminalStyle) {
-        let ch = Character(scalar)
+        if TerminalUnicodeWidth.isCombiningOrZeroWidth(scalar) {
+            appendCombiningScalar(scalar)
+            return
+        }
+
         let w = TerminalUnicodeWidth.displayWidth(of: scalar)
         guard w > 0 else { return }
+
+        // Handle ZWJ emoji sequences (previous lead character ended with U+200D)
+        if appendIfZWJContinuation(scalar) {
+            return
+        }
 
         if col >= Self.maxColumnsPerLine {
             return
         }
-        ensureColumnCapacity(row: row, col: col)
-        lines[row][col] = TerminalCell(character: ch, style: style, width: 1)
-        col += 1
+        let targetCol = col
+        let neededEnd = (w == 2 && targetCol + 1 < Self.maxColumnsPerLine) ? targetCol + 1 : targetCol
+        ensureColumnCapacity(row: row, col: neededEnd)
+
+        let storageRow = headIndex + row
+        clearWideOverlap(storageRow: storageRow, col: targetCol)
+        if w == 2 && targetCol + 1 < Self.maxColumnsPerLine {
+            clearWideOverlap(storageRow: storageRow, col: targetCol + 1)
+        }
+
+        let ch = Character(scalar)
+        if w == 2 && targetCol + 1 < Self.maxColumnsPerLine {
+            lines[storageRow][targetCol] = TerminalCell(character: ch, style: style, width: 2)
+            lines[storageRow][targetCol + 1] = TerminalCell(character: " ", style: style, width: 0)
+            col += 2
+        } else {
+            lines[storageRow][targetCol] = TerminalCell(character: ch, style: style, width: 1)
+            col += 1
+        }
     }
 
     public mutating func carriageReturn() {
@@ -125,14 +159,19 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
     public mutating func lineFeed() {
         row += 1
         col = 0
-        if row >= lines.count {
+        if row >= lineCount {
             lines.append([])
         }
-        if lines.count > Self.maxLines {
-            let excess = lines.count - Self.maxLines
-            lines.removeFirst(excess)
+        let currentCount = lineCount
+        if currentCount > Self.maxLines {
+            let excess = currentCount - Self.maxLines
+            headIndex += excess
             row = max(0, row - excess)
             truncatedLineCount += excess
+            if headIndex >= Self.compactionThreshold {
+                lines.removeFirst(headIndex)
+                headIndex = 0
+            }
         }
     }
 
@@ -145,29 +184,35 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
     public mutating func tab(style: TerminalStyle) {
         let nextStop = ((col / 8) + 1) * 8
         let target = min(nextStop, Self.maxColumnsPerLine)
+        let storageRow = headIndex + row
         while col < target {
             ensureColumnCapacity(row: row, col: col)
-            if lines[row][col].character == " " {
-                lines[row][col] = TerminalCell(character: " ", style: style, width: 1)
+            if lines[storageRow][col].character == " " && lines[storageRow][col].width == 1 {
+                lines[storageRow][col] = TerminalCell(character: " ", style: style, width: 1)
             }
             col += 1
         }
     }
 
     public mutating func eraseInLine(mode: Int) {
-        guard lines.indices.contains(row) else { return }
+        let storageRow = headIndex + row
+        guard lines.indices.contains(storageRow) else { return }
         switch mode {
         case 0: // cursor to end
-            if col < lines[row].count {
-                lines[row].removeSubrange(col..<lines[row].count)
+            if col < lines[storageRow].count {
+                clearWideOverlap(storageRow: storageRow, col: col)
+                lines[storageRow].removeSubrange(col..<lines[storageRow].count)
             }
         case 1: // start to cursor
-            let end = min(col + 1, lines[row].count)
+            let end = min(col + 1, lines[storageRow].count)
+            if end > 0 && end < lines[storageRow].count && lines[storageRow][end].width == 0 {
+                lines[storageRow][end] = .blank
+            }
             for i in 0..<end {
-                lines[row][i] = .blank
+                lines[storageRow][i] = .blank
             }
         case 2: // entire line
-            lines[row].removeAll(keepingCapacity: true)
+            lines[storageRow].removeAll(keepingCapacity: true)
         default:
             break
         }
@@ -175,6 +220,7 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
 
     public mutating func clear() {
         lines = [[]]
+        headIndex = 0
         row = 0
         col = 0
         truncatedLineCount = 0
@@ -182,8 +228,8 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
 
     /// Converts accumulated cells into compact styled lines, dropping a trailing empty line caused by final `\n`.
     public func renderedLines() -> [[TerminalStyledSpan]] {
-        var effectiveCount = lines.count
-        while effectiveCount > 0 && lines[effectiveCount - 1].isEmpty {
+        var effectiveCount = lineCount
+        while effectiveCount > 0 && lines[headIndex + effectiveCount - 1].isEmpty {
             effectiveCount -= 1
         }
         guard effectiveCount > 0 else { return [] }
@@ -192,27 +238,33 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
         output.reserveCapacity(effectiveCount)
 
         for r in 0..<effectiveCount {
-            let cells = lines[r]
+            let cells = lines[headIndex + r]
             if cells.isEmpty {
                 output.append([])
                 continue
             }
             var spans: [TerminalStyledSpan] = []
             var currentText = ""
-            var currentStyle = cells[0].style
+            var currentStyle: TerminalStyle?
             for cell in cells {
-                if cell.style == currentStyle {
-                    currentText.append(cell.character)
-                } else {
-                    if !currentText.isEmpty {
-                        spans.append(TerminalStyledSpan(text: currentText, style: currentStyle))
+                if cell.width == 0 { continue }
+                if let style = currentStyle {
+                    if cell.style == style {
+                        currentText.append(cell.character)
+                    } else {
+                        if !currentText.isEmpty {
+                            spans.append(TerminalStyledSpan(text: currentText, style: style))
+                        }
+                        currentText = String(cell.character)
+                        currentStyle = cell.style
                     }
+                } else {
                     currentText = String(cell.character)
                     currentStyle = cell.style
                 }
             }
-            if !currentText.isEmpty {
-                spans.append(TerminalStyledSpan(text: currentText, style: currentStyle))
+            if !currentText.isEmpty, let style = currentStyle {
+                spans.append(TerminalStyledSpan(text: currentText, style: style))
             }
             output.append(spans)
         }
@@ -230,12 +282,47 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
     }
 
     private mutating func ensureColumnCapacity(row: Int, col: Int) {
-        while lines.count <= row {
+        while lineCount <= row {
             lines.append([])
         }
-        if lines[row].count <= col {
-            lines[row].append(contentsOf: repeatElement(TerminalCell.blank, count: col - lines[row].count + 1))
+        let storageRow = headIndex + row
+        if lines[storageRow].count <= col {
+            lines[storageRow].append(contentsOf: repeatElement(TerminalCell.blank, count: col - lines[storageRow].count + 1))
         }
+    }
+
+    private mutating func clearWideOverlap(storageRow: Int, col: Int) {
+        guard lines.indices.contains(storageRow), col >= 0, col < lines[storageRow].count else { return }
+        let existing = lines[storageRow][col]
+        if existing.width == 0 && col > 0 {
+            lines[storageRow][col - 1] = .blank
+        } else if existing.width == 2 && col + 1 < lines[storageRow].count {
+            lines[storageRow][col + 1] = .blank
+        }
+    }
+
+    private mutating func appendCombiningScalar(_ scalar: UnicodeScalar) {
+        let storageRow = headIndex + row
+        guard lines.indices.contains(storageRow), col > 0 else { return }
+        var leadCol = min(col - 1, lines[storageRow].count - 1)
+        if leadCol > 0 && lines[storageRow][leadCol].width == 0 {
+            leadCol -= 1
+        }
+        guard leadCol >= 0, leadCol < lines[storageRow].count else { return }
+        lines[storageRow][leadCol].character = TerminalUnicodeWidth.combine(scalar, onto: lines[storageRow][leadCol].character)
+    }
+
+    private mutating func appendIfZWJContinuation(_ scalar: UnicodeScalar) -> Bool {
+        let storageRow = headIndex + row
+        guard lines.indices.contains(storageRow), col > 0 else { return false }
+        var leadCol = min(col - 1, lines[storageRow].count - 1)
+        if leadCol > 0 && lines[storageRow][leadCol].width == 0 {
+            leadCol -= 1
+        }
+        guard leadCol >= 0, leadCol < lines[storageRow].count else { return false }
+        guard lines[storageRow][leadCol].character.unicodeScalars.last?.value == 0x200D else { return false }
+        lines[storageRow][leadCol].character = TerminalUnicodeWidth.combine(scalar, onto: lines[storageRow][leadCol].character)
+        return true
     }
 }
 
@@ -246,9 +333,104 @@ public enum TerminalEmulatorEvent: Equatable, Sendable {
     case commandStarted
     case commandFinished(exitCode: Int)
     case cwdChanged(String)
+    case pathChanged(String)
+    case aliasesUpdated([String])
     case titleChanged(String)
     case alternateScreenChanged(Bool)
     case deviceResponse(String)
+}
+
+// MARK: - Command Formatting & Shell Completion Token Helpers
+
+public enum TerminalCommandFormatter {
+    /// Formats a command string for PTY submission.
+    /// Single-line commands are sent directly; multi-line commands (entered via `Shift+Enter`)
+    /// are wrapped in a current-shell `{ ... }` group so `preexec`/`precmd` (`OSC 633;C`/`D`)
+    /// fire once for the entire block while preserving `cd`, exports, aliases, and heredocs.
+    public static func payload(for rawCommand: String) -> String {
+        let normalized = rawCommand.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var trimmedEnd = normalized
+        while trimmedEnd.last == "\n" {
+            trimmedEnd.removeLast()
+        }
+        guard trimmedEnd.contains("\n") else {
+            return trimmedEnd + "\n"
+        }
+        return "{\n" + trimmedEnd + "\n}\n"
+    }
+}
+
+public enum TerminalCompletionHelper {
+    /// Finds the start index of the active completion token and whether it is in command position.
+    /// Respects backslash-escaped spaces (e.g. `cd Application\ Sup`) so path completion continues seamlessly.
+    public static func parseActiveToken(in input: String) -> (tokenStart: String.Index, isCommandPosition: Bool) {
+        var tokenStart = input.startIndex
+        var idx = input.startIndex
+        var escaped = false
+
+        while idx < input.endIndex {
+            let ch = input[idx]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == " " || ch == "\t" {
+                tokenStart = input.index(after: idx)
+            }
+            idx = input.index(after: idx)
+        }
+
+        if tokenStart == input.startIndex {
+            return (tokenStart, true)
+        }
+
+        let before = input[..<tokenStart].trimmingCharacters(in: .whitespaces)
+        let isCommandPos = before.isEmpty
+            || before.hasSuffix("|")
+            || before.hasSuffix("&&")
+            || before.hasSuffix("||")
+            || before.hasSuffix(";")
+        return (tokenStart, isCommandPos)
+    }
+
+    /// Removes shell backslash escapes from a path token before filesystem lookup.
+    public static func unescapeShellPath(_ token: String) -> String {
+        var out = ""
+        out.reserveCapacity(token.count)
+        var escaped = false
+        for ch in token {
+            if escaped {
+                out.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else {
+                out.append(ch)
+            }
+        }
+        if escaped {
+            out.append("\\")
+        }
+        return out
+    }
+
+    /// Escapes spaces and shell metacharacters in a completed path component while preserving `/` and leading `~`.
+    public static func escapeShellPath(_ path: String) -> String {
+        var out = ""
+        out.reserveCapacity(path.count + 4)
+        let special: Set<Character> = [
+            " ", "\t", "\\", "\"", "'", "(", ")", "[", "]", "{", "}",
+            "&", ";", "$", "*", "?", "<", ">", "|", "`", "#", "!"
+        ]
+        for ch in path {
+            if special.contains(ch) {
+                out.append("\\")
+            }
+            out.append(ch)
+        }
+        return out
+    }
 }
 
 public struct TerminalScreenSnapshot: Equatable, Sendable {
@@ -263,22 +445,41 @@ public struct TerminalScreenSnapshot: Equatable, Sendable {
     public let bracketedPasteMode: Bool
 }
 
-// MARK: - Unicode Display Width (ASCII fast-path + East Asian Wide / Emoji)
+// MARK: - Unicode Display Width (ASCII fast-path + East Asian Wide / Emoji / Combining)
 
 public enum TerminalUnicodeWidth {
+    /// Returns `true` for non-control combining marks, macOS NFD voiced sound marks, variation selectors, ZWJ, and emoji skin-tone modifiers.
+    public static func isCombiningOrZeroWidth(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        if v < 0x80 { return false }
+        return (0x0300...0x036F).contains(v)
+            || (0x1AB0...0x1AFF).contains(v)
+            || (0x1DC0...0x1DFF).contains(v)
+            || (0x20D0...0x20FF).contains(v)
+            || v == 0x3099 || v == 0x309A // macOS NFD combining dakuten / handakuten
+            || (0xFE00...0xFE0F).contains(v)
+            || (0xFE20...0xFE2F).contains(v)
+            || (0xE0100...0xE01EF).contains(v)
+            || (0x1F3FB...0x1F3FF).contains(v) // Emoji Fitzpatrick skin-tone modifiers
+            || v == 0x200B || v == 0x200C || v == 0x200D || v == 0xFEFF
+    }
+
+    /// Combines a trailing scalar onto an existing grapheme cluster when valid.
+    public static func combine(_ scalar: UnicodeScalar, onto base: Character) -> Character {
+        var combined = String(base)
+        combined.unicodeScalars.append(scalar)
+        if combined.count == 1, let first = combined.first {
+            return first
+        }
+        return base
+    }
+
     public static func displayWidth(of scalar: UnicodeScalar) -> Int {
         let v = scalar.value
         if v < 0x20 || v == 0x7F { return 0 }
         if v < 0x7F { return 1 }
 
-        // Combining diacritical marks & zero-width joiners/variation selectors
-        if (0x0300...0x036F).contains(v)
-            || (0x1AB0...0x1AFF).contains(v)
-            || (0x1DC0...0x1DFF).contains(v)
-            || (0x20D0...0x20FF).contains(v)
-            || (0xFE00...0xFE0F).contains(v)
-            || (0xFE20...0xFE2F).contains(v)
-            || v == 0x200B || v == 0x200C || v == 0x200D || v == 0xFEFF {
+        if isCombiningOrZeroWidth(scalar) {
             return 0
         }
 
@@ -787,13 +988,20 @@ public final class TerminalEmulator {
             currentStyle = .default
             return
         }
-        // Normalize colon sub-parameters (e.g. `38:2::r:g:b` or `38:5:n`) into integer list
-        let normalized = body.replacingOccurrences(of: ":", with: ";")
-        let codes = normalized.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
 
+        // Split top-level `;` parameters first so ISO-8613-6 colon sub-parameters
+        // (e.g. `38:2::r:g:b`, `38:5:n`, `4:3`) stay grouped and never leak into subsequent codes.
+        let tokens = body.split(separator: ";", omittingEmptySubsequences: false)
         var i = 0
-        while i < codes.count {
-            let code = codes[i]
+        while i < tokens.count {
+            let token = tokens[i]
+            if token.contains(":") {
+                applyColonSGRToken(token)
+                i += 1
+                continue
+            }
+
+            let code = token.isEmpty ? 0 : (Int(token) ?? 0)
             switch code {
             case 0:
                 currentStyle = .default
@@ -827,7 +1035,7 @@ public final class TerminalEmulator {
             case 30...37:
                 currentStyle.foreground = .ansi(UInt8(code - 30))
             case 38:
-                if let (color, consumed) = parseExtendedColor(codes, startIndex: i) {
+                if let (color, consumed) = parseSemicolonExtendedColor(tokens, startIndex: i) {
                     currentStyle.foreground = color
                     i += consumed
                 }
@@ -836,7 +1044,7 @@ public final class TerminalEmulator {
             case 40...47:
                 currentStyle.background = .ansi(UInt8(code - 40))
             case 48:
-                if let (color, consumed) = parseExtendedColor(codes, startIndex: i) {
+                if let (color, consumed) = parseSemicolonExtendedColor(tokens, startIndex: i) {
                     currentStyle.background = color
                     i += consumed
                 }
@@ -853,21 +1061,65 @@ public final class TerminalEmulator {
         }
     }
 
-    private func parseExtendedColor(_ codes: [Int], startIndex i: Int) -> (TerminalColor, Int)? {
-        guard i + 1 < codes.count else { return nil }
-        let mode = codes[i + 1]
-        if mode == 5, i + 2 < codes.count {
-            let idx = UInt8(max(0, min(255, codes[i + 2])))
+    private func applyColonSGRToken(_ token: Substring) {
+        let sub = token.split(separator: ":", omittingEmptySubsequences: false).map { part in
+            part.isEmpty ? nil : Int(part)
+        }
+        guard let head = sub.first ?? nil else { return }
+
+        switch head {
+        case 4: // Underline style (4:0 = off, 4:1..4:5 = single/double/curly/dotted/dashed)
+            let styleCode = (sub.count > 1 ? sub[1] : nil) ?? 1
+            currentStyle.underline = styleCode != 0
+        case 38, 48:
+            guard sub.count >= 2, let mode = sub[1] else { return }
+            let color: TerminalColor?
+            if mode == 5, sub.count >= 3 {
+                let idx = UInt8(max(0, min(255, sub[2] ?? 0)))
+                color = .ansi(idx)
+            } else if mode == 2 {
+                if sub.count >= 6 {
+                    // ISO-8613-6 standard form: `38:2:<colorspace>:r:g:b` (e.g. `38:2::255:128:64`)
+                    let r = UInt8(max(0, min(255, sub[3] ?? 0)))
+                    let g = UInt8(max(0, min(255, sub[4] ?? 0)))
+                    let b = UInt8(max(0, min(255, sub[5] ?? 0)))
+                    color = .rgb(r, g, b)
+                } else if sub.count == 5 {
+                    // Short colon form without colorspace slot: `38:2:r:g:b`
+                    let r = UInt8(max(0, min(255, sub[2] ?? 0)))
+                    let g = UInt8(max(0, min(255, sub[3] ?? 0)))
+                    let b = UInt8(max(0, min(255, sub[4] ?? 0)))
+                    color = .rgb(r, g, b)
+                } else {
+                    color = nil
+                }
+            } else {
+                color = nil
+            }
+            if let color {
+                if head == 38 {
+                    currentStyle.foreground = color
+                } else {
+                    currentStyle.background = color
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func parseSemicolonExtendedColor(_ tokens: [Substring], startIndex i: Int) -> (TerminalColor, Int)? {
+        guard i + 1 < tokens.count else { return nil }
+        let mode = Int(tokens[i + 1]) ?? -1
+        if mode == 5, i + 2 < tokens.count {
+            let idx = UInt8(max(0, min(255, Int(tokens[i + 2]) ?? 0)))
             return (.ansi(idx), 2)
         }
-        if mode == 2 {
-            // Supports both `38;2;r;g;b` and ISO colon-form `38;2;;r;g;b` (colorspace slot = 0)
-            if i + 4 < codes.count {
-                let r = UInt8(max(0, min(255, codes[i + 2])))
-                let g = UInt8(max(0, min(255, codes[i + 3])))
-                let b = UInt8(max(0, min(255, codes[i + 4])))
-                return (.rgb(r, g, b), 4)
-            }
+        if mode == 2, i + 4 < tokens.count {
+            let r = UInt8(max(0, min(255, Int(tokens[i + 2]) ?? 0)))
+            let g = UInt8(max(0, min(255, Int(tokens[i + 3]) ?? 0)))
+            let b = UInt8(max(0, min(255, Int(tokens[i + 4]) ?? 0)))
+            return (.rgb(r, g, b), 4)
         }
         return nil
     }
@@ -881,7 +1133,7 @@ public final class TerminalEmulator {
         } else if byte == 0x1B {
             parserState = .oscEsc
         } else {
-            if oscBuffer.count < 4096 {
+            if oscBuffer.count < 32_768 {
                 oscBuffer.append(byte)
             }
         }
@@ -930,19 +1182,26 @@ public final class TerminalEmulator {
             if !path.isEmpty {
                 emit(.cwdChanged(path))
             }
+        } else if body.hasPrefix("P;Path=") {
+            let pathEnv = String(body.dropFirst("P;Path=".count))
+            if !pathEnv.isEmpty {
+                emit(.pathChanged(pathEnv))
+            }
+        } else if body.hasPrefix("P;Aliases=") {
+            let raw = body.dropFirst("P;Aliases=".count)
+            let aliases = raw.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            emit(.aliasesUpdated(aliases))
         }
     }
 
     // MARK: - Grid Operations
 
-    private var activeGrid: [[TerminalCell]] {
-        get { isAltScreen ? alternateGrid : primaryGrid }
-        set {
-            if isAltScreen {
-                alternateGrid = newValue
-            } else {
-                primaryGrid = newValue
-            }
+    @inline(__always)
+    private func mutateActiveGrid(_ body: (inout [[TerminalCell]]) -> Void) {
+        if isAltScreen {
+            body(&alternateGrid)
+        } else {
+            body(&primaryGrid)
         }
     }
 
@@ -951,8 +1210,17 @@ public final class TerminalEmulator {
             activeBlockBuffer?.writeScalar(scalar, style: currentStyle)
         }
 
+        if TerminalUnicodeWidth.isCombiningOrZeroWidth(scalar) {
+            appendCombiningScalarToGrid(scalar)
+            return
+        }
+
         let width = TerminalUnicodeWidth.displayWidth(of: scalar)
         guard width > 0 else { return }
+
+        if appendIfGridZWJContinuation(scalar) {
+            return
+        }
 
         if pendingWrap {
             if autoWrap {
@@ -994,13 +1262,58 @@ public final class TerminalEmulator {
         }
     }
 
+    private func appendCombiningScalarToGrid(_ scalar: UnicodeScalar) {
+        let targetCol: Int
+        if pendingWrap {
+            targetCol = cols - 1
+        } else if cursorCol > 0 {
+            targetCol = cursorCol - 1
+        } else {
+            return
+        }
+        mutateActiveGrid { g in
+            guard cursorRow >= 0 && cursorRow < rows && targetCol >= 0 && targetCol < cols else { return }
+            var leadCol = targetCol
+            if leadCol > 0 && g[cursorRow][leadCol].width == 0 {
+                leadCol -= 1
+            }
+            g[cursorRow][leadCol].character = TerminalUnicodeWidth.combine(scalar, onto: g[cursorRow][leadCol].character)
+        }
+    }
+
+    private func appendIfGridZWJContinuation(_ scalar: UnicodeScalar) -> Bool {
+        let targetCol: Int
+        if pendingWrap {
+            targetCol = cols - 1
+        } else if cursorCol > 0 {
+            targetCol = cursorCol - 1
+        } else {
+            return false
+        }
+        var didCombine = false
+        mutateActiveGrid { g in
+            guard cursorRow >= 0 && cursorRow < rows && targetCol >= 0 && targetCol < cols else { return }
+            var leadCol = targetCol
+            if leadCol > 0 && g[cursorRow][leadCol].width == 0 {
+                leadCol -= 1
+            }
+            if g[cursorRow][leadCol].character.unicodeScalars.last?.value == 0x200D {
+                g[cursorRow][leadCol].character = TerminalUnicodeWidth.combine(scalar, onto: g[cursorRow][leadCol].character)
+                didCombine = true
+            }
+        }
+        return didCombine
+    }
+
     private func clearWideOverlap(row: Int, col: Int) {
         guard row >= 0 && row < rows && col >= 0 && col < cols else { return }
-        let existing = activeGrid[row][col]
-        if existing.width == 0 && col > 0 {
-            setCell(row: row, col: col - 1, cell: .blank)
-        } else if existing.width == 2 && col + 1 < cols {
-            setCell(row: row, col: col + 1, cell: .blank)
+        mutateActiveGrid { g in
+            let existing = g[row][col]
+            if existing.width == 0 && col > 0 {
+                g[row][col - 1] = .blank
+            } else if existing.width == 2 && col + 1 < cols {
+                g[row][col + 1] = .blank
+            }
         }
     }
 
@@ -1038,17 +1351,17 @@ public final class TerminalEmulator {
         let n = min(count, regionHeight)
         guard n > 0 else { return }
 
-        var g = activeGrid
         let blankRow = Self.makeBlankRow(cols: cols, style: eraseStyle())
-        if bottom - top + 1 > n {
-            for r in top...(bottom - n) {
-                g[r] = g[r + n]
+        mutateActiveGrid { g in
+            if bottom - top + 1 > n {
+                for r in top...(bottom - n) {
+                    g[r] = g[r + n]
+                }
+            }
+            for r in (bottom - n + 1)...bottom {
+                g[r] = blankRow
             }
         }
-        for r in (bottom - n + 1)...bottom {
-            g[r] = blankRow
-        }
-        activeGrid = g
     }
 
     private func scrollDown(count: Int) {
@@ -1058,17 +1371,17 @@ public final class TerminalEmulator {
         let n = min(count, regionHeight)
         guard n > 0 else { return }
 
-        var g = activeGrid
         let blankRow = Self.makeBlankRow(cols: cols, style: eraseStyle())
-        if bottom - top + 1 > n {
-            for r in stride(from: bottom, through: top + n, by: -1) {
-                g[r] = g[r - n]
+        mutateActiveGrid { g in
+            if bottom - top + 1 > n {
+                for r in stride(from: bottom, through: top + n, by: -1) {
+                    g[r] = g[r - n]
+                }
+            }
+            for r in top..<(top + n) {
+                g[r] = blankRow
             }
         }
-        for r in top..<(top + n) {
-            g[r] = blankRow
-        }
-        activeGrid = g
     }
 
     private func insertLines(count: Int) {
@@ -1090,78 +1403,95 @@ public final class TerminalEmulator {
     private func insertCharacters(count: Int) {
         let n = min(count, cols - cursorCol)
         guard n > 0 else { return }
-        var g = activeGrid
         let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
-        for c in stride(from: cols - 1, through: cursorCol + n, by: -1) {
-            g[cursorRow][c] = g[cursorRow][c - n]
+        let row = cursorRow
+        let col = cursorCol
+        let totalCols = cols
+        mutateActiveGrid { g in
+            for c in stride(from: totalCols - 1, through: col + n, by: -1) {
+                g[row][c] = g[row][c - n]
+            }
+            for c in col..<(col + n) {
+                g[row][c] = blank
+            }
         }
-        for c in cursorCol..<(cursorCol + n) {
-            g[cursorRow][c] = blank
-        }
-        activeGrid = g
     }
 
     private func deleteCharacters(count: Int) {
         let n = min(count, cols - cursorCol)
         guard n > 0 else { return }
-        var g = activeGrid
         let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
-        for c in cursorCol..<(cols - n) {
-            g[cursorRow][c] = g[cursorRow][c + n]
+        let row = cursorRow
+        let col = cursorCol
+        let totalCols = cols
+        mutateActiveGrid { g in
+            for c in col..<(totalCols - n) {
+                g[row][c] = g[row][c + n]
+            }
+            for c in (totalCols - n)..<totalCols {
+                g[row][c] = blank
+            }
         }
-        for c in (cols - n)..<cols {
-            g[cursorRow][c] = blank
-        }
-        activeGrid = g
     }
 
     private func eraseCharacters(count: Int) {
         let end = min(cols, cursorCol + count)
         let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
-        var g = activeGrid
-        for c in cursorCol..<end {
-            g[cursorRow][c] = blank
+        let row = cursorRow
+        let col = cursorCol
+        mutateActiveGrid { g in
+            for c in col..<end {
+                g[row][c] = blank
+            }
         }
-        activeGrid = g
     }
 
     private func eraseLine(mode: Int) {
-        var g = activeGrid
         let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
-        switch mode {
-        case 0:
-            for c in cursorCol..<cols { g[cursorRow][c] = blank }
-        case 1:
-            for c in 0...min(cursorCol, cols - 1) { g[cursorRow][c] = blank }
-        case 2:
-            g[cursorRow] = Self.makeBlankRow(cols: cols, style: eraseStyle())
-        default:
-            break
+        let style = eraseStyle()
+        let row = cursorRow
+        let col = cursorCol
+        let totalCols = cols
+        mutateActiveGrid { g in
+            switch mode {
+            case 0:
+                for c in col..<totalCols { g[row][c] = blank }
+            case 1:
+                for c in 0...min(col, totalCols - 1) { g[row][c] = blank }
+            case 2:
+                g[row] = Self.makeBlankRow(cols: totalCols, style: style)
+            default:
+                break
+            }
         }
-        activeGrid = g
     }
 
     private func eraseDisplay(mode: Int) {
-        var g = activeGrid
-        let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
-        let blankRow = Self.makeBlankRow(cols: cols, style: eraseStyle())
-        switch mode {
-        case 0:
-            for c in cursorCol..<cols { g[cursorRow][c] = blank }
-            if cursorRow + 1 < rows {
-                for r in (cursorRow + 1)..<rows { g[r] = blankRow }
+        let style = eraseStyle()
+        let blank = TerminalCell(character: " ", style: style, width: 1)
+        let blankRow = Self.makeBlankRow(cols: cols, style: style)
+        let row = cursorRow
+        let col = cursorCol
+        let totalCols = cols
+        let totalRows = rows
+        mutateActiveGrid { g in
+            switch mode {
+            case 0:
+                for c in col..<totalCols { g[row][c] = blank }
+                if row + 1 < totalRows {
+                    for r in (row + 1)..<totalRows { g[r] = blankRow }
+                }
+            case 1:
+                if row > 0 {
+                    for r in 0..<row { g[r] = blankRow }
+                }
+                for c in 0...min(col, totalCols - 1) { g[row][c] = blank }
+            case 2, 3:
+                g = Self.makeGrid(cols: totalCols, rows: totalRows, style: style)
+            default:
+                break
             }
-        case 1:
-            if cursorRow > 0 {
-                for r in 0..<cursorRow { g[r] = blankRow }
-            }
-            for c in 0...min(cursorCol, cols - 1) { g[cursorRow][c] = blank }
-        case 2, 3:
-            g = Self.makeGrid(cols: cols, rows: rows, style: eraseStyle())
-        default:
-            break
         }
-        activeGrid = g
     }
 
     private func eraseStyle() -> TerminalStyle {

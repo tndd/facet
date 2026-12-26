@@ -71,6 +71,9 @@ final class TerminalSession: ObservableObject {
     @Published var forceFullscreenView: Bool = false {
         didSet {
             if forceFullscreenView != oldValue {
+                if forceFullscreenView {
+                    screenRevision &+= 1
+                }
                 onFullscreenStateChanged?(isFullscreenTerminalActive)
             }
         }
@@ -102,7 +105,17 @@ final class TerminalSession: ObservableObject {
     private var pendingUIWorkItem: DispatchWorkItem?
     private var needsBlockSync = false
     private var needsScreenSync = false
-    private var cachedCommandNames: [String]?
+    private var cachedCommandNames: [String] = TerminalSession.shellBuiltins
+    private var shellPathEnv: String = ProcessInfo.processInfo.environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    private var shellAliases: [String] = []
+    private var commandScanGeneration: UInt64 = 0
+    private var gitBranchGeneration: UInt64 = 0
+
+    private static let shellBuiltins: [String] = [
+        "alias", "bg", "cd", "clear", "echo", "eval", "exec", "exit", "export",
+        "false", "fg", "history", "jobs", "kill", "open", "pwd", "set", "setopt",
+        "source", "true", "type", "unalias", "unset", "unsetopt", "which"
+    ]
 
     init() {
         emulator.onEvent = { [weak self] event in
@@ -141,7 +154,8 @@ final class TerminalSession: ObservableObject {
         emulator.reset()
 
         currentCwd = startDir
-        currentGitBranch = Self.detectGitBranch(in: startDir)
+        currentGitBranch = nil
+        refreshGitBranchAsync(for: startDir)
         isShellReady = false
         isCommandRunning = false
         isAlternateScreen = false
@@ -151,6 +165,8 @@ final class TerminalSession: ObservableObject {
         hasReceivedInitialReady = false
         pendingCommand = nil
         activeBlockID = nil
+        shellAliases = []
+        scheduleCommandNamesRefresh()
 
         let shellPath = Self.resolveShellPath()
         let isZsh = shellPath.hasSuffix("/zsh") || shellPath == "zsh"
@@ -395,7 +411,7 @@ final class TerminalSession: ObservableObject {
         isCommandRunning = true
 
         if isShellReady {
-            sendRawInput(rawCommand + "\n")
+            sendRawInput(TerminalCommandFormatter.payload(for: rawCommand))
         } else {
             pendingCommand = rawCommand
         }
@@ -428,35 +444,17 @@ final class TerminalSession: ObservableObject {
         sendControl(0x03) // Ctrl+C (SIGINT)
     }
 
-    /// Tab completion for commands (first token from `$PATH` + builtins) and file/folder paths relative to `currentCwd`.
+    /// Tab completion for commands (first token from login shell `$PATH` + aliases + builtins)
+    /// and shell-escaped file/folder paths relative to `currentCwd`.
     func completions(for input: String) -> (tokenStart: String.Index, commonInput: String?, candidates: [TerminalCompletionCandidate]) {
-        let tokenStart: String.Index
-        var isCommandPosition = true
-
-        // Find the last command-separator boundary or whitespace-delimited token
-        if let spaceIdx = input.lastIndex(where: { $0 == " " || $0 == "\t" }) {
-            tokenStart = input.index(after: spaceIdx)
-            let before = input[..<spaceIdx].trimmingCharacters(in: .whitespaces)
-            if before.isEmpty
-                || before.hasSuffix("|")
-                || before.hasSuffix("&&")
-                || before.hasSuffix("||")
-                || before.hasSuffix(";") {
-                isCommandPosition = true
-            } else {
-                isCommandPosition = false
-            }
-        } else {
-            tokenStart = input.startIndex
-            isCommandPosition = true
-        }
-
-        let token = String(input[tokenStart...])
+        let (tokenStart, isCommandPosition) = TerminalCompletionHelper.parseActiveToken(in: input)
+        let rawToken = String(input[tokenStart...])
+        let token = TerminalCompletionHelper.unescapeShellPath(rawToken)
         let basePrefix = String(input[..<tokenStart])
 
         // Command completion (first word, non-path token)
         if isCommandPosition && !token.isEmpty && !token.contains("/") && !token.hasPrefix(".") && !token.hasPrefix("~") {
-            let names = loadCommandNames()
+            let names = cachedCommandNames
             let matches = names.filter { $0.hasPrefix(token) }
             guard let first = matches.first else {
                 return (tokenStart, nil, [])
@@ -488,7 +486,7 @@ final class TerminalSession: ObservableObject {
             return (tokenStart, commonInput, Array(limited))
         }
 
-        // Path completion (supports empty token after space, ~, ~/..., absolute /..., and relative paths)
+        // Path completion (supports empty token after space, ~, ~/..., absolute /..., relative paths, and escaped spaces)
         let expandedToken: String
         let tokenDisplayPrefix: String
         if token == "~" {
@@ -560,13 +558,15 @@ final class TerminalSession: ObservableObject {
             if common.isEmpty { break }
         }
 
+        let escapedDisplayPrefix = TerminalCompletionHelper.escapeShellPath(tokenDisplayPrefix)
         let fm = FileManager.default
         let candidates: [TerminalCompletionCandidate] = matches.prefix(40).map { name in
             let fullMatchPath = (searchDir as NSString).appendingPathComponent(name)
             var isDir: ObjCBool = false
             let dirFlag = fm.fileExists(atPath: fullMatchPath, isDirectory: &isDir) && isDir.boolValue
             let label = dirFlag ? name + "/" : name
-            let replacement = basePrefix + tokenDisplayPrefix + label
+            let escapedName = TerminalCompletionHelper.escapeShellPath(name) + (dirFlag ? "/" : "")
+            let replacement = basePrefix + escapedDisplayPrefix + escapedName
             return TerminalCompletionCandidate(
                 id: "path:\(fullMatchPath)",
                 label: label,
@@ -580,7 +580,7 @@ final class TerminalSession: ObservableObject {
         if matches.count == 1, let only = candidates.first {
             commonInput = only.replacement
         } else if common.count > prefix.count {
-            commonInput = basePrefix + tokenDisplayPrefix + common
+            commonInput = basePrefix + escapedDisplayPrefix + TerminalCompletionHelper.escapeShellPath(common)
         } else {
             commonInput = nil
         }
@@ -588,30 +588,52 @@ final class TerminalSession: ObservableObject {
         return (tokenStart, commonInput, candidates)
     }
 
-    private func loadCommandNames() -> [String] {
-        if let cachedCommandNames {
-            return cachedCommandNames
+    private func scheduleCommandNamesRefresh() {
+        commandScanGeneration &+= 1
+        let gen = commandScanGeneration
+        let pathEnv = shellPathEnv
+        let aliases = shellAliases
+        let builtins = Self.shellBuiltins
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var seen = Set<String>(builtins)
+            for aliasName in aliases where !aliasName.isEmpty {
+                seen.insert(aliasName)
+            }
+            let fm = FileManager.default
+            var visitedDirs = Set<String>()
+            for rawDir in pathEnv.split(separator: ":") {
+                let dir = String(rawDir)
+                guard !dir.isEmpty, visitedDirs.insert(dir).inserted else { continue }
+                guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                for name in items where !name.hasPrefix(".") {
+                    if seen.contains(name) { continue }
+                    let fullPath = (dir as NSString).appendingPathComponent(name)
+                    if fm.isExecutableFile(atPath: fullPath) {
+                        seen.insert(name)
+                    }
+                }
+            }
+            let sorted = seen.sorted()
+            Task { @MainActor [weak self] in
+                guard let self, self.commandScanGeneration == gen else { return }
+                self.cachedCommandNames = sorted
+            }
         }
-        var seen = Set<String>([
-            "cd", "echo", "exit", "clear", "export", "source", "alias", "unalias",
-            "history", "pwd", "which", "type", "unset", "eval", "exec", "jobs",
-            "fg", "bg", "kill", "set", "setopt", "unsetopt", "true", "false", "open"
-        ])
-        let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        let fm = FileManager.default
-        for dir in pathEnv.split(separator: ":").map(String.init) where !dir.isEmpty {
-            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            for name in items where !name.hasPrefix(".") {
-                if seen.contains(name) { continue }
-                let fullPath = (dir as NSString).appendingPathComponent(name)
-                if fm.isExecutableFile(atPath: fullPath) {
-                    seen.insert(name)
+    }
+
+    private func refreshGitBranchAsync(for directory: String) {
+        gitBranchGeneration &+= 1
+        let gen = gitBranchGeneration
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let branch = Self.detectGitBranch(in: directory)
+            Task { @MainActor [weak self] in
+                guard let self, self.gitBranchGeneration == gen, self.currentCwd == directory else { return }
+                if self.currentGitBranch != branch {
+                    self.currentGitBranch = branch
                 }
             }
         }
-        let sorted = seen.sorted()
-        cachedCommandNames = sorted
-        return sorted
     }
 
     // MARK: - Private PTY I/O & Event Dispatch
@@ -637,11 +659,15 @@ final class TerminalSession: ObservableObject {
 
     private func consumePTYData(_ data: Data) {
         emulator.feed(data)
-        needsScreenSync = true
+        if isFullscreenTerminalActive {
+            needsScreenSync = true
+        }
         if activeBlockID != nil && !isAlternateScreen {
             needsBlockSync = true
         }
-        scheduleUIFlush()
+        if needsScreenSync || needsBlockSync {
+            scheduleUIFlush()
+        }
     }
 
     private func handleEmulatorEvent(_ event: TerminalEmulatorEvent) {
@@ -668,7 +694,19 @@ final class TerminalSession: ObservableObject {
         case .cwdChanged(let path):
             if currentCwd != path {
                 currentCwd = path
-                currentGitBranch = Self.detectGitBranch(in: path)
+                refreshGitBranchAsync(for: path)
+            }
+
+        case .pathChanged(let pathEnv):
+            if shellPathEnv != pathEnv {
+                shellPathEnv = pathEnv
+                scheduleCommandNamesRefresh()
+            }
+
+        case .aliasesUpdated(let aliases):
+            if shellAliases != aliases {
+                shellAliases = aliases
+                scheduleCommandNamesRefresh()
             }
 
         case .titleChanged(let title):
@@ -678,6 +716,9 @@ final class TerminalSession: ObservableObject {
 
         case .alternateScreenChanged(let entered):
             isAlternateScreen = entered
+            if entered {
+                needsScreenSync = true
+            }
             if entered, let activeID = activeBlockID,
                let idx = blocks.firstIndex(where: { $0.id == activeID }) {
                 blocks[idx].usedAlternateScreen = true
@@ -693,7 +734,7 @@ final class TerminalSession: ObservableObject {
     private func flushPendingCommandIfNeeded() {
         guard let cmd = pendingCommand else { return }
         pendingCommand = nil
-        sendRawInput(cmd + "\n")
+        sendRawInput(TerminalCommandFormatter.payload(for: cmd))
     }
 
     private func finishActiveBlock(exitCode: Int) {
@@ -724,7 +765,10 @@ final class TerminalSession: ObservableObject {
             self?.flushUINow()
         }
         pendingUIWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.008, execute: work)
+        // Fullscreen TUI needs 120Hz responsiveness (8ms); block streaming coalesces at 32ms
+        // so short commands like `la` finish in a single render on `finishActiveBlock`.
+        let delay: TimeInterval = isFullscreenTerminalActive ? 0.008 : 0.032
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func flushUINow() {
@@ -737,7 +781,9 @@ final class TerminalSession: ObservableObject {
         }
         if needsScreenSync {
             needsScreenSync = false
-            screenRevision &+= 1
+            if isFullscreenTerminalActive {
+                screenRevision &+= 1
+            }
         }
     }
 
@@ -816,6 +862,7 @@ final class TerminalSession: ObservableObject {
             }
             preexec_functions=(__facet_preexec)
             precmd_functions=(__facet_precmd)
+            printf '\\033]633;P;Path=%s\\007\\033]633;P;Aliases=%s\\007' "$PATH" "${(j:,:)${(k)aliases}}"
             """
             let zlogin = """
             if [[ -f "${FACET_ORIG_ZDOTDIR:-$HOME}/.zlogin" ]]; then
@@ -861,6 +908,7 @@ final class TerminalSession: ObservableObject {
             }
             trap '__facet_preexec' DEBUG
             PROMPT_COMMAND="__facet_precmd"
+            printf '\\033]633;P;Path=%s\\007\\033]633;P;Aliases=%s\\007' "$PATH" "$(compgen -a 2>/dev/null | paste -sd, -)"
             """
             try bashrc.write(to: dir.appendingPathComponent("facet.bashrc"), atomically: true, encoding: .utf8)
             return dir
@@ -870,7 +918,7 @@ final class TerminalSession: ObservableObject {
         }
     }
 
-    private static func detectGitBranch(in directory: String) -> String? {
+    private nonisolated static func detectGitBranch(in directory: String) -> String? {
         var url = URL(fileURLWithPath: directory)
         let fm = FileManager.default
         for _ in 0..<12 {
