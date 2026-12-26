@@ -2,7 +2,7 @@ import SwiftUI
 import FacetCore
 
 struct NoteCardActions {
-    let onOpen: () -> Void
+    let onOpen: (NoteViewAnchorBox) -> Void
     let onTogglePin: () -> Void
     let onToggleFloat: () -> Void
     let onToggleArchive: () -> Void
@@ -23,6 +23,7 @@ struct NoteCardView: View {
     let note: NoteItem
     let availableLabels: [String]
     let isListLayout: Bool
+    var isHiddenForHeroTransition: Bool = false
     let actions: NoteCardActions
 
     @Environment(\.colorScheme) private var colorScheme
@@ -32,6 +33,7 @@ struct NoteCardView: View {
     @State private var showColorPopover: Bool = false
     @State private var showLabelPopover: Bool = false
     @State private var justCopied: Bool = false
+    @State private var anchorBox = NoteViewAnchorBox()
 
     private var showControls: Bool {
         isHovered || showColorPopover || showLabelPopover
@@ -121,8 +123,11 @@ struct NoteCardView: View {
         .padding(.bottom, nscaled(8, by: s))
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
-                .fill(note.color.cardBackground(for: colorScheme))
+            ZStack {
+                NoteViewAnchorReporter(box: anchorBox)
+                RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
+                    .fill(note.color.cardBackground(for: colorScheme))
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
@@ -141,6 +146,7 @@ struct NoteCardView: View {
             x: 0,
             y: showControls ? 4 : 1
         )
+        .opacity(isHiddenForHeroTransition ? 0 : 1)
         .contentShape(RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous))
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.15)) {
@@ -148,7 +154,7 @@ struct NoteCardView: View {
             }
         }
         .onTapGesture {
-            actions.onOpen()
+            actions.onOpen(anchorBox)
         }
         .contextMenu {
             cardContextMenu
@@ -299,7 +305,7 @@ struct NoteCardView: View {
             }
         } else {
             Button {
-                actions.onOpen()
+                actions.onOpen(anchorBox)
             } label: {
                 Label("編集", systemImage: "pencil")
             }

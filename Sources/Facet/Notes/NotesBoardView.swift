@@ -63,6 +63,12 @@ struct NotesBoardView: View {
     @State private var composerCommitTrigger: Int = 0
 
     @State private var editingNoteID: UUID?
+    @State private var editingSourceFrame: CGRect?
+    @State private var editingCardAnchor: NoteViewAnchorBox?
+    @State private var isEditorExpanded: Bool = false
+    @State private var isEditorFadingToCenter: Bool = false
+    @State private var editorCloseWorkItem: DispatchWorkItem?
+    @State private var rootAnchorBox = NoteViewAnchorBox()
     @State private var showLabelsEditorSheet: Bool = false
     @State private var showEmptyTrashConfirm: Bool = false
 
@@ -103,45 +109,53 @@ struct NotesBoardView: View {
             colorFilter: selectedColorFilter
         )
 
-        ZStack(alignment: .bottomLeading) {
-            VStack(spacing: 0) {
-                NotesBoardTopBar(
-                    scope: scope,
-                    isSidebarVisible: $isSidebarVisible,
-                    searchText: $searchText,
-                    selectedColorFilter: $selectedColorFilter,
-                    layoutModeRaw: $layoutModeRaw,
-                    searchFocused: $isSearchFocused
-                )
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .bottomLeading) {
+                VStack(spacing: 0) {
+                    NotesBoardTopBar(
+                        scope: scope,
+                        isSidebarVisible: $isSidebarVisible,
+                        searchText: $searchText,
+                        selectedColorFilter: $selectedColorFilter,
+                        layoutModeRaw: $layoutModeRaw,
+                        searchFocused: $isSearchFocused
+                    )
 
-                Divider().opacity(colorScheme == .dark ? 0.28 : 0.55)
+                    Divider().opacity(colorScheme == .dark ? 0.28 : 0.55)
 
-                HStack(spacing: 0) {
-                    if isSidebarVisible {
-                        NotesBoardSidebar(
-                            store: store,
-                            scope: scope,
-                            isLabelsSectionExpanded: $isLabelsSectionExpanded,
-                            isColorsSectionExpanded: $isColorsSectionExpanded,
-                            onSelectScope: selectScope,
-                            onOpenLabelsEditor: { showLabelsEditorSheet = true }
-                        )
-                        .transition(.move(edge: .leading).combined(with: .opacity))
+                    HStack(spacing: 0) {
+                        if isSidebarVisible {
+                            NotesBoardSidebar(
+                                store: store,
+                                scope: scope,
+                                isLabelsSectionExpanded: $isLabelsSectionExpanded,
+                                isColorsSectionExpanded: $isColorsSectionExpanded,
+                                onSelectScope: selectScope,
+                                onOpenLabelsEditor: { showLabelsEditorSheet = true }
+                            )
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                        }
+
+                        boardCanvas(partitioned: partitioned)
                     }
+                }
+                .background(NoteColor.boardCanvasBackground(for: colorScheme))
 
-                    boardCanvas(partitioned: partitioned)
+                if let toast = store.undoToast {
+                    undoToastBanner(toast)
+                        .padding(.leading, isSidebarVisible ? nscaled(224, by: s) + nscaled(20, by: s) : nscaled(24, by: s))
+                        .padding(.bottom, nscaled(20, by: s))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .background(NoteColor.boardCanvasBackground(for: colorScheme))
-            .ignoresSafeArea(.container, edges: .top)
 
-            if let toast = store.undoToast {
-                undoToastBanner(toast)
-                    .padding(.leading, isSidebarVisible ? nscaled(224, by: s) + nscaled(20, by: s) : nscaled(24, by: s))
-                    .padding(.bottom, nscaled(20, by: s))
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            if let id = editingNoteID, let note = store.note(id: id) {
+                noteEditorZoomOverlay(note: note)
+                    .zIndex(100)
             }
         }
+        .background(NoteViewAnchorReporter(box: rootAnchorBox, isFlippedRoot: true))
+        .ignoresSafeArea(.container, edges: .top)
         .environment(\.notesUIScale, s)
         .environment(\.notesFontScale, fs)
         .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isSidebarVisible)
@@ -157,38 +171,20 @@ struct NotesBoardView: View {
             }
         }
         .onChange(of: commandBus.focusSearchTrigger) { _, _ in
+            guard editingNoteID == nil else { return }
             isSearchFocused = true
         }
         .onChange(of: commandBus.focusComposerTrigger) { _, _ in
+            guard editingNoteID == nil else { return }
             if !canShowComposer {
                 scope = .notes
             }
             composerFocusTrigger &+= 1
         }
         .onChange(of: commandBus.toggleSidebarTrigger) { _, _ in
+            guard editingNoteID == nil else { return }
             withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                 isSidebarVisible.toggle()
-            }
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { editingNoteID != nil },
-                set: { if !$0 { editingNoteID = nil } }
-            )
-        ) {
-            if let id = editingNoteID {
-                NoteEditorSheet(
-                    noteID: id,
-                    store: store,
-                    commandBus: commandBus,
-                    onJumpToLabel: { label in
-                        editingNoteID = nil
-                        scope = .label(label)
-                    },
-                    onClose: {
-                        editingNoteID = nil
-                    }
-                )
             }
         }
         .sheet(isPresented: $showLabelsEditorSheet) {
@@ -225,7 +221,8 @@ struct NotesBoardView: View {
 
     private func handleEscape() -> Bool {
         if editingNoteID != nil {
-            return false
+            closeNoteEditor()
+            return true
         }
         if showLabelsEditorSheet {
             showLabelsEditorSheet = false
@@ -241,6 +238,178 @@ struct NotesBoardView: View {
         }
         commandBus.requestCloseWindow()
         return true
+    }
+
+    // MARK: - Google Keep-Style Card Zoom Editor Overlay
+
+    private func openNoteEditor(note: NoteItem, anchor: NoteViewAnchorBox) {
+        guard !note.isTrashed else { return }
+        editorCloseWorkItem?.cancel()
+        editorCloseWorkItem = nil
+        composerCommitTrigger &+= 1
+        isSearchFocused = false
+
+        let sourceRect = anchor.frame(in: rootAnchorBox)
+        editingCardAnchor = anchor
+        editingSourceFrame = sourceRect
+        isEditorFadingToCenter = (sourceRect == nil)
+        isEditorExpanded = false
+        editingNoteID = note.id
+
+        DispatchQueue.main.async {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                isEditorExpanded = true
+            }
+        }
+    }
+
+    private func closeNoteEditor(returnToCard: Bool = true, afterClose: (() -> Void)? = nil) {
+        guard let currentID = editingNoteID else {
+            afterClose?()
+            return
+        }
+        editorCloseWorkItem?.cancel()
+        store.syncInlineHashtags(for: currentID)
+
+        if returnToCard, let freshRect = editingCardAnchor?.frame(in: rootAnchorBox) {
+            editingSourceFrame = freshRect
+            isEditorFadingToCenter = false
+        } else if !returnToCard || editingSourceFrame == nil {
+            isEditorFadingToCenter = true
+        }
+
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.90)) {
+            isEditorExpanded = false
+        }
+
+        let work = DispatchWorkItem {
+            editingNoteID = nil
+            editingSourceFrame = nil
+            editingCardAnchor = nil
+            isEditorFadingToCenter = false
+            editorCloseWorkItem = nil
+            afterClose?()
+        }
+        editorCloseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: work)
+    }
+
+    private func noteEditorZoomOverlay(note: NoteItem) -> some View {
+        GeometryReader { geo in
+            let boardSize = geo.size
+            let targetWidth = min(metrics.sheetWidth, max(360, boardSize.width - 48))
+            let targetHeight = min(metrics.sheetHeight, max(300, boardSize.height - 64))
+            let targetRect = CGRect(
+                x: round((boardSize.width - targetWidth) / 2),
+                y: round((boardSize.height - targetHeight) / 2),
+                width: targetWidth,
+                height: targetHeight
+            )
+
+            let fallbackCollapsed = CGRect(
+                x: round((boardSize.width - targetWidth * 0.92) / 2),
+                y: round((boardSize.height - targetHeight * 0.92) / 2),
+                width: round(targetWidth * 0.92),
+                height: round(targetHeight * 0.92)
+            )
+            let collapsedRect: CGRect = {
+                guard !isEditorFadingToCenter, let src = editingSourceFrame else {
+                    return fallbackCollapsed
+                }
+                return src
+            }()
+
+            let activeRect = isEditorExpanded ? targetRect : collapsedRect
+            let cornerRadius = isEditorExpanded ? nscaled(12, by: s) : nscaled(10, by: s)
+            let widthRatio = max(0.35, min(1.0, activeRect.width / max(1, targetWidth)))
+
+            ZStack(alignment: .topLeading) {
+                Color.black
+                    .opacity(isEditorExpanded ? (colorScheme == .dark ? 0.56 : 0.30) : 0.0)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        closeNoteEditor()
+                    }
+
+                ZStack(alignment: .topLeading) {
+                    collapsedCardSnapshot(note: note)
+                        .frame(width: activeRect.width, height: activeRect.height, alignment: .topLeading)
+                        .opacity(isEditorExpanded ? 0 : 1)
+                        .allowsHitTesting(false)
+
+                    NoteEditorSheet(
+                        noteID: note.id,
+                        store: store,
+                        commandBus: commandBus,
+                        overrideWidth: targetWidth,
+                        overrideHeight: targetHeight,
+                        onJumpToLabel: { label in
+                            closeNoteEditor(returnToCard: false) {
+                                scope = .label(label)
+                            }
+                        },
+                        onClose: {
+                            closeNoteEditor()
+                        },
+                        onCloseWithoutReturn: {
+                            closeNoteEditor(returnToCard: false)
+                        }
+                    )
+                    .scaleEffect(widthRatio, anchor: .topLeading)
+                    .opacity(isEditorExpanded ? 1 : 0)
+                    .allowsHitTesting(isEditorExpanded)
+                }
+                .frame(width: activeRect.width, height: activeRect.height, alignment: .topLeading)
+                .background(note.color.cardBackground(for: colorScheme))
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            note.color.cardBorder(for: colorScheme, isHovered: true),
+                            lineWidth: isEditorExpanded ? 1.0 : 0.85
+                        )
+                )
+                .shadow(
+                    color: Color.black.opacity(
+                        isEditorExpanded
+                            ? (colorScheme == .dark ? 0.58 : 0.24)
+                            : (colorScheme == .dark ? 0.16 : 0.06)
+                    ),
+                    radius: isEditorExpanded ? 28 : 4,
+                    x: 0,
+                    y: isEditorExpanded ? 12 : 2
+                )
+                .opacity((!isEditorExpanded && isEditorFadingToCenter) ? 0 : 1)
+                .offset(x: activeRect.minX, y: activeRect.minY)
+            }
+            .frame(width: boardSize.width, height: boardSize.height, alignment: .topLeading)
+        }
+    }
+
+    private func collapsedCardSnapshot(note: NoteItem) -> some View {
+        let isShortSingleLine = note.title.isEmpty && note.body.count <= 42 && !note.body.contains("\n")
+        return VStack(alignment: .leading, spacing: nscaled(7, by: s)) {
+            if !note.title.isEmpty {
+                Text(note.title)
+                    .font(.system(size: nfont(15, by: fs), weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(nfont(3, by: fs))
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !note.body.isEmpty {
+                Text(note.body)
+                    .font(.system(size: nfont(isShortSingleLine ? 14 : 13.5, by: fs)))
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineSpacing(nfont(4, by: fs))
+                    .lineLimit(layoutMode == .list ? 10 : 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, nscaled(15, by: s))
+        .padding(.top, nscaled(14, by: s))
+        .padding(.bottom, nscaled(8, by: s))
     }
 
     // MARK: - Main Board Canvas
@@ -384,12 +553,10 @@ struct NotesBoardView: View {
                         note: note,
                         availableLabels: labels,
                         isListLayout: layoutMode == .list,
+                        isHiddenForHeroTransition: editingNoteID == note.id,
                         actions: NoteCardActions(
-                            onOpen: {
-                                composerCommitTrigger &+= 1
-                                if !note.isTrashed {
-                                    editingNoteID = note.id
-                                }
+                            onOpen: { anchor in
+                                openNoteEditor(note: note, anchor: anchor)
                             },
                             onTogglePin: { store.togglePin(id: note.id) },
                             onToggleFloat: { store.toggleFloating(id: note.id) },

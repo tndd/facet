@@ -35,6 +35,49 @@ func nfont(_ value: CGFloat, by scale: CGFloat) -> CGFloat {
     round(value * scale * 2) / 2
 }
 
+// MARK: - Zero-Overhead Frame Anchor Bridge (for Google Keep Card Zoom Transition)
+
+/// Holds a weak reference to an underlying NSView so card coordinates can be queried
+/// on demand (e.g. on click / close) without triggering SwiftUI state updates while scrolling.
+final class NoteViewAnchorBox {
+    weak var view: NSView?
+
+    func frame(in rootBox: NoteViewAnchorBox) -> CGRect? {
+        guard let source = view, let root = rootBox.view,
+              source.window != nil, source.window === root.window else {
+            return nil
+        }
+        let rect = source.convert(source.bounds, to: root)
+        guard rect.width > 1, rect.height > 1 else { return nil }
+        return rect
+    }
+}
+
+private final class FlippedAnchorNSView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class PassthroughAnchorNSView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Transparent AppKit view placed behind the board root (with `isFlipped = true`) or behind a note card.
+struct NoteViewAnchorReporter: NSViewRepresentable {
+    let box: NoteViewAnchorBox
+    var isFlippedRoot: Bool = false
+
+    func makeNSView(context: Context) -> NSView {
+        let view: NSView = isFlippedRoot ? FlippedAnchorNSView() : PassthroughAnchorNSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        box.view = nsView
+    }
+}
+
 // MARK: - Responsive Waterfall Masonry Layout (Google Keep Style)
 
 struct MasonryLayout: Layout {

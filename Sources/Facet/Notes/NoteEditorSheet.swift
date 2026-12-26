@@ -44,8 +44,11 @@ struct NoteEditorSheet: View {
     let noteID: UUID
     @ObservedObject var store: NoteStore
     @ObservedObject var commandBus: NotesBoardCommandBus
+    var overrideWidth: CGFloat? = nil
+    var overrideHeight: CGFloat? = nil
     let onJumpToLabel: (String) -> Void
     let onClose: () -> Void
+    var onCloseWithoutReturn: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var localTitle: String = ""
@@ -63,7 +66,7 @@ struct NoteEditorSheet: View {
     var body: some View {
         let m = metrics
         Group {
-            if let note = store.note(id: noteID), !note.isTrashed {
+            if let note = store.note(id: noteID) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Header: Borderless title + pin/float toggles
                     HStack(alignment: .top, spacing: round(10 * m.scale)) {
@@ -200,8 +203,9 @@ struct NoteEditorSheet: View {
                             size: m.iconButtonSize,
                             iconSize: m.actionIconSize
                         ) {
+                            store.syncInlineHashtags(for: noteID)
                             store.toggleArchive(id: noteID)
-                            finishAndClose()
+                            (onCloseWithoutReturn ?? onClose)()
                         }
 
                         NoteIconButton(
@@ -227,7 +231,7 @@ struct NoteEditorSheet: View {
                             iconSize: m.actionIconSize
                         ) {
                             store.moveToTrash(id: noteID)
-                            onClose()
+                            (onCloseWithoutReturn ?? onClose)()
                         }
 
                         Spacer()
@@ -247,7 +251,7 @@ struct NoteEditorSheet: View {
                     .padding(.horizontal, m.footerHorizontalPadding)
                     .padding(.vertical, m.footerVerticalPadding)
                 }
-                .frame(width: m.sheetWidth, height: m.sheetHeight)
+                .frame(width: overrideWidth ?? m.sheetWidth, height: overrideHeight ?? m.sheetHeight)
                 .background(note.color.cardBackground(for: colorScheme))
                 .onAppear {
                     if !didLoadInitial {
@@ -265,20 +269,15 @@ struct NoteEditorSheet: View {
                 .onChange(of: note.body) { _, external in
                     if external != localBody { localBody = external }
                 }
-                .background {
-                    Group {
-                        Button("") { finishAndClose() }
-                            .keyboardShortcut(.escape, modifiers: [])
-                        Button("") { commandBus.requestOpenSettings() }
-                            .keyboardShortcut(",", modifiers: .command)
+                .onChange(of: note.isTrashed) { _, trashed in
+                    if trashed {
+                        (onCloseWithoutReturn ?? onClose)()
                     }
-                    .opacity(0)
-                    .frame(width: 0, height: 0)
                 }
             } else {
                 Color.clear
                     .frame(width: 1, height: 1)
-                    .onAppear { onClose() }
+                    .onAppear { (onCloseWithoutReturn ?? onClose)() }
             }
         }
     }
