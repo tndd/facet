@@ -34,7 +34,6 @@ struct NoteEditorLayoutMetrics {
     var footerHorizontalPadding: CGFloat { round(16 * scale) }
     var footerVerticalPadding: CGFloat { round(10 * scale) }
     var chipHorizontalPadding: CGFloat { round(20 * scale) }
-    var doneButtonControlSize: ControlSize { scale >= 1.1 ? .regular : .small }
 }
 
 // MARK: - Spacious Google Keep-Style Modal Note Editor
@@ -240,11 +239,14 @@ struct NoteEditorSheet: View {
                             .foregroundStyle(.tertiary)
                             .padding(.trailing, round(8 * m.scale))
 
-                        Button("完了") {
+                        NoteActionButton(
+                            title: "完了",
+                            style: .subtle,
+                            scale: m.scale,
+                            fontScale: m.textScale
+                        ) {
                             finishAndClose()
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(m.doneButtonControlSize)
                         .keyboardShortcut(.return, modifiers: .command)
                     }
                     .padding(.horizontal, m.footerHorizontalPadding)
@@ -379,12 +381,12 @@ struct NoteEditorStaticPreview: View {
                     .foregroundStyle(.tertiary)
                     .padding(.trailing, round(8 * m.scale))
 
-                Text("完了")
-                    .font(.system(size: m.doneButtonControlSize == .regular ? 13 : 11.5, weight: .medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, m.doneButtonControlSize == .regular ? 12 : 9)
-                    .padding(.vertical, m.doneButtonControlSize == .regular ? 4 : 3)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                NoteActionButtonLabel(
+                    title: "完了",
+                    style: .subtle,
+                    scale: m.scale,
+                    fontScale: m.textScale
+                )
             }
             .padding(.horizontal, m.footerHorizontalPadding)
             .padding(.vertical, m.footerVerticalPadding)

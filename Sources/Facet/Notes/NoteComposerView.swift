@@ -193,18 +193,16 @@ struct NoteComposerView: View {
                     .padding(.vertical, nscaled(5, by: s))
                     .contentShape(Rectangle())
 
-                    Button {
+                    NoteActionButton(
+                        title: "追加",
+                        style: .warmPrimary,
+                        scale: s,
+                        fontScale: fs,
+                        isDisabled: isDraftEmpty
+                    ) {
                         commitDraft()
                         reset(collapse: true)
-                    } label: {
-                        Text("追加")
-                            .font(.system(size: nfont(12.5, by: fs), weight: .semibold))
-                            .padding(.horizontal, nscaled(12, by: s))
-                            .padding(.vertical, nscaled(5, by: s))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(s >= 1.1 ? .regular : .small)
-                    .disabled(isDraftEmpty)
                     .keyboardShortcut(.return, modifiers: .command)
                 }
                 .padding(.horizontal, nscaled(12, by: s))
