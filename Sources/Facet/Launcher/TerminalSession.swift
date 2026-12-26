@@ -16,7 +16,22 @@ struct TerminalBlockModel: Identifiable, Equatable {
     var renderedLines: [[TerminalStyledSpan]]
     var plainText: String
     var truncatedLineCount: Int
+    var outputRevision: UInt64 = 0
     var isCollapsed: Bool = false
+
+    static func == (lhs: TerminalBlockModel, rhs: TerminalBlockModel) -> Bool {
+        lhs.id == rhs.id
+            && lhs.command == rhs.command
+            && lhs.cwd == rhs.cwd
+            && lhs.startedAt == rhs.startedAt
+            && lhs.finishedAt == rhs.finishedAt
+            && lhs.exitCode == rhs.exitCode
+            && lhs.isRunning == rhs.isRunning
+            && lhs.usedAlternateScreen == rhs.usedAlternateScreen
+            && lhs.truncatedLineCount == rhs.truncatedLineCount
+            && lhs.outputRevision == rhs.outputRevision
+            && lhs.isCollapsed == rhs.isCollapsed
+    }
 
     var durationText: String? {
         guard let finishedAt else { return nil }
@@ -558,6 +573,7 @@ final class TerminalSession: ObservableObject {
     }
 
     private func finishActiveBlock(exitCode: Int) {
+        needsBlockSync = false
         syncActiveBlockFromBuffer()
         if let activeID = activeBlockID,
            let idx = blocks.firstIndex(where: { $0.id == activeID }) {
@@ -584,7 +600,7 @@ final class TerminalSession: ObservableObject {
             self?.flushUINow()
         }
         pendingUIWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.008, execute: work)
     }
 
     private func flushUINow() {
@@ -607,9 +623,11 @@ final class TerminalSession: ObservableObject {
               let idx = blocks.firstIndex(where: { $0.id == activeID }) else {
             return
         }
-        blocks[idx].renderedLines = buffer.renderedLines()
-        blocks[idx].plainText = buffer.plainText()
+        let rendered = buffer.renderedLines()
+        blocks[idx].renderedLines = rendered
+        blocks[idx].plainText = TerminalBlockBuffer.plainText(from: rendered)
         blocks[idx].truncatedLineCount = buffer.truncatedLineCount
+        blocks[idx].outputRevision &+= 1
     }
 
     private func cleanupTempDir() {

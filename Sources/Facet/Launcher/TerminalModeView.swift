@@ -363,6 +363,8 @@ private struct TerminalBlockCard: View {
     let onRerun: () -> Void
     let onToggleCollapse: () -> Void
 
+    @State private var cachedOutput: CachedTerminalOutput?
+
     private var cardBackground: Color {
         Color.primary.opacity(isDark ? 0.055 : 0.04)
     }
@@ -461,7 +463,7 @@ private struct TerminalBlockCard: View {
                                 .foregroundStyle(Color.secondary)
                         }
 
-                        Text(TerminalColorPalette.attributedString(for: block.renderedLines, fontSize: fontSize, isDark: isDark))
+                        Text(resolvedAttributedOutput)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -499,6 +501,47 @@ private struct TerminalBlockCard: View {
             RoundedRectangle(cornerRadius: round(10 * scale), style: .continuous)
                 .strokeBorder(cardBorderColor, lineWidth: 0.75)
         )
+        .onAppear {
+            refreshCachedOutputIfNeeded()
+        }
+        .onChange(of: block.outputRevision) { _, _ in
+            refreshCachedOutputIfNeeded()
+        }
+        .onChange(of: fontSize) { _, _ in
+            refreshCachedOutputIfNeeded()
+        }
+        .onChange(of: isDark) { _, _ in
+            refreshCachedOutputIfNeeded()
+        }
+    }
+
+    private var resolvedAttributedOutput: AttributedString {
+        if let cached = cachedOutput,
+           cached.revision == block.outputRevision,
+           cached.fontSize == fontSize,
+           cached.isDark == isDark {
+            return cached.value
+        }
+        return TerminalColorPalette.attributedString(for: block.renderedLines, fontSize: fontSize, isDark: isDark)
+    }
+
+    private func refreshCachedOutputIfNeeded() {
+        guard !block.renderedLines.isEmpty else {
+            cachedOutput = nil
+            return
+        }
+        if let cached = cachedOutput,
+           cached.revision == block.outputRevision,
+           cached.fontSize == fontSize,
+           cached.isDark == isDark {
+            return
+        }
+        cachedOutput = CachedTerminalOutput(
+            revision: block.outputRevision,
+            fontSize: fontSize,
+            isDark: isDark,
+            value: TerminalColorPalette.attributedString(for: block.renderedLines, fontSize: fontSize, isDark: isDark)
+        )
     }
 
     @ViewBuilder
@@ -522,6 +565,15 @@ private struct TerminalBlockCard: View {
             }
         }
     }
+}
+
+// MARK: - Cached Attributed Output
+
+private struct CachedTerminalOutput {
+    let revision: UInt64
+    let fontSize: CGFloat
+    let isDark: Bool
+    let value: AttributedString
 }
 
 // MARK: - Thin Overlay Scroll Indicator (avoids legacy NSScroller gutter)

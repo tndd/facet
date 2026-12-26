@@ -219,11 +219,14 @@ public struct TerminalBlockBuffer: Equatable, Sendable {
         return output
     }
 
-    public func plainText() -> String {
-        let rendered = renderedLines()
-        return rendered.map { line in
+    public static func plainText(from renderedLines: [[TerminalStyledSpan]]) -> String {
+        renderedLines.map { line in
             line.map(\.text).joined()
         }.joined(separator: "\n")
+    }
+
+    public func plainText() -> String {
+        Self.plainText(from: renderedLines())
     }
 
     private mutating func ensureColumnCapacity(row: Int, col: Int) {
