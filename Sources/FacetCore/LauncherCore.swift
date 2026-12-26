@@ -7,6 +7,7 @@ public enum LauncherSearchMode: Equatable, Sendable {
     case files
     case clipboard
     case note
+    case terminal
 }
 
 public struct ParsedLauncherQuery: Equatable, Sendable {
@@ -24,9 +25,12 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
     /// - Leading space `" "`, `"'"`, or `"f "` enters File Search mode (Alfred-style).
     /// - Leading `"cb "` or `"clip "` enters Clipboard History mode.
     /// - Leading `"k "`, `"m "`, or `"n "` enters Quick Note mode.
+    /// - Leading `"t "` enters Disposable Quick Terminal mode.
     public static func parse(_ raw: String, forcedMode: LauncherSearchMode? = nil) -> ParsedLauncherQuery {
         if let forcedMode, forcedMode != .all {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = forcedMode == .terminal || forcedMode == .note
+                ? raw
+                : raw.trimmingCharacters(in: .whitespacesAndNewlines)
             return ParsedLauncherQuery(mode: forcedMode, term: trimmed, explicitPrefix: false)
         }
 
@@ -54,6 +58,10 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
         if lower.hasPrefix("k ") || lower.hasPrefix("m ") || lower.hasPrefix("n ") {
             let rest = String(raw.dropFirst(2))
             return ParsedLauncherQuery(mode: .note, term: rest, explicitPrefix: true)
+        }
+        if lower.hasPrefix("t ") {
+            let rest = String(raw.dropFirst(2))
+            return ParsedLauncherQuery(mode: .terminal, term: rest, explicitPrefix: true)
         }
 
         return ParsedLauncherQuery(

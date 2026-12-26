@@ -50,10 +50,24 @@ struct LauncherSettingsPane: View {
                     }
                     .controlSize(.small)
                 }
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("クイックターミナルをプレビュー")
+                            .font(.system(size: 13))
+                        Text("t + Space で変形する使い捨て Warp 風ターミナル")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("ターミナルを開く") {
+                        state.toggleLauncher(mode: .terminal)
+                    }
+                    .controlSize(.small)
+                }
             } header: {
                 Text("動作確認")
             } footer: {
-                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード、k / m / n でメモへ即切替できます。")
+                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード、k / m / n でメモ、t で使い捨てターミナルへ即切替できます。")
             }
 
             Section {
@@ -163,6 +177,58 @@ struct LauncherSettingsPane: View {
                 Text("基本設定")
             } footer: {
                 Text("インデックス済み：\(state.launcherIndexedAppCount) 件（kqueue 監視により待機時 CPU 0%・ファイル検索は入力時のみ Spotlight を非同期利用）。")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("横幅")
+                        Spacer()
+                        Text("\(Int(state.config.launcher.terminalWidth.rounded())) pt")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if abs(state.config.launcher.terminalWidth - 820) > 1 {
+                            Button("標準 (820 pt)") {
+                                state.config.launcher.terminalWidth = 820
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $state.config.launcher.terminalWidth,
+                        in: 540...1440,
+                        step: 20
+                    )
+                    .disabled(!state.config.launcher.enabled)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("高さ")
+                        Spacer()
+                        Text("\(Int(state.config.launcher.terminalHeight.rounded())) pt")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if abs(state.config.launcher.terminalHeight - 520) > 1 {
+                            Button("標準 (520 pt)") {
+                                state.config.launcher.terminalHeight = 520
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $state.config.launcher.terminalHeight,
+                        in: 320...960,
+                        step: 20
+                    )
+                    .disabled(!state.config.launcher.enabled)
+                }
+            } header: {
+                Text("クイックターミナル（t + Space）")
+            } footer: {
+                Text("t + Space でランチャーがアニメーション拡大して Warp 風ターミナルに変形します。vim / less 等のフルスクリーン対話アプリにも対応し、フォーカスが外れるとセッションは即時破棄されます。空行で Esc を押すと元のランチャーへ戻ります。")
             }
 
             Section {

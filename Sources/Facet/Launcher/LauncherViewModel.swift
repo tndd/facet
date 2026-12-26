@@ -20,6 +20,7 @@ struct LauncherCommand: Identifiable, Sendable {
         case startScreenSaver
         case openClipboardHistory
         case openNotesBoard
+        case openQuickTerminal
     }
 }
 
@@ -92,6 +93,9 @@ final class LauncherViewModel: ObservableObject {
     @Published var query: String = "" {
         didSet {
             if query != oldValue && !isBatchUpdating {
+                if !isApplyingCompletion && !terminalCompletions.isEmpty {
+                    clearTerminalCompletions()
+                }
                 recomputeResults()
             }
         }
@@ -110,7 +114,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var effectiveMode: LauncherSearchMode = .all {
         didSet {
             if effectiveMode != oldValue {
-                onModeChanged?(effectiveMode)
+                onModeChanged?(oldValue, effectiveMode)
             }
         }
     }
@@ -125,16 +129,25 @@ final class LauncherViewModel: ObservableObject {
     @Published var windowScale: Double = 1.0
     @Published var widthScale: Double = 1.0
     @Published var backdropOpacity: Double = 0.45
+    @Published var terminalWidth: Double = 820
+    @Published var terminalHeight: Double = 520
+    /// Explicit panel dimensions driven during terminal mode and smooth morph transitions.
+    @Published var morphWidth: CGFloat?
+    @Published var morphHeight: CGFloat?
     @Published var isCommandHeld: Bool = false
     @Published var copiedEntryID: UUID?
+    @Published var terminalCompletions: [TerminalCompletionCandidate] = []
+    @Published var terminalCompletionIndex: Int = 0
 
     let appIndex: AppIndexService
     let fileSearch: SpotlightFileSearch
     let clipboardMonitor: ClipboardMonitor
     let frecency: FrecencyStore
+    let terminalSession = TerminalSession()
 
     var onRequestExecute: ((LauncherResultKind, Bool) -> Void)?
-    var onModeChanged: ((LauncherSearchMode) -> Void)?
+    var onRequestHide: (() -> Void)?
+    var onModeChanged: ((LauncherSearchMode, LauncherSearchMode) -> Void)?
     var onDidCopyClipboardEntry: ((ClipboardEntry) -> Void)?
 
     private var copiedFeedbackGeneration: Int = 0
@@ -142,6 +155,10 @@ final class LauncherViewModel: ObservableObject {
     private var cachedFileHits: [SpotlightFileHit] = []
     private var lastFileQueryTerm: String = ""
     private var isBatchUpdating: Bool = false
+    private var isTerminalSessionActive: Bool = false
+    private var terminalHistoryIndex: Int?
+    private var terminalDraftBeforeHistory: String = ""
+    private var isApplyingCompletion: Bool = false
 
     static let builtInCommands: [LauncherCommand] = [
         LauncherCommand(
@@ -170,6 +187,15 @@ final class LauncherViewModel: ObservableObject {
             tint: .yellow,
             keywords: ["note", "notes", "board", "keep", "memo", "メモ", "付箋", "付箋ボード", "メモ一覧"],
             action: .openNotesBoard
+        ),
+        LauncherCommand(
+            id: "cmd:facet.terminal",
+            title: "クイックターミナルを開く",
+            subtitle: "使い捨ての Warp 風ターミナル（t + Space）",
+            symbol: "terminal.fill",
+            tint: .teal,
+            keywords: ["terminal", "shell", "zsh", "bash", "cli", "warp", "ターミナル", "シェル"],
+            action: .openQuickTerminal
         ),
         LauncherCommand(
             id: "cmd:facet.appearance",
@@ -217,7 +243,9 @@ final class LauncherViewModel: ObservableObject {
         maxVisibleResults: Int = 5,
         windowScale: Double = 1.0,
         widthScale: Double = 1.0,
-        backdropOpacity: Double = 0.45
+        backdropOpacity: Double = 0.45,
+        terminalWidth: Double = 820,
+        terminalHeight: Double = 520
     ) {
         self.appIndex = appIndex
         self.fileSearch = fileSearch
@@ -227,6 +255,12 @@ final class LauncherViewModel: ObservableObject {
         self.windowScale = max(0.75, min(1.4, windowScale))
         self.widthScale = max(0.7, min(1.5, widthScale))
         self.backdropOpacity = max(0.0, min(0.85, backdropOpacity))
+        self.terminalWidth = max(540, min(1440, terminalWidth))
+        self.terminalHeight = max(320, min(960, terminalHeight))
+
+        self.terminalSession.onRequestExit = { [weak self] in
+            self?.returnToAllMode()
+        }
     }
 
     var selectedResult: LauncherResultKind? {
@@ -237,6 +271,7 @@ final class LauncherViewModel: ObservableObject {
     func prepareForOpen(initialMode: LauncherSearchMode) {
         clipboardMonitor.checkNow()
         fileSearch.cancelAll()
+        stopTerminalSession()
         cachedFileHits = []
         lastFileQueryTerm = ""
         isSearchingFiles = false
@@ -251,6 +286,7 @@ final class LauncherViewModel: ObservableObject {
 
     func cleanupOnClose() {
         fileSearch.cancelAll()
+        stopTerminalSession()
         isSearchingFiles = false
         isCommandHeld = false
         frecency.flush()
@@ -268,17 +304,18 @@ final class LauncherViewModel: ObservableObject {
                 activeTab = .clipboard
                 selectedIndex = 0
             }
-        case .note:
-            // Preserve the user's draft in note mode; do not wipe text on Tab
+        case .note, .terminal:
+            // Preserve the user's draft in note / terminal mode
             break
         case .clipboard:
             returnToAllMode()
         }
     }
 
-    /// Exits Files / Clipboard / Note sub-mode and returns cleanly to the main All launcher mode.
+    /// Exits Files / Clipboard / Note / Terminal sub-mode and returns cleanly to the main All launcher mode.
     func returnToAllMode() {
         fileSearch.cancelAll()
+        stopTerminalSession()
         cachedFileHits = []
         lastFileQueryTerm = ""
         isSearchingFiles = false
@@ -288,6 +325,120 @@ final class LauncherViewModel: ObservableObject {
             activeTab = .all
             selectedIndex = 0
         }
+    }
+
+    // MARK: - Disposable Quick Terminal Helpers
+
+    func startTerminalSessionIfNeeded() {
+        guard !isTerminalSessionActive else { return }
+        isTerminalSessionActive = true
+        terminalHistoryIndex = nil
+        terminalDraftBeforeHistory = ""
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let estCols = max(40, Int((terminalWidth - 28) / 7.8))
+        let estRows = max(12, Int((terminalHeight - 74) / 17.0))
+        terminalSession.start(cols: estCols, rows: estRows, isDark: isDark)
+    }
+
+    func stopTerminalSession() {
+        if isTerminalSessionActive {
+            isTerminalSessionActive = false
+            terminalSession.terminate()
+        }
+        terminalHistoryIndex = nil
+        terminalDraftBeforeHistory = ""
+        clearTerminalCompletions()
+    }
+
+    func submitTerminalInput() {
+        guard effectiveMode == .terminal else { return }
+        clearTerminalCompletions()
+        let raw = query
+        if terminalSession.isCommandRunning {
+            query = ""
+            terminalSession.sendStdinLine(raw)
+            return
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        query = ""
+        terminalHistoryIndex = nil
+        terminalDraftBeforeHistory = ""
+        terminalSession.executeCommand(raw)
+    }
+
+    func navigateTerminalHistory(delta: Int) {
+        let history = terminalSession.commandHistory
+        guard !history.isEmpty else { return }
+
+        if delta < 0 { // Up (older)
+            if let current = terminalHistoryIndex {
+                let next = max(0, current - 1)
+                terminalHistoryIndex = next
+                query = history[next]
+            } else {
+                terminalDraftBeforeHistory = query
+                let last = history.count - 1
+                terminalHistoryIndex = last
+                query = history[last]
+            }
+        } else if delta > 0 { // Down (newer)
+            guard let current = terminalHistoryIndex else { return }
+            if current + 1 < history.count {
+                let next = current + 1
+                terminalHistoryIndex = next
+                query = history[next]
+            } else {
+                terminalHistoryIndex = nil
+                query = terminalDraftBeforeHistory
+            }
+        }
+    }
+
+    func completeTerminalInput(reverse: Bool = false) {
+        guard effectiveMode == .terminal, !terminalSession.isCommandRunning else { return }
+
+        if !terminalCompletions.isEmpty {
+            let count = terminalCompletions.count
+            let delta = reverse ? -1 : 1
+            let nextIdx = (terminalCompletionIndex + delta + count) % count
+            terminalCompletionIndex = nextIdx
+            applyCompletionSilently(terminalCompletions[nextIdx].replacement)
+            return
+        }
+
+        let result = terminalSession.completions(for: query)
+        guard !result.candidates.isEmpty else { return }
+
+        if result.candidates.count == 1 {
+            applyCompletionSilently(result.candidates[0].replacement)
+            clearTerminalCompletions()
+            return
+        }
+
+        terminalCompletions = result.candidates
+        terminalCompletionIndex = 0
+        if let common = result.commonInput, common != query {
+            applyCompletionSilently(common)
+        }
+    }
+
+    func applyTerminalCompletion(_ candidate: TerminalCompletionCandidate) {
+        applyCompletionSilently(candidate.replacement)
+        clearTerminalCompletions()
+    }
+
+    func clearTerminalCompletions() {
+        if !terminalCompletions.isEmpty {
+            terminalCompletions = []
+            terminalCompletionIndex = 0
+        }
+    }
+
+    private func applyCompletionSilently(_ text: String) {
+        isApplyingCompletion = true
+        query = text
+        isApplyingCompletion = false
     }
 
     private func performBatchUpdate(_ updates: () -> Void) {
@@ -315,13 +466,23 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func activate(_ item: LauncherResultKind, alternate: Bool = false) {
-        if case .command(let cmd) = item, case .openClipboardHistory = cmd.action {
-            performBatchUpdate {
-                query = ""
-                activeTab = .clipboard
-                selectedIndex = 0
+        if case .command(let cmd) = item {
+            if case .openClipboardHistory = cmd.action {
+                performBatchUpdate {
+                    query = ""
+                    activeTab = .clipboard
+                    selectedIndex = 0
+                }
+                return
             }
-            return
+            if case .openQuickTerminal = cmd.action {
+                performBatchUpdate {
+                    query = ""
+                    activeTab = .terminal
+                    selectedIndex = 0
+                }
+                return
+            }
         }
         onRequestExecute?(item, alternate)
     }
@@ -389,6 +550,14 @@ final class LauncherViewModel: ObservableObject {
         effectiveMode = parsed.mode
 
         switch parsed.mode {
+        case .terminal:
+            fileSearch.cancelAll()
+            isSearchingFiles = false
+            results = []
+            selectedIndex = 0
+            startTerminalSessionIfNeeded()
+            return
+
         case .note:
             fileSearch.cancelAll()
             isSearchingFiles = false

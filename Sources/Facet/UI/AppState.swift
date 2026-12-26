@@ -177,7 +177,9 @@ final class AppState: ObservableObject {
             maxVisibleResults: loaded.launcher.maxVisibleResults,
             windowScale: loaded.launcher.uiScale,
             widthScale: loaded.launcher.widthScale,
-            backdropOpacity: loaded.launcher.backdropOpacity
+            backdropOpacity: loaded.launcher.backdropOpacity,
+            terminalWidth: loaded.launcher.terminalWidth,
+            terminalHeight: loaded.launcher.terminalHeight
         )
         self.launcherController = LauncherPanelController(
             viewModel: launcherVM,
@@ -923,6 +925,11 @@ final class AppState: ObservableObject {
         launcherController.viewModel.windowScale = max(0.75, min(1.4, cfg.uiScale))
         launcherController.viewModel.widthScale = max(0.7, min(1.5, cfg.widthScale))
         launcherController.viewModel.backdropOpacity = max(0.0, min(0.85, cfg.backdropOpacity))
+        launcherController.viewModel.terminalWidth = max(540, min(1440, cfg.terminalWidth))
+        launcherController.viewModel.terminalHeight = max(320, min(960, cfg.terminalHeight))
+        if oldCfg?.terminalWidth != cfg.terminalWidth || oldCfg?.terminalHeight != cfg.terminalHeight {
+            launcherController.updateTerminalDimensionsIfVisible()
+        }
 
         if oldCfg == nil || oldCfg?.includeSystemSettings != cfg.includeSystemSettings {
             appIndexService.update(includeSystemSettings: cfg.includeSystemSettings)

@@ -56,20 +56,30 @@ final class LauncherKeyHandler {
     }
 
     private func handleKeyDown(_ event: NSEvent, in panel: NSPanel) -> NSEvent? {
+        // In fullscreen TUI mode (vim / less / top / etc.), let TerminalScreenNSView receive every key directly.
+        if viewModel.effectiveMode == .terminal && viewModel.terminalSession.isFullscreenTerminalActive {
+            return event
+        }
+
         // CRITICAL for Japanese IME: while marked text (未確定変換) exists, let IME handle all keys!
         if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
             return event
         }
 
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+
+        if viewModel.effectiveMode == .terminal {
+            return handleTerminalBlockKeyDown(event, mods: mods, in: panel)
+        }
+
         let isNoteMode = viewModel.effectiveMode == .note
 
         switch event.keyCode {
-        case 53: // Esc -> return to All mode from Files/Clipboard/Note, otherwise hide launcher
-            if viewModel.effectiveMode != .all {
-                viewModel.returnToAllMode()
-            } else {
+        case 53: // Esc -> hide launcher when query is empty, otherwise clear query (all modes)
+            if viewModel.query.isEmpty {
                 onHide()
+            } else {
+                viewModel.query = ""
             }
             return nil
 
@@ -151,6 +161,101 @@ final class LauncherKeyHandler {
         }
 
         return event
+    }
+
+    private func handleTerminalBlockKeyDown(_ event: NSEvent, mods: NSEvent.ModifierFlags, in panel: NSPanel) -> NSEvent? {
+        switch event.keyCode {
+        case 53: // Esc -> hide launcher when input line is empty; dismiss completions or clear input otherwise
+            if viewModel.query.isEmpty {
+                onHide()
+            } else if !viewModel.terminalCompletions.isEmpty {
+                viewModel.clearTerminalCompletions()
+            } else {
+                viewModel.query = ""
+            }
+            return nil
+
+        case 36, 76: // Return / Keypad Enter
+            if mods == .shift || mods == .command {
+                if let textView = panel.firstResponder as? NSTextView {
+                    textView.insertText("\n", replacementRange: textView.selectedRange())
+                } else {
+                    viewModel.query.append("\n")
+                }
+                return nil
+            } else if mods.isEmpty {
+                viewModel.submitTerminalInput()
+                return nil
+            }
+            return nil
+
+        case 126: // Up Arrow -> history previous (single-line input only)
+            if mods.isEmpty && !viewModel.query.contains("\n") && !viewModel.terminalSession.isCommandRunning {
+                viewModel.navigateTerminalHistory(delta: -1)
+                moveCursorToEnd(in: panel)
+                return nil
+            }
+
+        case 125: // Down Arrow -> history next (single-line input only)
+            if mods.isEmpty && !viewModel.query.contains("\n") && !viewModel.terminalSession.isCommandRunning {
+                viewModel.navigateTerminalHistory(delta: 1)
+                moveCursorToEnd(in: panel)
+                return nil
+            }
+
+        case 48: // Tab / Shift+Tab -> command & path completion
+            if mods.isEmpty || mods == .shift {
+                viewModel.completeTerminalInput(reverse: mods == .shift)
+                moveCursorToEnd(in: panel)
+                return nil
+            }
+
+        case 8: // Ctrl+C -> interrupt running command or clear input
+            if mods == .control {
+                if viewModel.terminalSession.isCommandRunning {
+                    viewModel.terminalSession.interrupt()
+                } else {
+                    viewModel.query = ""
+                }
+                return nil
+            }
+
+        case 2: // Ctrl+D -> EOF for running process, or exit on empty idle line
+            if mods == .control {
+                if viewModel.terminalSession.isCommandRunning {
+                    viewModel.terminalSession.sendControl(0x04)
+                } else if viewModel.query.isEmpty {
+                    viewModel.returnToAllMode()
+                }
+                return nil
+            }
+
+        case 37: // Ctrl+L -> clear blocks
+            if mods == .control {
+                viewModel.terminalSession.clearBlocks()
+                return nil
+            }
+
+        case 40: // Cmd+K -> clear blocks
+            if mods == .command {
+                viewModel.terminalSession.clearBlocks()
+                return nil
+            }
+
+        default:
+            break
+        }
+
+        return event
+    }
+
+    private func moveCursorToEnd(in panel: NSPanel) {
+        DispatchQueue.main.async {
+            if let textView = panel.firstResponder as? NSTextView {
+                let end = (textView.string as NSString).length
+                textView.selectedRange = NSRange(location: end, length: 0)
+            }
+        }
     }
 
     private static func digitIndex(for keyCode: UInt16) -> Int? {

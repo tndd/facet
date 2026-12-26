@@ -4,6 +4,7 @@ do {
     try runInputAndConfigTests()
     runMonitorAndPowerTests()
     try runLauncherAndNotesTests()
+    try runTerminalTests()
 } catch {
     fputs("UNCAUGHT TEST ERROR: \(error)\n", stderr)
     exit(1)
