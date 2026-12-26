@@ -13,7 +13,6 @@ struct TerminalModeView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var copiedBlockID: UUID?
-    @State private var scrollMetrics = TerminalScrollMetrics(contentHeight: 0, offsetY: 0)
 
     private var isDark: Bool { colorScheme == .dark }
     private var terminalAccent: Color { Color(red: 0.24, green: 0.78, blue: 0.68) }
@@ -263,70 +262,24 @@ struct TerminalModeView: View {
             if session.blocks.isEmpty {
                 emptyOutputState
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: round(9 * scale)) {
-                            Color.clear
-                                .frame(height: 0)
-                                .id("terminal-top-anchor")
-
-                            ForEach(session.blocks.reversed()) { block in
-                                TerminalBlockCard(
-                                    block: block,
-                                    scale: scale,
-                                    fontSize: outputFontSize,
-                                    isDark: isDark,
-                                    accent: terminalAccent,
-                                    isCopied: copiedBlockID == block.id,
-                                    onCopy: { copyBlockOutput(block) },
-                                    onRerun: {
-                                        if !session.isCommandRunning {
-                                            session.executeCommand(block.command)
-                                        }
-                                    },
-                                    onToggleCollapse: {
-                                        session.toggleCollapse(blockID: block.id)
-                                    }
-                                )
-                                .id(block.id)
-                            }
+                TerminalBlocksScrollPane(
+                    blocks: session.blocks,
+                    isCommandRunning: session.isCommandRunning,
+                    scale: scale,
+                    fontSize: outputFontSize,
+                    isDark: isDark,
+                    accent: terminalAccent,
+                    copiedBlockID: copiedBlockID,
+                    onCopy: { copyBlockOutput($0) },
+                    onRerun: { cmd in
+                        if !session.isCommandRunning {
+                            session.executeCommand(cmd)
                         }
-                        .padding(.horizontal, round(12 * scale))
-                        .padding(.vertical, round(10 * scale))
-                        .background(
-                            GeometryReader { contentGeo in
-                                Color.clear.preference(
-                                    key: TerminalScrollMetricsKey.self,
-                                    value: TerminalScrollMetrics(
-                                        contentHeight: contentGeo.size.height,
-                                        offsetY: -contentGeo.frame(in: .named("terminal-blocks-scroll")).minY
-                                    )
-                                )
-                            }
-                        )
+                    },
+                    onToggleCollapse: { blockID in
+                        session.toggleCollapse(blockID: blockID)
                     }
-                    .coordinateSpace(name: "terminal-blocks-scroll")
-                    .scrollIndicators(.hidden)
-                    .overlay(alignment: .trailing) {
-                        GeometryReader { containerGeo in
-                            ThinScrollIndicator(
-                                containerHeight: containerGeo.size.height,
-                                contentHeight: scrollMetrics.contentHeight,
-                                offsetY: scrollMetrics.offsetY,
-                                isDark: isDark
-                            )
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    .onPreferenceChange(TerminalScrollMetricsKey.self) { metrics in
-                        scrollMetrics = metrics
-                    }
-                    .onChange(of: session.blocks.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            proxy.scrollTo("terminal-top-anchor", anchor: .top)
-                        }
-                    }
-                }
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -402,9 +355,91 @@ struct TerminalModeView: View {
     }
 }
 
+// MARK: - Isolated Scroll Pane (prevents scrollMetrics & query keystroke re-renders from cascading)
+
+private struct TerminalBlocksScrollPane: View {
+    let blocks: [TerminalBlockModel]
+    let isCommandRunning: Bool
+    let scale: CGFloat
+    let fontSize: CGFloat
+    let isDark: Bool
+    let accent: Color
+    let copiedBlockID: UUID?
+    let onCopy: (TerminalBlockModel) -> Void
+    let onRerun: (String) -> Void
+    let onToggleCollapse: (UUID) -> Void
+
+    @State private var scrollMetrics = TerminalScrollMetrics(contentHeight: 0, offsetY: 0)
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: round(9 * scale)) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("terminal-top-anchor")
+
+                    ForEach(blocks.reversed()) { block in
+                        TerminalBlockCard(
+                            block: block,
+                            scale: scale,
+                            fontSize: fontSize,
+                            isDark: isDark,
+                            accent: accent,
+                            isCopied: copiedBlockID == block.id,
+                            onCopy: { onCopy(block) },
+                            onRerun: { onRerun(block.command) },
+                            onToggleCollapse: { onToggleCollapse(block.id) }
+                        )
+                        .equatable()
+                        .id(block.id)
+                    }
+                }
+                .padding(.horizontal, round(12 * scale))
+                .padding(.vertical, round(10 * scale))
+                .background(
+                    GeometryReader { contentGeo in
+                        Color.clear.preference(
+                            key: TerminalScrollMetricsKey.self,
+                            value: TerminalScrollMetrics(
+                                contentHeight: contentGeo.size.height,
+                                offsetY: -contentGeo.frame(in: .named("terminal-blocks-scroll")).minY
+                            )
+                        )
+                    }
+                )
+            }
+            .coordinateSpace(name: "terminal-blocks-scroll")
+            .scrollIndicators(.hidden)
+            .overlay(alignment: .trailing) {
+                GeometryReader { containerGeo in
+                    ThinScrollIndicator(
+                        containerHeight: containerGeo.size.height,
+                        contentHeight: scrollMetrics.contentHeight,
+                        offsetY: scrollMetrics.offsetY,
+                        isDark: isDark
+                    )
+                }
+                .allowsHitTesting(false)
+            }
+            .onPreferenceChange(TerminalScrollMetricsKey.self) { metrics in
+                if abs(metrics.contentHeight - scrollMetrics.contentHeight) > 0.5
+                    || abs(metrics.offsetY - scrollMetrics.offsetY) > 0.5 {
+                    scrollMetrics = metrics
+                }
+            }
+            .onChange(of: blocks.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo("terminal-top-anchor", anchor: .top)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Individual Warp-Style Command Block Card (Launcher-matched translucent glass)
 
-private struct TerminalBlockCard: View {
+private struct TerminalBlockCard: View, Equatable {
     let block: TerminalBlockModel
     let scale: CGFloat
     let fontSize: CGFloat
@@ -415,7 +450,13 @@ private struct TerminalBlockCard: View {
     let onRerun: () -> Void
     let onToggleCollapse: () -> Void
 
-    @State private var cachedOutput: CachedTerminalOutput?
+    static func == (lhs: TerminalBlockCard, rhs: TerminalBlockCard) -> Bool {
+        lhs.block == rhs.block
+            && abs(lhs.scale - rhs.scale) < 0.001
+            && abs(lhs.fontSize - rhs.fontSize) < 0.01
+            && lhs.isDark == rhs.isDark
+            && lhs.isCopied == rhs.isCopied
+    }
 
     private var cardBackground: Color {
         Color.primary.opacity(isDark ? 0.055 : 0.04)
@@ -515,10 +556,13 @@ private struct TerminalBlockCard: View {
                                 .foregroundStyle(Color.secondary)
                         }
 
-                        Text(resolvedAttributedOutput)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        TerminalBlockOutputView(
+                            lines: block.renderedLines,
+                            revision: block.outputRevision,
+                            fontSize: fontSize,
+                            isDark: isDark
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, round(10 * scale))
                     .padding(.vertical, round(8 * scale))
@@ -553,47 +597,6 @@ private struct TerminalBlockCard: View {
             RoundedRectangle(cornerRadius: round(10 * scale), style: .continuous)
                 .strokeBorder(cardBorderColor, lineWidth: 0.75)
         )
-        .onAppear {
-            refreshCachedOutputIfNeeded()
-        }
-        .onChange(of: block.outputRevision) { _, _ in
-            refreshCachedOutputIfNeeded()
-        }
-        .onChange(of: fontSize) { _, _ in
-            refreshCachedOutputIfNeeded()
-        }
-        .onChange(of: isDark) { _, _ in
-            refreshCachedOutputIfNeeded()
-        }
-    }
-
-    private var resolvedAttributedOutput: AttributedString {
-        if let cached = cachedOutput,
-           cached.revision == block.outputRevision,
-           cached.fontSize == fontSize,
-           cached.isDark == isDark {
-            return cached.value
-        }
-        return TerminalColorPalette.attributedString(for: block.renderedLines, fontSize: fontSize, isDark: isDark)
-    }
-
-    private func refreshCachedOutputIfNeeded() {
-        guard !block.renderedLines.isEmpty else {
-            cachedOutput = nil
-            return
-        }
-        if let cached = cachedOutput,
-           cached.revision == block.outputRevision,
-           cached.fontSize == fontSize,
-           cached.isDark == isDark {
-            return
-        }
-        cachedOutput = CachedTerminalOutput(
-            revision: block.outputRevision,
-            fontSize: fontSize,
-            isDark: isDark,
-            value: TerminalColorPalette.attributedString(for: block.renderedLines, fontSize: fontSize, isDark: isDark)
-        )
     }
 
     @ViewBuilder
@@ -617,15 +620,6 @@ private struct TerminalBlockCard: View {
             }
         }
     }
-}
-
-// MARK: - Cached Attributed Output
-
-private struct CachedTerminalOutput {
-    let revision: UInt64
-    let fontSize: CGFloat
-    let isDark: Bool
-    let value: AttributedString
 }
 
 // MARK: - Thin Overlay Scroll Indicator (avoids legacy NSScroller gutter)
