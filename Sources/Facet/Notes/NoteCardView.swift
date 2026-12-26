@@ -26,6 +26,7 @@ struct NoteCardView: View {
     let actions: NoteCardActions
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.notesUIScale) private var s
     @State private var isHovered: Bool = false
     @State private var showColorPopover: Bool = false
     @State private var showLabelPopover: Bool = false
@@ -40,26 +41,26 @@ struct NoteCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: nscaled(8, by: s)) {
             ZStack(alignment: .topTrailing) {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: nscaled(7, by: s)) {
                     if !note.title.isEmpty {
                         Text(note.title)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: nfont(15, by: s), weight: .semibold))
                             .foregroundStyle(.primary)
-                            .lineSpacing(3)
+                            .lineSpacing(nfont(3, by: s))
                             .lineLimit(3)
-                            .padding(.trailing, note.isTrashed ? 0 : 24)
+                            .padding(.trailing, note.isTrashed ? 0 : nscaled(24, by: s))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     if !note.body.isEmpty {
                         Text(note.body)
-                            .font(.system(size: isShortSingleLineNote ? 14 : 13.5))
+                            .font(.system(size: nfont(isShortSingleLineNote ? 14 : 13.5, by: s)))
                             .foregroundStyle(.primary.opacity(0.88))
-                            .lineSpacing(4)
+                            .lineSpacing(nfont(4, by: s))
                             .lineLimit(isListLayout ? 10 : 22)
-                            .padding(.trailing, (note.title.isEmpty && !note.isTrashed) ? 24 : 0)
+                            .padding(.trailing, (note.title.isEmpty && !note.isTrashed) ? nscaled(24, by: s) : 0)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -70,40 +71,41 @@ struct NoteCardView: View {
                         helpText: note.isPinned ? "ピン留めを解除" : "ピン留め",
                         isActive: note.isPinned,
                         activeColor: NoteColor.pinAccent,
-                        size: 24,
-                        iconSize: 11.5
+                        size: nscaled(24, by: s),
+                        iconSize: nfont(11.5, by: s)
                     ) {
                         actions.onTogglePin()
                     }
-                    .offset(x: 4, y: -4)
+                    .offset(x: nscaled(4, by: s), y: -nscaled(4, by: s))
                     .transition(.opacity)
                 }
             }
 
             if !note.labels.isEmpty || note.isFloating {
-                FlowTagLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                FlowTagLayout(horizontalSpacing: nscaled(5, by: s), verticalSpacing: nscaled(5, by: s)) {
                     if note.isFloating && !note.isTrashed {
-                        HStack(spacing: 3) {
+                        HStack(spacing: nscaled(3, by: s)) {
                             Image(systemName: "macwindow.on.rectangle")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: nfont(9, by: s), weight: .semibold))
                             Text("付箋中")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: nfont(10, by: s), weight: .semibold))
                         }
                         .foregroundStyle(NoteColor.pinAccent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, nscaled(7, by: s))
+                        .padding(.vertical, nscaled(3, by: s))
                         .background(NoteColor.pinAccent.opacity(0.14), in: Capsule())
                     }
 
                     ForEach(note.labels, id: \.self) { label in
                         NoteLabelChip(
                             name: label,
+                            scale: s,
                             onTap: { actions.onTapLabel(label) },
                             onRemove: note.isTrashed ? nil : { actions.onRemoveLabel(label) }
                         )
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, nscaled(2, by: s))
             }
 
             if note.isTrashed {
@@ -112,16 +114,16 @@ struct NoteCardView: View {
                 standardCardToolbar
             }
         }
-        .padding(.horizontal, 15)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, nscaled(15, by: s))
+        .padding(.top, nscaled(14, by: s))
+        .padding(.bottom, nscaled(8, by: s))
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .fill(note.color.cardBackground(for: colorScheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .strokeBorder(
                     note.color.cardBorder(
                         for: colorScheme,
@@ -137,7 +139,7 @@ struct NoteCardView: View {
             x: 0,
             y: showControls ? 4 : 1
         )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous))
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.15)) {
                 isHovered = hovering
@@ -156,19 +158,19 @@ struct NoteCardView: View {
             HStack {
                 Spacer()
                 Text(NoteTimestampFormatter.cardLabel(for: note.updatedAt))
-                    .font(.system(size: 10))
+                    .font(.system(size: nfont(10, by: s)))
                     .foregroundStyle(.tertiary.opacity(0.85))
             }
             .opacity(showControls ? 0 : 1)
 
-            HStack(spacing: 1) {
+            HStack(spacing: nscaled(1, by: s)) {
                 NoteIconButton(
                     systemName: "paintpalette",
                     helpText: "背景色を変更",
                     isActive: showColorPopover,
                     activeColor: note.color == .neutral ? .accentColor : note.color.swatchColor,
-                    size: 25,
-                    iconSize: 11.5
+                    size: nscaled(25, by: s),
+                    iconSize: nfont(11.5, by: s)
                 ) {
                     showColorPopover.toggle()
                 }
@@ -183,8 +185,8 @@ struct NoteCardView: View {
                     systemName: "tag",
                     helpText: "ラベルを追加・編集",
                     isActive: showLabelPopover,
-                    size: 25,
-                    iconSize: 11
+                    size: nscaled(25, by: s),
+                    iconSize: nfont(11, by: s)
                 ) {
                     showLabelPopover.toggle()
                 }
@@ -200,8 +202,8 @@ struct NoteCardView: View {
                 NoteIconButton(
                     systemName: note.isArchived ? "tray.and.arrow.up" : "archivebox",
                     helpText: note.isArchived ? "アーカイブを解除" : "アーカイブ",
-                    size: 25,
-                    iconSize: 11
+                    size: nscaled(25, by: s),
+                    iconSize: nfont(11, by: s)
                 ) {
                     actions.onToggleArchive()
                 }
@@ -211,8 +213,8 @@ struct NoteCardView: View {
                     helpText: note.isFloating ? "デスクトップ付箋を閉じる" : "付箋として浮かせる",
                     isActive: note.isFloating,
                     activeColor: NoteColor.pinAccent,
-                    size: 25,
-                    iconSize: 11
+                    size: nscaled(25, by: s),
+                    iconSize: nfont(11, by: s)
                 ) {
                     actions.onToggleFloat()
                 }
@@ -222,8 +224,8 @@ struct NoteCardView: View {
                     helpText: "テキストをコピー",
                     isActive: justCopied,
                     activeColor: .green,
-                    size: 25,
-                    iconSize: 10.5
+                    size: nscaled(25, by: s),
+                    iconSize: nfont(10.5, by: s)
                 ) {
                     copyWithFeedback()
                 }
@@ -234,8 +236,8 @@ struct NoteCardView: View {
                     systemName: "trash",
                     helpText: "ゴミ箱に移動",
                     isDestructive: true,
-                    size: 25,
-                    iconSize: 11
+                    size: nscaled(25, by: s),
+                    iconSize: nfont(11, by: s)
                 ) {
                     actions.onMoveToTrash()
                 }
@@ -243,17 +245,17 @@ struct NoteCardView: View {
             .opacity(showControls ? 1 : 0)
             .allowsHitTesting(showControls)
         }
-        .frame(height: 24)
+        .frame(height: nscaled(24, by: s))
     }
 
     private var trashCardToolbar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: nscaled(4, by: s)) {
             NoteIconButton(
                 systemName: "arrow.uturn.backward",
                 helpText: "メモを復元",
                 activeColor: .accentColor,
-                size: 25,
-                iconSize: 11
+                size: nscaled(25, by: s),
+                iconSize: nfont(11, by: s)
             ) {
                 actions.onRestoreFromTrash()
             }
@@ -262,8 +264,8 @@ struct NoteCardView: View {
                 systemName: "trash.slash",
                 helpText: "完全に削除",
                 isDestructive: true,
-                size: 25,
-                iconSize: 11
+                size: nscaled(25, by: s),
+                iconSize: nfont(11, by: s)
             ) {
                 actions.onDeletePermanently()
             }
@@ -272,11 +274,11 @@ struct NoteCardView: View {
 
             if let trashedAt = note.trashedAt {
                 Text("削除: \(NoteTimestampFormatter.cardLabel(for: trashedAt))")
-                    .font(.system(size: 10))
+                    .font(.system(size: nfont(10, by: s)))
                     .foregroundStyle(.tertiary)
             }
         }
-        .frame(height: 24)
+        .frame(height: nscaled(24, by: s))
         .opacity(showControls ? 1 : 0.65)
     }
 

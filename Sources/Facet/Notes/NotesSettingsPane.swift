@@ -43,7 +43,7 @@ struct NotesSettingsPane: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("詳細画面の表示倍率")
+                        Text("メモ画面の表示倍率")
                         Spacer()
                         Text("\(Int((detailUIScale * 100).rounded()))%")
                             .font(.system(size: 12).monospacedDigit())
@@ -65,7 +65,7 @@ struct NotesSettingsPane: View {
             } header: {
                 Text("表示")
             } footer: {
-                Text("メモボードでカードを開いた詳細編集画面のサイズ・文字・ボタンの倍率を調整できます。変更は開いているメモボードへ即座に反映されます。")
+                Text("メモボード全体（トップバー・サイドバー・カード・入力欄・詳細編集画面）の文字やボタンの倍率を調整できます。変更は開いているメモボードへ即座に反映されます。")
             }
 
             Section {

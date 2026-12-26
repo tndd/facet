@@ -38,7 +38,7 @@ struct NoteEditorLayoutMetrics {
 struct NoteEditorSheet: View {
     let noteID: UUID
     @ObservedObject var store: NoteStore
-    var uiScale: Double = 1.0
+    @ObservedObject var commandBus: NotesBoardCommandBus
     let onJumpToLabel: (String) -> Void
     let onClose: () -> Void
 
@@ -52,7 +52,7 @@ struct NoteEditorSheet: View {
     @FocusState private var titleFocused: Bool
 
     private var metrics: NoteEditorLayoutMetrics {
-        NoteEditorLayoutMetrics(uiScale: uiScale)
+        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale)
     }
 
     var body: some View {

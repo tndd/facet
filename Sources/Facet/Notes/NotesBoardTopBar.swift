@@ -39,6 +39,7 @@ struct NotesBoardTopBar: View {
 
     @State private var showColorFilterPopover: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.notesUIScale) private var s
 
     private var layoutMode: NotesBoardLayoutMode {
         NotesBoardLayoutMode(rawValue: layoutModeRaw) ?? .grid
@@ -61,14 +62,14 @@ struct NotesBoardTopBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: nscaled(12, by: s)) {
             // Left: Sidebar toggle + Emblem + Section Title
-            HStack(spacing: 10) {
+            HStack(spacing: nscaled(10, by: s)) {
                 NoteIconButton(
                     systemName: "line.3.horizontal",
                     helpText: isSidebarVisible ? "サイドバーを隠す" : "サイドバーを表示",
-                    size: 30,
-                    iconSize: 13.5
+                    size: nscaled(30, by: s),
+                    iconSize: nfont(13.5, by: s)
                 ) {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                         isSidebarVisible.toggle()
@@ -76,11 +77,15 @@ struct NotesBoardTopBar: View {
                 }
 
                 if scope == .notes {
-                    KeepLightbulbEmblem()
+                    KeepLightbulbEmblem(
+                        size: nscaled(26, by: s),
+                        iconSize: nfont(13, by: s),
+                        cornerRadius: nscaled(8, by: s)
+                    )
                 } else if case .color(let color) = scope {
                     Circle()
                         .fill(color.swatchColor)
-                        .frame(width: 14, height: 14)
+                        .frame(width: nscaled(14, by: s), height: nscaled(14, by: s))
                         .overlay(
                             Circle()
                                 .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
@@ -88,24 +93,24 @@ struct NotesBoardTopBar: View {
                 }
 
                 Text(topBarTitle)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: nfont(16, by: s), weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
             .padding(.leading, 76)
-            .frame(minWidth: 196, alignment: .leading)
+            .frame(minWidth: nscaled(196, by: s), alignment: .leading)
 
             Spacer(minLength: 8)
 
             // Centered Keep-style search bar
-            HStack(spacing: 9) {
+            HStack(spacing: nscaled(9, by: s)) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: nfont(13, by: s), weight: .medium))
                     .foregroundStyle(searchFocused.wrappedValue ? .primary : .secondary)
 
                 TextField("検索（テキストや #タグ）", text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: nfont(13.5, by: s)))
                     .focused(searchFocused)
 
                 if !searchText.isEmpty {
@@ -113,29 +118,29 @@ struct NotesBoardTopBar: View {
                         searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
+                            .font(.system(size: nfont(13, by: s)))
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
                     .help("検索をクリア")
                 } else if !searchFocused.wrappedValue {
                     Text("⌘F")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .font(.system(size: nfont(10, by: s), weight: .medium, design: .rounded))
                         .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .padding(.horizontal, nscaled(5.5, by: s))
+                        .padding(.vertical, nscaled(2, by: s))
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: nscaled(4, by: s), style: .continuous))
                 }
             }
-            .padding(.horizontal, 13)
-            .frame(height: 36)
-            .frame(maxWidth: 500)
+            .padding(.horizontal, nscaled(13, by: s))
+            .frame(height: nscaled(36, by: s))
+            .frame(maxWidth: nscaled(500, by: s))
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: nscaled(9, by: s), style: .continuous)
                     .fill(searchBarBackground)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: nscaled(9, by: s), style: .continuous)
                     .strokeBorder(
                         searchFocused.wrappedValue
                             ? Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.16)
@@ -147,15 +152,15 @@ struct NotesBoardTopBar: View {
             Spacer(minLength: 8)
 
             // Right utility actions (balanced width so the search bar stays visually centered)
-            HStack(spacing: 4) {
+            HStack(spacing: nscaled(4, by: s)) {
                 if !isColorScope {
                     NoteIconButton(
                         systemName: selectedColorFilter != nil ? "paintpalette.fill" : "paintpalette",
                         helpText: "色で絞り込み",
                         isActive: selectedColorFilter != nil,
                         activeColor: selectedColorFilter?.swatchColor ?? .accentColor,
-                        size: 30,
-                        iconSize: 13.5
+                        size: nscaled(30, by: s),
+                        iconSize: nfont(13.5, by: s)
                     ) {
                         showColorFilterPopover.toggle()
                     }
@@ -167,18 +172,18 @@ struct NotesBoardTopBar: View {
                 NoteIconButton(
                     systemName: layoutMode == .grid ? "rectangle.grid.1x2" : "square.grid.2x2",
                     helpText: layoutMode == .grid ? "リスト表示に切替" : "グリッド表示に切替",
-                    size: 30,
-                    iconSize: 13.5
+                    size: nscaled(30, by: s),
+                    iconSize: nfont(13.5, by: s)
                 ) {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
                         layoutModeRaw = (layoutMode == .grid ? NotesBoardLayoutMode.list : .grid).rawValue
                     }
                 }
             }
-            .padding(.trailing, 16)
-            .frame(minWidth: 196, alignment: .trailing)
+            .padding(.trailing, nscaled(16, by: s))
+            .frame(minWidth: nscaled(196, by: s), alignment: .trailing)
         }
-        .frame(height: 56)
+        .frame(height: nscaled(56, by: s))
         .background(NoteColor.boardCanvasBackground(for: colorScheme))
     }
 

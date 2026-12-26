@@ -22,6 +22,7 @@ struct NoteComposerView: View {
 
     @FocusState private var focusedField: ComposerField?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.notesUIScale) private var s
 
     private enum ComposerField: Hashable {
         case title
@@ -46,10 +47,10 @@ struct NoteComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isExpanded {
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: nscaled(8, by: s)) {
                     TextField("タイトル", text: $draftTitle)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: nfont(15, by: s), weight: .semibold))
                         .focused($focusedField, equals: .title)
 
                     NoteIconButton(
@@ -57,37 +58,37 @@ struct NoteComposerView: View {
                         helpText: draftPinned ? "ピン留めを解除" : "ピン留め",
                         isActive: draftPinned,
                         activeColor: NoteColor.pinAccent,
-                        size: 26,
-                        iconSize: 12
+                        size: nscaled(26, by: s),
+                        iconSize: nfont(12, by: s)
                     ) {
                         draftPinned.toggle()
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 6)
+                .padding(.horizontal, nscaled(16, by: s))
+                .padding(.top, nscaled(14, by: s))
+                .padding(.bottom, nscaled(6, by: s))
             }
 
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .center, spacing: nscaled(10, by: s)) {
                 TextField(
                     isExpanded ? "メモを入力…（#タグ でラベル追加）" : "メモを入力…",
                     text: $draftBody,
                     axis: .vertical
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
-                .lineSpacing(4)
+                .font(.system(size: nfont(13.5, by: s)))
+                .lineSpacing(nfont(4, by: s))
                 .lineLimit(isExpanded ? 3...12 : 1...1)
                 .focused($focusedField, equals: .body)
-                .padding(.vertical, isExpanded ? 4 : 11)
+                .padding(.vertical, isExpanded ? nscaled(4, by: s) : nscaled(11, by: s))
 
                 if !isExpanded {
-                    HStack(spacing: 4) {
+                    HStack(spacing: nscaled(4, by: s)) {
                         NoteIconButton(
                             systemName: "rectangle.badge.plus",
                             helpText: "デスクトップ付箋として新規作成",
-                            size: 28,
-                            iconSize: 13
+                            size: nscaled(28, by: s),
+                            iconSize: nfont(13, by: s)
                         ) {
                             draftFloating = true
                             expandIfNeeded()
@@ -96,42 +97,43 @@ struct NoteComposerView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, nscaled(16, by: s))
 
             // Live `#tag` autocomplete strip while typing `#...`
             if isExpanded, let prefix = NoteTagParser.trailingTagPrefix(in: draftBody) {
                 InlineHashtagSuggestionStrip(
                     prefix: prefix,
-                    existingLabels: store.allLabels
+                    existingLabels: store.allLabels,
+                    scale: s
                 ) { chosen in
                     applyHashtagSuggestion(chosen)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
+                .padding(.horizontal, nscaled(14, by: s))
+                .padding(.top, nscaled(6, by: s))
             }
 
             // Attached label chips in composer
             if isExpanded && !draftLabels.isEmpty {
-                FlowTagLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                FlowTagLayout(horizontalSpacing: nscaled(6, by: s), verticalSpacing: nscaled(5, by: s)) {
                     ForEach(draftLabels, id: \.self) { label in
-                        NoteLabelChip(name: label, onRemove: {
+                        NoteLabelChip(name: label, scale: s, onRemove: {
                             draftLabels.removeAll { $0.caseInsensitiveCompare(label) == .orderedSame }
                         })
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.horizontal, nscaled(16, by: s))
+                .padding(.top, nscaled(8, by: s))
             }
 
             if isExpanded {
-                HStack(spacing: 4) {
+                HStack(spacing: nscaled(4, by: s)) {
                     NoteIconButton(
                         systemName: "paintpalette",
                         helpText: "背景色を変更",
                         isActive: draftColor != .neutral,
                         activeColor: draftColor.swatchColor,
-                        size: 28,
-                        iconSize: 12.5
+                        size: nscaled(28, by: s),
+                        iconSize: nfont(12.5, by: s)
                     ) {
                         showColors.toggle()
                     }
@@ -146,8 +148,8 @@ struct NoteComposerView: View {
                         systemName: "tag",
                         helpText: "ラベルを追加",
                         isActive: !draftLabels.isEmpty || showLabels,
-                        size: 28,
-                        iconSize: 12
+                        size: nscaled(28, by: s),
+                        iconSize: nfont(12, by: s)
                     ) {
                         showLabels.toggle()
                     }
@@ -170,8 +172,8 @@ struct NoteComposerView: View {
                         systemName: draftFloating ? "macwindow.on.rectangle" : "rectangle.badge.plus",
                         helpText: draftFloating ? "作成時に付箋として表示（オン）" : "作成時にデスクトップ付箋で出す",
                         isActive: draftFloating,
-                        size: 28,
-                        iconSize: 12.5
+                        size: nscaled(28, by: s),
+                        iconSize: nfont(12.5, by: s)
                     ) {
                         draftFloating.toggle()
                     }
@@ -182,10 +184,10 @@ struct NoteComposerView: View {
                         collapseAndCommit()
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: nfont(12.5, by: s), weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, nscaled(10, by: s))
+                    .padding(.vertical, nscaled(5, by: s))
                     .contentShape(Rectangle())
 
                     Button {
@@ -193,27 +195,27 @@ struct NoteComposerView: View {
                         reset(collapse: true)
                     } label: {
                         Text("追加")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
+                            .font(.system(size: nfont(12.5, by: s), weight: .semibold))
+                            .padding(.horizontal, nscaled(12, by: s))
+                            .padding(.vertical, nscaled(5, by: s))
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .controlSize(s >= 1.1 ? .regular : .small)
                     .disabled(isDraftEmpty)
                     .keyboardShortcut(.return, modifiers: .command)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+                .padding(.horizontal, nscaled(12, by: s))
+                .padding(.top, nscaled(8, by: s))
+                .padding(.bottom, nscaled(10, by: s))
             }
         }
-        .frame(maxWidth: 560)
+        .frame(maxWidth: nscaled(560, by: s))
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .fill(draftColor.cardBackground(for: colorScheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .strokeBorder(
                     draftColor.cardBorder(for: colorScheme, isHovered: isExpanded),
                     lineWidth: isExpanded ? 1.0 : 0.9

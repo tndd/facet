@@ -57,6 +57,10 @@ struct NotesBoardView: View {
         NotesBoardLayoutMode(rawValue: layoutModeRaw) ?? .grid
     }
 
+    private var s: CGFloat {
+        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale).scale
+    }
+
     private var canShowComposer: Bool {
         switch scope {
         case .notes, .label, .color: return true
@@ -114,11 +118,12 @@ struct NotesBoardView: View {
 
             if let toast = store.undoToast {
                 undoToastBanner(toast)
-                    .padding(.leading, isSidebarVisible ? 244 : 24)
-                    .padding(.bottom, 20)
+                    .padding(.leading, isSidebarVisible ? nscaled(224, by: s) + nscaled(20, by: s) : nscaled(24, by: s))
+                    .padding(.bottom, nscaled(20, by: s))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .environment(\.notesUIScale, s)
         .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isSidebarVisible)
         .animation(.spring(response: 0.25, dampingFraction: 0.88), value: store.undoToast)
         .onChange(of: scope) { _, newScope in
@@ -150,7 +155,7 @@ struct NotesBoardView: View {
                 NoteEditorSheet(
                     noteID: id,
                     store: store,
-                    uiScale: commandBus.detailUIScale,
+                    commandBus: commandBus,
                     onJumpToLabel: { label in
                         editingNoteID = nil
                         scope = .label(label)
@@ -197,7 +202,7 @@ struct NotesBoardView: View {
 
     private func boardCanvas(partitioned: PartitionedNotes) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: nscaled(22, by: s)) {
                 if canShowComposer {
                     NoteComposerView(
                         store: store,
@@ -246,9 +251,9 @@ struct NotesBoardView: View {
                     }
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 20)
-            .padding(.bottom, 40)
+            .padding(.horizontal, nscaled(24, by: s))
+            .padding(.top, nscaled(20, by: s))
+            .padding(.bottom, nscaled(40, by: s))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -258,72 +263,72 @@ struct NotesBoardView: View {
     }
 
     private var trashBanner: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: nscaled(12, by: s)) {
             Image(systemName: "trash")
-                .font(.system(size: 13))
+                .font(.system(size: nfont(13, by: s)))
                 .foregroundStyle(.secondary)
             Text("ゴミ箱内のメモは復元、または完全に削除できます。")
-                .font(.system(size: 12.5))
+                .font(.system(size: nfont(12.5, by: s)))
                 .foregroundStyle(.secondary)
             if store.trashedCount > 0 {
                 Button("ゴミ箱を空にする") {
                     showEmptyTrashConfirm = true
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: nfont(12.5, by: s), weight: .semibold))
                 .foregroundStyle(Color(red: 0.96, green: 0.60, blue: 0.18))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.horizontal, nscaled(8, by: s))
+                .padding(.vertical, nscaled(3, by: s))
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: nscaled(6, by: s), style: .continuous))
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, nscaled(4, by: s))
     }
 
     private func activeColorFilterChip(_ color: NoteColor) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: nscaled(6, by: s)) {
             Circle()
                 .fill(color == .neutral ? Color.secondary.opacity(0.4) : color.swatchColor)
-                .frame(width: 8, height: 8)
+                .frame(width: nscaled(8, by: s), height: nscaled(8, by: s))
             Text("色: \(color.label)")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: nfont(11.5, by: s), weight: .medium))
             Button {
                 selectedColorFilter = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: nfont(9, by: s), weight: .bold))
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.horizontal, nscaled(10, by: s))
+        .padding(.vertical, nscaled(4, by: s))
         .background(Color.primary.opacity(0.08), in: Capsule())
     }
 
     // MARK: - Notes Sections (True Dynamic-Height Masonry or List)
 
     private func notesSection(title: String?, count: Int, items: [NoteItem]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: nscaled(10, by: s)) {
             if let title {
-                HStack(spacing: 6) {
+                HStack(spacing: nscaled(6, by: s)) {
                     Text(title)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: nfont(11, by: s), weight: .semibold))
                         .foregroundStyle(.secondary)
                         .tracking(0.6)
                     Text("\(count)")
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .font(.system(size: nfont(10.5, by: s), weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.tertiary)
                 }
-                .padding(.leading, 4)
+                .padding(.leading, nscaled(4, by: s))
             }
 
             let labels = store.allLabels
             MasonryLayout(
-                minColumnWidth: 228,
+                minColumnWidth: nscaled(228, by: s),
                 maxColumns: 4,
-                spacing: 14,
+                spacing: nscaled(14, by: s),
                 forcedColumns: layoutMode == .list ? 1 : nil
             ) {
                 ForEach(items) { note in
@@ -355,29 +360,29 @@ struct NotesBoardView: View {
                 }
             }
         }
-        .frame(maxWidth: layoutMode == .list ? 600 : .infinity, alignment: .leading)
+        .frame(maxWidth: layoutMode == .list ? nscaled(600, by: s) : .infinity, alignment: .leading)
         .frame(maxWidth: .infinity)
     }
 
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: nscaled(12, by: s)) {
             ZStack {
                 Circle()
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045))
-                    .frame(width: 64, height: 64)
+                    .frame(width: nscaled(64, by: s), height: nscaled(64, by: s))
                 Image(systemName: emptyIconName)
-                    .font(.system(size: 26, weight: .light))
+                    .font(.system(size: nfont(26, by: s), weight: .light))
                     .foregroundStyle(.tertiary)
             }
 
-            VStack(spacing: 4) {
+            VStack(spacing: nscaled(4, by: s)) {
                 Text(emptyTitle)
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: nfont(14.5, by: s), weight: .semibold))
                     .foregroundStyle(.secondary)
                 Text(emptySubtitle)
-                    .font(.system(size: 12))
+                    .font(.system(size: nfont(12, by: s)))
                     .foregroundStyle(.tertiary)
                     .multilineTextAlignment(.center)
             }
@@ -434,9 +439,9 @@ struct NotesBoardView: View {
     // MARK: - Undo Toast Banner
 
     private func undoToastBanner(_ toast: NoteUndoToast) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: nscaled(14, by: s)) {
             Text(toast.message)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: nfont(12.5, by: s), weight: .medium))
                 .foregroundStyle(.white)
 
             Button("元に戻す") {
@@ -445,7 +450,7 @@ struct NotesBoardView: View {
                 restore()
             }
             .buttonStyle(.plain)
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: nfont(12.5, by: s), weight: .semibold))
             .foregroundStyle(NoteColor.pinAccent)
 
             Button {
@@ -454,13 +459,13 @@ struct NotesBoardView: View {
                 }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: nfont(10, by: s), weight: .bold))
                     .foregroundStyle(.white.opacity(0.65))
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, nscaled(16, by: s))
+        .padding(.vertical, nscaled(10, by: s))
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color(red: 0.19, green: 0.20, blue: 0.21))
