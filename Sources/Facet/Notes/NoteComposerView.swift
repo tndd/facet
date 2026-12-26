@@ -7,6 +7,7 @@ import FacetCore
 struct NoteComposerView: View {
     @ObservedObject var store: NoteStore
     let scope: NotesBoardScope
+    @Binding var isExpanded: Bool
     let focusTrigger: Int
     let commitTrigger: Int
 
@@ -16,13 +17,13 @@ struct NoteComposerView: View {
     @State private var draftLabels: [String] = []
     @State private var draftPinned: Bool = false
     @State private var draftFloating: Bool = false
-    @State private var isExpanded: Bool = false
     @State private var showColors: Bool = false
     @State private var showLabels: Bool = false
 
     @FocusState private var focusedField: ComposerField?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
 
     private enum ComposerField: Hashable {
         case title
@@ -50,7 +51,7 @@ struct NoteComposerView: View {
                 HStack(alignment: .center, spacing: nscaled(8, by: s)) {
                     TextField("タイトル", text: $draftTitle)
                         .textFieldStyle(.plain)
-                        .font(.system(size: nfont(15, by: s), weight: .semibold))
+                        .font(.system(size: nfont(15, by: fs), weight: .semibold))
                         .focused($focusedField, equals: .title)
 
                     NoteIconButton(
@@ -76,8 +77,8 @@ struct NoteComposerView: View {
                     axis: .vertical
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: nfont(13.5, by: s)))
-                .lineSpacing(nfont(4, by: s))
+                .font(.system(size: nfont(13.5, by: fs)))
+                .lineSpacing(nfont(4, by: fs))
                 .lineLimit(isExpanded ? 3...12 : 1...1)
                 .focused($focusedField, equals: .body)
                 .padding(.vertical, isExpanded ? nscaled(4, by: s) : nscaled(11, by: s))
@@ -104,7 +105,8 @@ struct NoteComposerView: View {
                 InlineHashtagSuggestionStrip(
                     prefix: prefix,
                     existingLabels: store.allLabels,
-                    scale: s
+                    scale: s,
+                    fontScale: fs
                 ) { chosen in
                     applyHashtagSuggestion(chosen)
                 }
@@ -116,7 +118,7 @@ struct NoteComposerView: View {
             if isExpanded && !draftLabels.isEmpty {
                 FlowTagLayout(horizontalSpacing: nscaled(6, by: s), verticalSpacing: nscaled(5, by: s)) {
                     ForEach(draftLabels, id: \.self) { label in
-                        NoteLabelChip(name: label, scale: s, onRemove: {
+                        NoteLabelChip(name: label, scale: s, fontScale: fs, onRemove: {
                             draftLabels.removeAll { $0.caseInsensitiveCompare(label) == .orderedSame }
                         })
                     }
@@ -184,7 +186,7 @@ struct NoteComposerView: View {
                         collapseAndCommit()
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: nfont(12.5, by: s), weight: .medium))
+                    .font(.system(size: nfont(12.5, by: fs), weight: .medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, nscaled(10, by: s))
                     .padding(.vertical, nscaled(5, by: s))
@@ -195,7 +197,7 @@ struct NoteComposerView: View {
                         reset(collapse: true)
                     } label: {
                         Text("追加")
-                            .font(.system(size: nfont(12.5, by: s), weight: .semibold))
+                            .font(.system(size: nfont(12.5, by: fs), weight: .semibold))
                             .padding(.horizontal, nscaled(12, by: s))
                             .padding(.vertical, nscaled(5, by: s))
                     }

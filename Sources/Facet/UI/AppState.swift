@@ -21,6 +21,9 @@ final class AppState: ObservableObject {
             if config.notes.detailUIScale != oldValue.notes.detailUIScale {
                 notesBoardWindowController?.updateDetailUIScale(config.notes.detailUIScale)
             }
+            if config.notes.fontScale != oldValue.notes.fontScale {
+                notesBoardWindowController?.updateFontScale(config.notes.fontScale)
+            }
             onConfigChanged?(oldValue, config)
         }
     }
@@ -209,7 +212,9 @@ final class AppState: ObservableObject {
             store: self.noteStore,
             defaults: environment.defaults,
             frameAutosaveName: environment.notesBoardWindowAutosaveName,
-            initialDetailUIScale: loaded.notes.detailUIScale
+            initialDetailUIScale: loaded.notes.detailUIScale,
+            initialFontScale: loaded.notes.fontScale,
+            onOpenSettings: { [weak self] in self?.onRequestOpenSettings?(.notes) }
         )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in

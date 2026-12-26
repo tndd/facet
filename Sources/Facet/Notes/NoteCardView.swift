@@ -27,6 +27,7 @@ struct NoteCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
     @State private var isHovered: Bool = false
     @State private var showColorPopover: Bool = false
     @State private var showLabelPopover: Bool = false
@@ -46,9 +47,9 @@ struct NoteCardView: View {
                 VStack(alignment: .leading, spacing: nscaled(7, by: s)) {
                     if !note.title.isEmpty {
                         Text(note.title)
-                            .font(.system(size: nfont(15, by: s), weight: .semibold))
+                            .font(.system(size: nfont(15, by: fs), weight: .semibold))
                             .foregroundStyle(.primary)
-                            .lineSpacing(nfont(3, by: s))
+                            .lineSpacing(nfont(3, by: fs))
                             .lineLimit(3)
                             .padding(.trailing, note.isTrashed ? 0 : nscaled(24, by: s))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,9 +57,9 @@ struct NoteCardView: View {
 
                     if !note.body.isEmpty {
                         Text(note.body)
-                            .font(.system(size: nfont(isShortSingleLineNote ? 14 : 13.5, by: s)))
+                            .font(.system(size: nfont(isShortSingleLineNote ? 14 : 13.5, by: fs)))
                             .foregroundStyle(.primary.opacity(0.88))
-                            .lineSpacing(nfont(4, by: s))
+                            .lineSpacing(nfont(4, by: fs))
                             .lineLimit(isListLayout ? 10 : 22)
                             .padding(.trailing, (note.title.isEmpty && !note.isTrashed) ? nscaled(24, by: s) : 0)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,7 +89,7 @@ struct NoteCardView: View {
                             Image(systemName: "macwindow.on.rectangle")
                                 .font(.system(size: nfont(9, by: s), weight: .semibold))
                             Text("付箋中")
-                                .font(.system(size: nfont(10, by: s), weight: .semibold))
+                                .font(.system(size: nfont(10, by: fs), weight: .semibold))
                         }
                         .foregroundStyle(NoteColor.pinAccent)
                         .padding(.horizontal, nscaled(7, by: s))
@@ -100,6 +101,7 @@ struct NoteCardView: View {
                         NoteLabelChip(
                             name: label,
                             scale: s,
+                            fontScale: fs,
                             onTap: { actions.onTapLabel(label) },
                             onRemove: note.isTrashed ? nil : { actions.onRemoveLabel(label) }
                         )
@@ -158,7 +160,7 @@ struct NoteCardView: View {
             HStack {
                 Spacer()
                 Text(NoteTimestampFormatter.cardLabel(for: note.updatedAt))
-                    .font(.system(size: nfont(10, by: s)))
+                    .font(.system(size: nfont(10, by: fs)))
                     .foregroundStyle(.tertiary.opacity(0.85))
             }
             .opacity(showControls ? 0 : 1)
@@ -274,7 +276,7 @@ struct NoteCardView: View {
 
             if let trashedAt = note.trashedAt {
                 Text("削除: \(NoteTimestampFormatter.cardLabel(for: trashedAt))")
-                    .font(.system(size: nfont(10, by: s)))
+                    .font(.system(size: nfont(10, by: fs)))
                     .foregroundStyle(.tertiary)
             }
         }

@@ -8,6 +8,8 @@ private final class NotesBoardWindow: NSWindow {
     var onFocusSearch: (() -> Void)?
     var onFocusComposer: (() -> Void)?
     var onToggleSidebar: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onEscape: (() -> Bool)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -25,8 +27,27 @@ private final class NotesBoardWindow: NSWindow {
                 onToggleSidebar?()
                 return true
             }
+            if key == "," || event.keyCode == 43 {
+                onOpenSettings?()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown && event.keyCode == 53 {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let hasSheet = attachedSheet != nil
+            let hasPopoverOrChild = !(childWindows?.isEmpty ?? true)
+            let isComposingIME = (firstResponder as? NSTextView)?.hasMarkedText() ?? false
+            if mods.isEmpty && !hasSheet && !hasPopoverOrChild && !isComposingIME {
+                if onEscape?() == true {
+                    return
+                }
+            }
+        }
+        super.sendEvent(event)
     }
 }
 
@@ -37,6 +58,7 @@ final class NotesBoardWindowController {
     private let store: NoteStore
     private let defaults: UserDefaults
     private let frameAutosaveName: String
+    private let onOpenSettings: (() -> Void)?
     private let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
 
@@ -44,17 +66,28 @@ final class NotesBoardWindowController {
         store: NoteStore,
         defaults: UserDefaults = .standard,
         frameAutosaveName: String = "FacetNotesBoardWindowV2",
-        initialDetailUIScale: Double = 1.0
+        initialDetailUIScale: Double = 1.0,
+        initialFontScale: Double = 1.0,
+        onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
         self.defaults = defaults
         self.frameAutosaveName = frameAutosaveName
+        self.onOpenSettings = onOpenSettings
         self.commandBus.detailUIScale = initialDetailUIScale
+        self.commandBus.fontScale = initialFontScale
+        self.commandBus.onOpenSettings = onOpenSettings
     }
 
     func updateDetailUIScale(_ scale: Double) {
         if abs(commandBus.detailUIScale - scale) > 0.001 {
             commandBus.detailUIScale = scale
+        }
+    }
+
+    func updateFontScale(_ scale: Double) {
+        if abs(commandBus.fontScale - scale) > 0.001 {
+            commandBus.fontScale = scale
         }
     }
 
@@ -103,6 +136,15 @@ final class NotesBoardWindowController {
         }
         win.onToggleSidebar = { [weak self] in
             self?.commandBus.requestToggleSidebar()
+        }
+        win.onOpenSettings = { [weak self] in
+            self?.onOpenSettings?()
+        }
+        win.onEscape = { [weak self] in
+            self?.commandBus.onEscape?() ?? false
+        }
+        commandBus.onCloseWindow = { [weak win] in
+            win?.performClose(nil)
         }
 
         let view = NotesBoardView(store: store, commandBus: commandBus)

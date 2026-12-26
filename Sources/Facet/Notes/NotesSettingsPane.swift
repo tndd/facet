@@ -7,6 +7,7 @@ import FacetCore
 struct NotesSettingsPane: View {
     @ObservedObject var store: NoteStore
     @Binding var detailUIScale: Double
+    @Binding var fontScale: Double
     let onOpenBoard: () -> Void
 
     @State private var showClearConfirm = false
@@ -43,7 +44,7 @@ struct NotesSettingsPane: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("メモ画面の表示倍率")
+                        Text("UI の表示倍率")
                         Spacer()
                         Text("\(Int((detailUIScale * 100).rounded()))%")
                             .font(.system(size: 12).monospacedDigit())
@@ -62,10 +63,32 @@ struct NotesSettingsPane: View {
                         step: 0.05
                     )
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("フォントサイズ倍率")
+                        Spacer()
+                        Text("\(Int((fontScale * 100).rounded()))%")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if abs(fontScale - 1.0) > 0.01 {
+                            Button("標準 (100%)") {
+                                fontScale = 1.0
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $fontScale,
+                        in: 0.75...1.4,
+                        step: 0.05
+                    )
+                }
             } header: {
                 Text("表示")
             } footer: {
-                Text("メモボード全体（トップバー・サイドバー・カード・入力欄・詳細編集画面）の文字やボタンの倍率を調整できます。変更は開いているメモボードへ即座に反映されます。")
+                Text("メモボード全体と詳細編集画面の UI（余白・ボタン・アイコン・カード幅）とフォントサイズを個別に調整できます。変更は開いているメモボードへ即座に反映されます。")
             }
 
             Section {

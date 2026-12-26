@@ -4,22 +4,27 @@ import FacetCore
 // MARK: - Note Editor Layout Metrics
 
 struct NoteEditorLayoutMetrics {
-    /// Physical baseline multiplier so `uiScale == 1.0` (100%) is a roomier, more readable default size.
-    static let baseScale: CGFloat = 1.2
+    /// Physical baseline multiplier for UI chrome (`1.0` = 100%, slightly tighter than the previous `1.2`).
+    static let baseUIScale: CGFloat = 1.08
+    /// Physical baseline multiplier for typography (`1.0` = 100%, kept at the comfortable `1.2`).
+    static let baseFontScale: CGFloat = 1.2
 
     let uiScale: Double
+    let fontScale: Double
 
-    init(uiScale: Double = 1.0) {
+    init(uiScale: Double = 1.0, fontScale: Double = 1.0) {
         self.uiScale = max(0.75, min(1.4, uiScale))
+        self.fontScale = max(0.75, min(1.4, fontScale))
     }
 
-    var scale: CGFloat { CGFloat(uiScale) * Self.baseScale }
+    var scale: CGFloat { CGFloat(uiScale) * Self.baseUIScale }
+    var textScale: CGFloat { CGFloat(fontScale) * Self.baseFontScale }
     var sheetWidth: CGFloat { round(580 * scale) }
     var sheetHeight: CGFloat { round(460 * scale) }
-    var titleFontSize: CGFloat { round(18 * scale * 2) / 2 }
-    var bodyFontSize: CGFloat { round(14 * scale * 2) / 2 }
-    var bodyLineSpacing: CGFloat { round(4.5 * scale * 2) / 2 }
-    var timestampFontSize: CGFloat { round(11 * scale * 2) / 2 }
+    var titleFontSize: CGFloat { round(18 * textScale * 2) / 2 }
+    var bodyFontSize: CGFloat { round(14 * textScale * 2) / 2 }
+    var bodyLineSpacing: CGFloat { round(4.5 * textScale * 2) / 2 }
+    var timestampFontSize: CGFloat { round(11 * textScale * 2) / 2 }
     var iconButtonSize: CGFloat { round(28 * scale) }
     var headerIconSize: CGFloat { round(13 * scale * 2) / 2 }
     var actionIconSize: CGFloat { round(12.5 * scale * 2) / 2 }
@@ -52,7 +57,7 @@ struct NoteEditorSheet: View {
     @FocusState private var titleFocused: Bool
 
     private var metrics: NoteEditorLayoutMetrics {
-        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale)
+        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale, fontScale: commandBus.fontScale)
     }
 
     var body: some View {
@@ -119,7 +124,8 @@ struct NoteEditorSheet: View {
                         InlineHashtagSuggestionStrip(
                             prefix: prefix,
                             existingLabels: store.allLabels,
-                            scale: m.scale
+                            scale: m.scale,
+                            fontScale: m.textScale
                         ) { chosen in
                             localBody = NoteTagParser.strippingTrailingTagPrefix(from: localBody)
                             store.addLabel(chosen, to: noteID)
@@ -138,6 +144,7 @@ struct NoteEditorSheet: View {
                                 NoteLabelChip(
                                     name: label,
                                     scale: m.scale,
+                                    fontScale: m.textScale,
                                     onTap: { onJumpToLabel(label) },
                                     onRemove: { store.removeLabel(label, from: noteID) }
                                 )
@@ -259,10 +266,14 @@ struct NoteEditorSheet: View {
                     if external != localBody { localBody = external }
                 }
                 .background {
-                    Button("") { finishAndClose() }
-                        .keyboardShortcut(.escape, modifiers: [])
-                        .opacity(0)
-                        .frame(width: 0, height: 0)
+                    Group {
+                        Button("") { finishAndClose() }
+                            .keyboardShortcut(.escape, modifiers: [])
+                        Button("") { commandBus.requestOpenSettings() }
+                            .keyboardShortcut(",", modifiers: .command)
+                    }
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
                 }
             } else {
                 Color.clear

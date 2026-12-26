@@ -2,9 +2,13 @@ import AppKit
 import SwiftUI
 import FacetCore
 
-// MARK: - Notes UI Scale Environment
+// MARK: - Notes UI & Font Scale Environment
 
 private struct NotesUIScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1.0
+}
+
+private struct NotesFontScaleKey: EnvironmentKey {
     static let defaultValue: CGFloat = 1.0
 }
 
@@ -12,6 +16,11 @@ extension EnvironmentValues {
     var notesUIScale: CGFloat {
         get { self[NotesUIScaleKey.self] }
         set { self[NotesUIScaleKey.self] = newValue }
+    }
+
+    var notesFontScale: CGFloat {
+        get { self[NotesFontScaleKey.self] }
+        set { self[NotesFontScaleKey.self] = newValue }
     }
 }
 
@@ -213,23 +222,26 @@ struct NoteIconButton: View {
 struct NoteLabelChip: View {
     let name: String
     var scale: CGFloat = 1.0
+    var fontScale: CGFloat? = nil
     var onTap: (() -> Void)? = nil
     var onRemove: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
+    private var fs: CGFloat { fontScale ?? scale }
+
     var body: some View {
         HStack(spacing: round(4 * scale)) {
             Text(name)
-                .font(.system(size: round(10.5 * scale * 2) / 2, weight: .medium))
+                .font(.system(size: round(10.5 * fs * 2) / 2, weight: .medium))
                 .foregroundStyle(.primary.opacity(0.84))
                 .lineLimit(1)
 
             if let onRemove, isHovered {
                 Button(action: onRemove) {
                     Image(systemName: "xmark")
-                        .font(.system(size: round(8.5 * scale * 2) / 2, weight: .bold))
+                        .font(.system(size: round(8.5 * fs * 2) / 2, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: round(13 * scale), height: round(13 * scale))
                         .background(Color.primary.opacity(0.10), in: Circle())
@@ -400,7 +412,10 @@ struct InlineHashtagSuggestionStrip: View {
     let prefix: String
     let existingLabels: [String]
     var scale: CGFloat = 1.0
+    var fontScale: CGFloat? = nil
     let onPick: (String) -> Void
+
+    private var fs: CGFloat { fontScale ?? scale }
 
     private var matches: [String] {
         if prefix.isEmpty {
@@ -419,7 +434,7 @@ struct InlineHashtagSuggestionStrip: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: round(6 * scale)) {
                 Image(systemName: "tag")
-                    .font(.system(size: round(10.5 * scale * 2) / 2, weight: .semibold))
+                    .font(.system(size: round(10.5 * fs * 2) / 2, weight: .semibold))
                     .foregroundStyle(.secondary)
 
                 ForEach(matches, id: \.self) { label in
@@ -427,7 +442,7 @@ struct InlineHashtagSuggestionStrip: View {
                         onPick(label)
                     } label: {
                         Text("#\(label)")
-                            .font(.system(size: round(11 * scale * 2) / 2, weight: .medium))
+                            .font(.system(size: round(11 * fs * 2) / 2, weight: .medium))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, round(8 * scale))
                             .padding(.vertical, round(3 * scale))
@@ -442,9 +457,9 @@ struct InlineHashtagSuggestionStrip: View {
                     } label: {
                         HStack(spacing: round(3 * scale)) {
                             Image(systemName: "plus")
-                                .font(.system(size: round(9.5 * scale * 2) / 2, weight: .bold))
+                                .font(.system(size: round(9.5 * fs * 2) / 2, weight: .bold))
                             Text("#\(prefix) を作成")
-                                .font(.system(size: round(11 * scale * 2) / 2, weight: .semibold))
+                                .font(.system(size: round(11 * fs * 2) / 2, weight: .semibold))
                         }
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, round(8 * scale))

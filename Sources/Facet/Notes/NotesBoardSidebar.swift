@@ -155,6 +155,7 @@ private struct KeepSidebarPillButton<Leading: View>: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
     @State private var isHovered = false
 
     private var pillShape: UnevenRoundedRectangle {
@@ -179,7 +180,7 @@ private struct KeepSidebarPillButton<Leading: View>: View {
                     .frame(width: nscaled(20, by: s), alignment: .center)
 
                 Text(title)
-                    .font(.system(size: nfont(fontSize, by: s), weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: nfont(fontSize, by: fs), weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? activeText : .primary.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -188,7 +189,7 @@ private struct KeepSidebarPillButton<Leading: View>: View {
 
                 if let count, count > 0 {
                     Text("\(count)")
-                        .font(.system(size: nfont(11, by: s), weight: .medium, design: .rounded))
+                        .font(.system(size: nfont(11, by: fs), weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? activeText.opacity(0.75) : Color.secondary.opacity(0.72))
                 }
@@ -228,6 +229,7 @@ private struct KeepSidebarSectionHeader: View {
     var onTrailingAction: (() -> Void)? = nil
 
     @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
     @State private var isHovered = false
 
     var body: some View {
@@ -245,7 +247,7 @@ private struct KeepSidebarSectionHeader: View {
                         .frame(width: nscaled(12, by: s), height: nscaled(12, by: s))
 
                     Text(title)
-                        .font(.system(size: nfont(11, by: s), weight: .semibold))
+                        .font(.system(size: nfont(11, by: fs), weight: .semibold))
                         .foregroundStyle(isHovered ? .primary : .secondary)
 
                     Spacer(minLength: 4)

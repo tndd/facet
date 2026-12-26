@@ -59,7 +59,7 @@ struct MainSettingsView: View {
                 case .mouse:       WindowMousePane(state: state)
                 case .menuBar:     MenuBarDrawerPane(state: state, drawer: state.drawer)
                 case .launcher:    LauncherSettingsPane(state: state)
-                case .notes:       NotesSettingsPane(store: state.noteStore, detailUIScale: $state.config.notes.detailUIScale, onOpenBoard: { state.openNotesBoard() })
+                case .notes:       NotesSettingsPane(store: state.noteStore, detailUIScale: $state.config.notes.detailUIScale, fontScale: $state.config.notes.fontScale, onOpenBoard: { state.openNotesBoard() })
                 }
             }
             .navigationTitle(state.selectedTab.title)

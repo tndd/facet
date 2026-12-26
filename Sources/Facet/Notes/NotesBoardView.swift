@@ -15,6 +15,11 @@ final class NotesBoardCommandBus: ObservableObject {
     @Published var focusComposerTrigger: Int = 0
     @Published var toggleSidebarTrigger: Int = 0
     @Published var detailUIScale: Double = 1.0
+    @Published var fontScale: Double = 1.0
+
+    var onOpenSettings: (() -> Void)?
+    var onCloseWindow: (() -> Void)?
+    var onEscape: (() -> Bool)?
 
     func requestFocusSearch() {
         focusSearchTrigger &+= 1
@@ -26,6 +31,14 @@ final class NotesBoardCommandBus: ObservableObject {
 
     func requestToggleSidebar() {
         toggleSidebarTrigger &+= 1
+    }
+
+    func requestOpenSettings() {
+        onOpenSettings?()
+    }
+
+    func requestCloseWindow() {
+        onCloseWindow?()
     }
 }
 
@@ -43,6 +56,7 @@ struct NotesBoardView: View {
     @State private var scope: NotesBoardScope = .notes
     @State private var searchText: String = ""
     @State private var selectedColorFilter: NoteColor? = nil
+    @State private var isComposerExpanded: Bool = false
     @State private var composerFocusTrigger: Int = 0
     @State private var composerCommitTrigger: Int = 0
 
@@ -57,9 +71,12 @@ struct NotesBoardView: View {
         NotesBoardLayoutMode(rawValue: layoutModeRaw) ?? .grid
     }
 
-    private var s: CGFloat {
-        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale).scale
+    private var metrics: NoteEditorLayoutMetrics {
+        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale, fontScale: commandBus.fontScale)
     }
+
+    private var s: CGFloat { metrics.scale }
+    private var fs: CGFloat { metrics.textScale }
 
     private var canShowComposer: Bool {
         switch scope {
@@ -124,8 +141,14 @@ struct NotesBoardView: View {
             }
         }
         .environment(\.notesUIScale, s)
+        .environment(\.notesFontScale, fs)
         .animation(.spring(response: 0.26, dampingFraction: 0.88), value: isSidebarVisible)
         .animation(.spring(response: 0.25, dampingFraction: 0.88), value: store.undoToast)
+        .onAppear {
+            commandBus.onEscape = {
+                handleEscape()
+            }
+        }
         .onChange(of: scope) { _, newScope in
             if case .color = newScope {
                 selectedColorFilter = nil
@@ -198,6 +221,26 @@ struct NotesBoardView: View {
         scope = next
     }
 
+    private func handleEscape() -> Bool {
+        if editingNoteID != nil {
+            return false
+        }
+        if showLabelsEditorSheet {
+            showLabelsEditorSheet = false
+            return true
+        }
+        if isComposerExpanded {
+            composerCommitTrigger &+= 1
+            return true
+        }
+        if isSearchFocused {
+            isSearchFocused = false
+            return true
+        }
+        commandBus.requestCloseWindow()
+        return true
+    }
+
     // MARK: - Main Board Canvas
 
     private func boardCanvas(partitioned: PartitionedNotes) -> some View {
@@ -207,6 +250,7 @@ struct NotesBoardView: View {
                     NoteComposerView(
                         store: store,
                         scope: scope,
+                        isExpanded: $isComposerExpanded,
                         focusTrigger: composerFocusTrigger,
                         commitTrigger: composerCommitTrigger
                     )
@@ -268,14 +312,14 @@ struct NotesBoardView: View {
                 .font(.system(size: nfont(13, by: s)))
                 .foregroundStyle(.secondary)
             Text("ゴミ箱内のメモは復元、または完全に削除できます。")
-                .font(.system(size: nfont(12.5, by: s)))
+                .font(.system(size: nfont(12.5, by: fs)))
                 .foregroundStyle(.secondary)
             if store.trashedCount > 0 {
                 Button("ゴミ箱を空にする") {
                     showEmptyTrashConfirm = true
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: nfont(12.5, by: s), weight: .semibold))
+                .font(.system(size: nfont(12.5, by: fs), weight: .semibold))
                 .foregroundStyle(Color(red: 0.96, green: 0.60, blue: 0.18))
                 .padding(.horizontal, nscaled(8, by: s))
                 .padding(.vertical, nscaled(3, by: s))
@@ -291,7 +335,7 @@ struct NotesBoardView: View {
                 .fill(color == .neutral ? Color.secondary.opacity(0.4) : color.swatchColor)
                 .frame(width: nscaled(8, by: s), height: nscaled(8, by: s))
             Text("色: \(color.label)")
-                .font(.system(size: nfont(11.5, by: s), weight: .medium))
+                .font(.system(size: nfont(11.5, by: fs), weight: .medium))
             Button {
                 selectedColorFilter = nil
             } label: {
@@ -313,11 +357,11 @@ struct NotesBoardView: View {
             if let title {
                 HStack(spacing: nscaled(6, by: s)) {
                     Text(title)
-                        .font(.system(size: nfont(11, by: s), weight: .semibold))
+                        .font(.system(size: nfont(11, by: fs), weight: .semibold))
                         .foregroundStyle(.secondary)
                         .tracking(0.6)
                     Text("\(count)")
-                        .font(.system(size: nfont(10.5, by: s), weight: .medium, design: .rounded))
+                        .font(.system(size: nfont(10.5, by: fs), weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.tertiary)
                 }
@@ -379,10 +423,10 @@ struct NotesBoardView: View {
 
             VStack(spacing: nscaled(4, by: s)) {
                 Text(emptyTitle)
-                    .font(.system(size: nfont(14.5, by: s), weight: .semibold))
+                    .font(.system(size: nfont(14.5, by: fs), weight: .semibold))
                     .foregroundStyle(.secondary)
                 Text(emptySubtitle)
-                    .font(.system(size: nfont(12, by: s)))
+                    .font(.system(size: nfont(12, by: fs)))
                     .foregroundStyle(.tertiary)
                     .multilineTextAlignment(.center)
             }
@@ -441,7 +485,7 @@ struct NotesBoardView: View {
     private func undoToastBanner(_ toast: NoteUndoToast) -> some View {
         HStack(spacing: nscaled(14, by: s)) {
             Text(toast.message)
-                .font(.system(size: nfont(12.5, by: s), weight: .medium))
+                .font(.system(size: nfont(12.5, by: fs), weight: .medium))
                 .foregroundStyle(.white)
 
             Button("元に戻す") {
@@ -450,7 +494,7 @@ struct NotesBoardView: View {
                 restore()
             }
             .buttonStyle(.plain)
-            .font(.system(size: nfont(12.5, by: s), weight: .semibold))
+            .font(.system(size: nfont(12.5, by: fs), weight: .semibold))
             .foregroundStyle(NoteColor.pinAccent)
 
             Button {

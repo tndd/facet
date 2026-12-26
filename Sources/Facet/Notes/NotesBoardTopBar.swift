@@ -40,6 +40,7 @@ struct NotesBoardTopBar: View {
     @State private var showColorFilterPopover: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
 
     private var layoutMode: NotesBoardLayoutMode {
         NotesBoardLayoutMode(rawValue: layoutModeRaw) ?? .grid
@@ -93,7 +94,7 @@ struct NotesBoardTopBar: View {
                 }
 
                 Text(topBarTitle)
-                    .font(.system(size: nfont(16, by: s), weight: .semibold))
+                    .font(.system(size: nfont(16, by: fs), weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
@@ -110,7 +111,7 @@ struct NotesBoardTopBar: View {
 
                 TextField("検索（テキストや #タグ）", text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: nfont(13.5, by: s)))
+                    .font(.system(size: nfont(13.5, by: fs)))
                     .focused(searchFocused)
 
                 if !searchText.isEmpty {
@@ -125,7 +126,7 @@ struct NotesBoardTopBar: View {
                     .help("検索をクリア")
                 } else if !searchFocused.wrappedValue {
                     Text("⌘F")
-                        .font(.system(size: nfont(10, by: s), weight: .medium, design: .rounded))
+                        .font(.system(size: nfont(10, by: fs), weight: .medium, design: .rounded))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, nscaled(5.5, by: s))
                         .padding(.vertical, nscaled(2, by: s))
