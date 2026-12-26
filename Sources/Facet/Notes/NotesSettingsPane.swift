@@ -6,6 +6,7 @@ import FacetCore
 
 struct NotesSettingsPane: View {
     @ObservedObject var store: NoteStore
+    @Binding var detailUIScale: Double
     let onOpenBoard: () -> Void
 
     @State private var showClearConfirm = false
@@ -37,6 +38,34 @@ struct NotesSettingsPane: View {
                 Text("メモ")
             } footer: {
                 Text("メモボードは独立したウィンドウで開きます。ランチャーで「note」または「keep」と入力するか、メニューバー右クリックからもすぐに開けます。")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("詳細画面の表示倍率")
+                        Spacer()
+                        Text("\(Int((detailUIScale * 100).rounded()))%")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if abs(detailUIScale - 1.0) > 0.01 {
+                            Button("標準 (100%)") {
+                                detailUIScale = 1.0
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 11))
+                        }
+                    }
+                    Slider(
+                        value: $detailUIScale,
+                        in: 0.75...1.4,
+                        step: 0.05
+                    )
+                }
+            } header: {
+                Text("表示")
+            } footer: {
+                Text("メモボードでカードを開いた詳細編集画面のサイズ・文字・ボタンの倍率を調整できます。変更は開いているメモボードへ即座に反映されます。")
             }
 
             Section {

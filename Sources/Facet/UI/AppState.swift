@@ -18,6 +18,9 @@ final class AppState: ObservableObject {
         didSet {
             guard config != oldValue else { return }
             scheduleConfigSave()
+            if config.notes.detailUIScale != oldValue.notes.detailUIScale {
+                notesBoardWindowController?.updateDetailUIScale(config.notes.detailUIScale)
+            }
             onConfigChanged?(oldValue, config)
         }
     }
@@ -205,7 +208,8 @@ final class AppState: ObservableObject {
         self.notesBoardWindowController = NotesBoardWindowController(
             store: self.noteStore,
             defaults: environment.defaults,
-            frameAutosaveName: environment.notesBoardWindowAutosaveName
+            frameAutosaveName: environment.notesBoardWindowAutosaveName,
+            initialDetailUIScale: loaded.notes.detailUIScale
         )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
