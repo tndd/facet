@@ -918,7 +918,7 @@ final class TerminalSession: ObservableObject {
         }
     }
 
-    private static func detectGitBranch(in directory: String) -> String? {
+    private nonisolated static func detectGitBranch(in directory: String) -> String? {
         var url = URL(fileURLWithPath: directory)
         let fm = FileManager.default
         for _ in 0..<12 {

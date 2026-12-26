@@ -103,14 +103,86 @@ func runTerminalTests() throws {
         respEmu.feed("\u{1B}[4;7H\u{1B}[6n\u{1B}]11;?\u{07}")
         check(responses.contains("\u{1B}[4;7R"), "DSR 6n responds with 1-based cursor coordinates")
         check(responses.contains(where: { $0.hasPrefix("\u{1B}]11;rgb:") }), "OSC 11 query responds with theme background color")
+
+        // ISO-8613-6 colon-form TrueColor (38:2::r:g:b), 256-color (38:5:n), underline style (4:3), and italic SGR (3/23)
+        let sgrEmu = TerminalEmulator(cols: 80, rows: 10)
+        sgrEmu.activeBlockBuffer = TerminalBlockBuffer()
+        sgrEmu.feed("\u{1B}[38:2::255:128:64;48:2:0:10:20:30;3;4:3mCOL\u{1B}[23;4:0mPLAIN\u{1B}[0m\r\n")
+        sgrEmu.feed("\u{1B}[38:2:11:22:33;1mSHORT\u{1B}[0m \u{1B}[38:5:196mIDX\u{1B}[0m\r\n")
+        let sgrLines = sgrEmu.activeBlockBuffer?.renderedLines() ?? []
+        check(sgrLines.count == 2, "Colon SGR test produced 2 lines")
+        if let colSpan = sgrLines.first?.first {
+            check(colSpan.text == "COL", "Colon TrueColor text captured")
+            check(colSpan.style.foreground == .rgb(255, 128, 64), "ISO colon-form 38:2::r:g:b preserves exact RGB without colorspace shift")
+            check(colSpan.style.background == .rgb(10, 20, 30), "ISO colon-form 48:2:0:r:g:b preserves exact background RGB")
+            check(colSpan.style.italic && colSpan.style.underline, "SGR 3 (italic) and 4:3 (curly underline) are parsed cleanly")
+        }
+        if let plainSpan = sgrLines.first?.dropFirst().first {
+            check(plainSpan.text == "PLAIN" && !plainSpan.style.italic && !plainSpan.style.underline, "SGR 23 and 4:0 clear italic and underline")
+        }
+        if let shortSpan = sgrLines.dropFirst().first?.first {
+            check(shortSpan.text == "SHORT" && shortSpan.style.foreground == .rgb(11, 22, 33) && shortSpan.style.bold, "Short colon 38:2:r:g:b followed by ;1m sets RGB and bold")
+        }
+        if let idxSpan = sgrLines.dropFirst().first?.last {
+            check(idxSpan.text == "IDX" && idxSpan.style.foreground == .ansi(196), "Colon 38:5:196 sets 256-color ANSI index")
+        }
+
+        // Unicode combining marks: macOS NFD dakuten (U+3099), acute accent (U+0301), and emoji ZWJ
+        let uniEmu = TerminalEmulator(cols: 40, rows: 6)
+        uniEmu.activeBlockBuffer = TerminalBlockBuffer()
+        uniEmu.feed("か\u{3099}e\u{0301}\u{1F468}\u{200D}\u{1F469}A\r\n")
+        uniEmu.feed("日本\tX\r\n")
+        let uniSnap = uniEmu.snapshot()
+        check(uniSnap.grid[0][0].character == "が" && uniSnap.grid[0][0].width == 2 && uniSnap.grid[0][1].width == 0, "NFD か+U+3099 combines into single width-2 cell in grid")
+        check(uniSnap.grid[0][2].character == "é" && uniSnap.grid[0][2].width == 1, "Latin e+U+0301 combines into single width-1 cell in grid")
+        check(uniSnap.grid[0][3].character == "\u{1F468}\u{200D}\u{1F469}" && uniSnap.grid[0][3].width == 2, "ZWJ emoji sequence combines into single cell in grid")
+        check(uniSnap.grid[0][5].character == "A", "ASCII character after combined NFD/accent/ZWJ lands at exact column 5")
+        let uniBlockText = uniEmu.activeBlockBuffer?.plainText() ?? ""
+        let uniBlockLines = uniBlockText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        check(uniBlockLines.first == "がé\u{1F468}\u{200D}\u{1F469}A", "Block buffer preserves NFD dakuten, combining accent, and ZWJ emoji without dropping scalars")
+        check(uniBlockLines.count == 2 && uniBlockLines[1] == "日本    X", "Block buffer tab stop accounts for width-2 CJK cells (col 4 -> tab to col 8)")
+
+        // TerminalBlockBuffer compaction beyond maxLines (1500)
+        var bigBuf = TerminalBlockBuffer()
+        for lineNo in 1...2200 {
+            for sc in "L\(lineNo)".unicodeScalars {
+                bigBuf.writeScalar(sc, style: .default)
+            }
+            bigBuf.lineFeed()
+        }
+        let bigLines = bigBuf.renderedLines()
+        check(bigBuf.truncatedLineCount == 701, "Block buffer tracks exact truncated line count past maxLines")
+        check(bigLines.count == TerminalBlockBuffer.maxLines - 1, "Block buffer retains trailing lines after headIndex compaction")
+        check(bigLines.first?.map(\.text).joined() == "L702" && bigLines.last?.map(\.text).joined() == "L2200", "Compacted block buffer preserves exact first and last retained lines")
+
+        // OSC 633 Path & Aliases shell integration events
+        var shellEvents: [TerminalEmulatorEvent] = []
+        let shellEmu = TerminalEmulator(cols: 80, rows: 10)
+        shellEmu.onEvent = { shellEvents.append($0) }
+        shellEmu.feed("\u{1B}]633;P;Path=/opt/homebrew/bin:/usr/bin\u{07}\u{1B}]633;P;Aliases=la,ll,g\u{07}")
+        check(shellEvents.contains(.pathChanged("/opt/homebrew/bin:/usr/bin")), "OSC 633;P;Path emits pathChanged")
+        check(shellEvents.contains(.aliasesUpdated(["la", "ll", "g"])), "OSC 633;P;Aliases emits aliasesUpdated")
+
+        // Multiline command formatter & shell completion escaping helpers
+        check(TerminalCommandFormatter.payload(for: "ls -la") == "ls -la\n", "Single-line command is sent directly")
+        check(TerminalCommandFormatter.payload(for: "echo 1\necho 2\n") == "{\necho 1\necho 2\n}\n", "Multiline command wraps cleanly in current-shell group")
+
+        let tok1 = TerminalCompletionHelper.parseActiveToken(in: "cd Application\\ Sup")
+        check(!tok1.isCommandPosition && String("cd Application\\ Sup"[tok1.tokenStart...]) == "Application\\ Sup", "Token parser preserves backslash-escaped space inside path token")
+        check(TerminalCompletionHelper.unescapeShellPath("Application\\ Support/") == "Application Support/", "unescapeShellPath decodes backslash-escaped spaces")
+        check(TerminalCompletionHelper.escapeShellPath("Application Support/") == "Application\\ Support/", "escapeShellPath escapes spaces while preserving slash")
     }
 
-    // Real PTY spawn & clean teardown via CTerminal
+    // Real PTY spawn & clean teardown via CTerminal (single-line + multiline group command)
     do {
         var fd: Int32 = -1
         var pid: pid_t = -1
         let shell = "/bin/zsh"
-        let argv = [shell, "-f", "-c", "printf '\\033]633;C\\007hello_pty\\r\\n\\033]633;D;0\\007'"]
+        let multiScript = """
+        __facet_precmd() { printf '\\033]633;D;%d\\007' "$?"; }
+        precmd_functions=(__facet_precmd)
+        """ + "\n" + TerminalCommandFormatter.payload(for: "echo multi_one\necho multi_two")
+        let argv = [shell, "-f", "-c", multiScript + "printf '\\033]633;D;0\\007'"]
         let env = ["TERM=xterm-256color", "LANG=en_US.UTF-8"]
 
         let cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
@@ -134,9 +206,13 @@ func runTerminalTests() throws {
         if rc == 0 && fd >= 0 {
             let emu = TerminalEmulator(cols: 80, rows: 24)
             emu.activeBlockBuffer = TerminalBlockBuffer()
+            var finishCount = 0
             var finishedCode: Int?
             emu.onEvent = { ev in
-                if case .commandFinished(let code) = ev { finishedCode = code }
+                if case .commandFinished(let code) = ev {
+                    finishCount += 1
+                    finishedCode = code
+                }
             }
 
             let deadline = Date().addingTimeInterval(2.0)
@@ -152,8 +228,8 @@ func runTerminalTests() throws {
                     }
                 }
             }
-            check(finishedCode == 0, "Real PTY roundtrip delivers OSC 633;D;0")
-            check(emu.activeBlockBuffer?.plainText() == "hello_pty", "Real PTY roundtrip captures exact command output")
+            check(finishedCode == 0 && finishCount == 1, "Real PTY multiline group delivers single OSC 633;D;0")
+            check(emu.activeBlockBuffer?.plainText() == "multi_one\nmulti_two", "Real PTY multiline group captures all lines in one block")
             Darwin.close(fd)
             _ = facet_pty_terminate_group(pid)
             facet_pty_force_kill_group(pid)
