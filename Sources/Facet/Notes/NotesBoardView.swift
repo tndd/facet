@@ -14,8 +14,8 @@ final class NotesBoardCommandBus: ObservableObject {
     @Published var focusSearchTrigger: Int = 0
     @Published var focusComposerTrigger: Int = 0
     @Published var toggleSidebarTrigger: Int = 0
-    @Published var detailUIScale: Double = 1.0
-    @Published var fontScale: Double = 1.0
+    @Published var detailUIScale: Double = NotesConfig.defaultDetailUIScale
+    @Published var bodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx
 
     /// Non-published state so toggling composer expansion never animates or re-renders the whole board.
     var isComposerExpanded: Bool = false
@@ -80,7 +80,7 @@ struct NotesBoardView: View {
     }
 
     private var metrics: NoteEditorLayoutMetrics {
-        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale, fontScale: commandBus.fontScale)
+        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale, bodyFontSizePx: commandBus.bodyFontSizePx)
     }
 
     private var s: CGFloat { metrics.scale }

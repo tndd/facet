@@ -21,8 +21,8 @@ final class AppState: ObservableObject {
             if config.notes.detailUIScale != oldValue.notes.detailUIScale {
                 notesBoardWindowController?.updateDetailUIScale(config.notes.detailUIScale)
             }
-            if config.notes.fontScale != oldValue.notes.fontScale {
-                notesBoardWindowController?.updateFontScale(config.notes.fontScale)
+            if config.notes.bodyFontSizePx != oldValue.notes.bodyFontSizePx {
+                notesBoardWindowController?.updateBodyFontSizePx(config.notes.bodyFontSizePx)
             }
             onConfigChanged?(oldValue, config)
         }
@@ -213,7 +213,7 @@ final class AppState: ObservableObject {
             defaults: environment.defaults,
             frameAutosaveName: environment.notesBoardWindowAutosaveName,
             initialDetailUIScale: loaded.notes.detailUIScale,
-            initialFontScale: loaded.notes.fontScale,
+            initialBodyFontSizePx: loaded.notes.bodyFontSizePx,
             onOpenSettings: { [weak self] in self?.onRequestOpenSettings?(.notes) }
         )
 

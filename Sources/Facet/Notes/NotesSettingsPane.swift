@@ -7,10 +7,18 @@ import FacetCore
 struct NotesSettingsPane: View {
     @ObservedObject var store: NoteStore
     @Binding var detailUIScale: Double
-    @Binding var fontScale: Double
+    @Binding var bodyFontSizePx: Double
     let onOpenBoard: () -> Void
 
     @State private var showClearConfirm = false
+
+    private var uiScalePercent: Int {
+        Int((detailUIScale * 100.0).rounded())
+    }
+
+    private var bodyFontPxInt: Int {
+        Int(bodyFontSizePx.rounded())
+    }
 
     var body: some View {
         Form {
@@ -42,53 +50,85 @@ struct NotesSettingsPane: View {
             }
 
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
                         Text("UI の表示倍率")
-                        Spacer()
-                        Text("\(Int((detailUIScale * 100).rounded()))%")
-                            .font(.system(size: 12).monospacedDigit())
+                            .font(.system(size: 13))
+                        Text("5% 刻み（75%〜140%）")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                        if abs(detailUIScale - 1.0) > 0.01 {
-                            Button("標準 (100%)") {
-                                detailUIScale = 1.0
-                            }
-                            .buttonStyle(.link)
-                            .font(.system(size: 11))
-                        }
                     }
-                    Slider(
-                        value: $detailUIScale,
-                        in: 0.75...1.4,
-                        step: 0.05
-                    )
-                }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("フォントサイズ倍率")
-                        Spacer()
-                        Text("\(Int((fontScale * 100).rounded()))%")
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        if abs(fontScale - 1.0) > 0.01 {
-                            Button("標準 (100%)") {
-                                fontScale = 1.0
-                            }
-                            .buttonStyle(.link)
-                            .font(.system(size: 11))
+                    Spacer()
+
+                    if uiScalePercent != 100 {
+                        Button("標準 (100%)") {
+                            detailUIScale = NotesConfig.defaultDetailUIScale
                         }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
                     }
-                    Slider(
-                        value: $fontScale,
-                        in: 0.75...1.4,
-                        step: 0.05
+
+                    stepAdjuster(
+                        valueLabel: "\(uiScalePercent)%",
+                        canDecrement: uiScalePercent > Int((NotesConfig.minDetailUIScale * 100).rounded()),
+                        canIncrement: uiScalePercent < Int((NotesConfig.maxDetailUIScale * 100).rounded()),
+                        decrementHelp: "5% 縮小",
+                        incrementHelp: "5% 拡大",
+                        onDecrement: {
+                            detailUIScale = NotesConfig.steppedDetailUIScale(
+                                from: detailUIScale,
+                                deltaPercent: -NotesConfig.detailUIScaleStepPercent
+                            )
+                        },
+                        onIncrement: {
+                            detailUIScale = NotesConfig.steppedDetailUIScale(
+                                from: detailUIScale,
+                                deltaPercent: NotesConfig.detailUIScaleStepPercent
+                            )
+                        }
                     )
                 }
+                .padding(.vertical, 2)
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("フォントサイズ（本文）")
+                            .font(.system(size: 13))
+                        Text("1 px 刻み（10〜24 px）・タイトルやラベルも比率連動")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if bodyFontPxInt != Int(NotesConfig.defaultBodyFontSizePx) {
+                        Button("標準 (\(Int(NotesConfig.defaultBodyFontSizePx)) px)") {
+                            bodyFontSizePx = NotesConfig.defaultBodyFontSizePx
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
+                    }
+
+                    stepAdjuster(
+                        valueLabel: "\(bodyFontPxInt) px",
+                        canDecrement: bodyFontPxInt > Int(NotesConfig.minBodyFontSizePx),
+                        canIncrement: bodyFontPxInt < Int(NotesConfig.maxBodyFontSizePx),
+                        decrementHelp: "1 px 小さくする",
+                        incrementHelp: "1 px 大きくする",
+                        onDecrement: {
+                            bodyFontSizePx = NotesConfig.steppedBodyFontSizePx(from: bodyFontSizePx, deltaPx: -1)
+                        },
+                        onIncrement: {
+                            bodyFontSizePx = NotesConfig.steppedBodyFontSizePx(from: bodyFontSizePx, deltaPx: 1)
+                        }
+                    )
+                }
+                .padding(.vertical, 2)
             } header: {
                 Text("表示")
             } footer: {
-                Text("メモボード全体と詳細編集画面の UI（余白・ボタン・アイコン・カード幅）とフォントサイズを個別に調整できます。変更は開いているメモボードへ即座に反映されます。")
+                Text("メモボード全体と詳細編集画面の UI（余白・ボタン・アイコン・カード幅）と本文フォントサイズ（px）を個別に調整できます。変更は開いているメモボードへ即座に反映されます。")
             }
 
             Section {
@@ -186,6 +226,59 @@ struct NotesSettingsPane: View {
             }
             Button("キャンセル", role: .cancel) {}
         }
+    }
+
+    private func stepAdjuster(
+        valueLabel: String,
+        canDecrement: Bool,
+        canIncrement: Bool,
+        decrementHelp: String,
+        incrementHelp: String,
+        onDecrement: @escaping () -> Void,
+        onIncrement: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 0) {
+            Button(action: onDecrement) {
+                Image(systemName: "minus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canDecrement)
+            .foregroundStyle(canDecrement ? .primary : .tertiary)
+            .help(decrementHelp)
+
+            Divider()
+                .frame(height: 14)
+                .opacity(0.45)
+
+            Text(valueLabel)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(.primary)
+                .frame(minWidth: 52)
+                .padding(.horizontal, 6)
+
+            Divider()
+                .frame(height: 14)
+                .opacity(0.45)
+
+            Button(action: onIncrement) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canIncrement)
+            .foregroundStyle(canIncrement ? .primary : .tertiary)
+            .help(incrementHelp)
+        }
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
     }
 
     private var summaryText: String {

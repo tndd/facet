@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import FacetCore
 
 /// Custom NSWindow subclass that reliably routes Cmd+F (search), Cmd+N (new note),
 /// and Cmd+\ (toggle sidebar) inside the Notes Board even when Facet runs as an
@@ -66,8 +67,8 @@ final class NotesBoardWindowController {
         store: NoteStore,
         defaults: UserDefaults = .standard,
         frameAutosaveName: String = "FacetNotesBoardWindowV2",
-        initialDetailUIScale: Double = 1.0,
-        initialFontScale: Double = 1.0,
+        initialDetailUIScale: Double = NotesConfig.defaultDetailUIScale,
+        initialBodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx,
         onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
@@ -75,7 +76,7 @@ final class NotesBoardWindowController {
         self.frameAutosaveName = frameAutosaveName
         self.onOpenSettings = onOpenSettings
         self.commandBus.detailUIScale = initialDetailUIScale
-        self.commandBus.fontScale = initialFontScale
+        self.commandBus.bodyFontSizePx = initialBodyFontSizePx
         self.commandBus.onOpenSettings = onOpenSettings
     }
 
@@ -85,9 +86,9 @@ final class NotesBoardWindowController {
         }
     }
 
-    func updateFontScale(_ scale: Double) {
-        if abs(commandBus.fontScale - scale) > 0.001 {
-            commandBus.fontScale = scale
+    func updateBodyFontSizePx(_ px: Double) {
+        if abs(commandBus.bodyFontSizePx - px) > 0.01 {
+            commandBus.bodyFontSizePx = px
         }
     }
 

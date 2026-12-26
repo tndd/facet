@@ -6,23 +6,22 @@ import FacetCore
 struct NoteEditorLayoutMetrics {
     /// Physical baseline multiplier for UI chrome (`1.0` = 100%, slightly tighter than the previous `1.2`).
     static let baseUIScale: CGFloat = 1.08
-    /// Physical baseline multiplier for typography (`1.0` = 100%, kept at the comfortable `1.2`).
-    static let baseFontScale: CGFloat = 1.2
 
     let uiScale: Double
-    let fontScale: Double
+    let bodyFontSizePx: Double
 
-    init(uiScale: Double = 1.0, fontScale: Double = 1.0) {
-        self.uiScale = max(0.75, min(1.4, uiScale))
-        self.fontScale = max(0.75, min(1.4, fontScale))
+    init(uiScale: Double = NotesConfig.defaultDetailUIScale, bodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx) {
+        self.uiScale = NotesConfig.clampDetailUIScale(uiScale)
+        self.bodyFontSizePx = NotesConfig.clampBodyFontSizePx(bodyFontSizePx)
     }
 
     var scale: CGFloat { CGFloat(uiScale) * Self.baseUIScale }
-    var textScale: CGFloat { CGFloat(fontScale) * Self.baseFontScale }
+    /// Relative text scale derived directly from the configured body font size in px (`14px` = `1.0`).
+    var textScale: CGFloat { CGFloat(bodyFontSizePx / NotesConfig.defaultBodyFontSizePx) }
     var sheetWidth: CGFloat { round(580 * scale) }
     var sheetHeight: CGFloat { round(460 * scale) }
     var titleFontSize: CGFloat { round(18 * textScale * 2) / 2 }
-    var bodyFontSize: CGFloat { round(14 * textScale * 2) / 2 }
+    var bodyFontSize: CGFloat { CGFloat(bodyFontSizePx) }
     var bodyLineSpacing: CGFloat { round(4.5 * textScale * 2) / 2 }
     var timestampFontSize: CGFloat { round(11 * textScale * 2) / 2 }
     var iconButtonSize: CGFloat { round(28 * scale) }
@@ -60,7 +59,7 @@ struct NoteEditorSheet: View {
     @FocusState private var titleFocused: Bool
 
     private var metrics: NoteEditorLayoutMetrics {
-        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale, fontScale: commandBus.fontScale)
+        NoteEditorLayoutMetrics(uiScale: commandBus.detailUIScale, bodyFontSizePx: commandBus.bodyFontSizePx)
     }
 
     var body: some View {

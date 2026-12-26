@@ -271,19 +271,75 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
 }
 
 public struct NotesConfig: Codable, Equatable, Sendable {
-    /// Normalized UI layout scale for the notes board and detail editor sheet (`1.0` = 100%).
-    public var detailUIScale: Double = 1.0
-    /// Normalized font size scale for the notes board and detail editor sheet (`1.0` = 100%).
-    public var fontScale: Double = 1.0
+    public static let defaultDetailUIScale: Double = 1.0
+    public static let minDetailUIScale: Double = 0.75
+    public static let maxDetailUIScale: Double = 1.40
+    public static let detailUIScaleStepPercent: Int = 5
 
-    public init() {}
+    public static let defaultBodyFontSizePx: Double = 14.0
+    public static let minBodyFontSizePx: Double = 10.0
+    public static let maxBodyFontSizePx: Double = 24.0
+
+    /// Normalized UI layout scale for the notes board and detail editor (`1.0` = 100%).
+    public var detailUIScale: Double = NotesConfig.defaultDetailUIScale
+    /// Base body font size in px for the notes board and detail editor (other text scales proportionally).
+    public var bodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx
+
+    enum CodingKeys: String, CodingKey {
+        case detailUIScale
+        case bodyFontSizePx
+        /// Legacy key retained for backward-compatible decoding.
+        case fontScale
+    }
+
+    public init(
+        detailUIScale: Double = NotesConfig.defaultDetailUIScale,
+        bodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx
+    ) {
+        self.detailUIScale = Self.clampDetailUIScale(detailUIScale)
+        self.bodyFontSizePx = Self.clampBodyFontSizePx(bodyFontSizePx)
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawScale = try c.decodeIfPresent(Double.self, forKey: .detailUIScale) ?? 1.0
-        detailUIScale = max(0.75, min(1.4, rawScale))
-        let rawFontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? 1.0
-        fontScale = max(0.75, min(1.4, rawFontScale))
+        let rawScale = try c.decodeIfPresent(Double.self, forKey: .detailUIScale) ?? Self.defaultDetailUIScale
+        detailUIScale = Self.clampDetailUIScale(rawScale)
+
+        if let rawPx = try c.decodeIfPresent(Double.self, forKey: .bodyFontSizePx) {
+            bodyFontSizePx = Self.clampBodyFontSizePx(rawPx)
+        } else if let legacyFontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) {
+            let clampedLegacy = max(0.75, min(1.4, legacyFontScale))
+            bodyFontSizePx = Self.clampBodyFontSizePx((Self.defaultBodyFontSizePx * clampedLegacy).rounded())
+        } else {
+            bodyFontSizePx = Self.defaultBodyFontSizePx
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(detailUIScale, forKey: .detailUIScale)
+        try c.encode(bodyFontSizePx, forKey: .bodyFontSizePx)
+    }
+
+    public static func clampDetailUIScale(_ value: Double) -> Double {
+        let clamped = max(minDetailUIScale, min(maxDetailUIScale, value))
+        return (clamped * 100.0).rounded() / 100.0
+    }
+
+    public static func steppedDetailUIScale(from current: Double, deltaPercent: Int) -> Double {
+        let currentPercent = Int((current * 100.0).rounded())
+        let minPercent = Int((minDetailUIScale * 100.0).rounded())
+        let maxPercent = Int((maxDetailUIScale * 100.0).rounded())
+        let next = max(minPercent, min(maxPercent, currentPercent + deltaPercent))
+        return Double(next) / 100.0
+    }
+
+    public static func clampBodyFontSizePx(_ value: Double) -> Double {
+        max(minBodyFontSizePx, min(maxBodyFontSizePx, value.rounded()))
+    }
+
+    public static func steppedBodyFontSizePx(from current: Double, deltaPx: Int) -> Double {
+        clampBodyFontSizePx(current.rounded() + Double(deltaPx))
     }
 }
 
