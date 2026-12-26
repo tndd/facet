@@ -302,9 +302,11 @@ public struct NotesConfig: Codable, Equatable, Sendable {
     public static let maxDetailUIScale: Double = 1.40
     public static let detailUIScaleStepPercent: Int = 5
 
-    public static let defaultBodyFontSizePx: Double = 14.0
+    public static let defaultBodyFontSizePx: Double = 16.0
     public static let minBodyFontSizePx: Double = 10.0
     public static let maxBodyFontSizePx: Double = 24.0
+    /// Baseline reference size (`14 px` = `1.0x`) used to keep proportional typography consistent across px settings.
+    public static let typographyReferencePx: Double = 14.0
 
     public static let defaultQuickNotePrefixes: [String] = ["k", "n", "m"]
     public static let reservedLauncherPrefixes: Set<String> = ["f", "cb", "clip", "t"]

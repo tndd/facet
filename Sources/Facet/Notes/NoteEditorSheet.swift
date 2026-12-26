@@ -16,8 +16,8 @@ struct NoteEditorLayoutMetrics {
     }
 
     var scale: CGFloat { CGFloat(uiScale) * Self.baseUIScale }
-    /// Relative text scale derived directly from the configured body font size in px (`14px` = `1.0`).
-    var textScale: CGFloat { CGFloat(bodyFontSizePx / NotesConfig.defaultBodyFontSizePx) }
+    /// Relative text scale derived from the configured body font size in px (`14px` reference = `1.0x`, default `16px` = `1.14x`).
+    var textScale: CGFloat { CGFloat(bodyFontSizePx / NotesConfig.typographyReferencePx) }
     var sheetWidth: CGFloat { round(580 * scale) }
     var sheetHeight: CGFloat { round(460 * scale) }
     var titleFontSize: CGFloat { round(18 * textScale * 2) / 2 }

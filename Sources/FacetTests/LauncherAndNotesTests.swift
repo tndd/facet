@@ -87,9 +87,9 @@ func runLauncherAndNotesTests() throws {
         let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
         check(decodedLegacy.menuBarMode == .hidden && decodedLegacy.launcher == LauncherConfig(), "Legacy AppConfig JSON decodes cleanly with default LauncherConfig")
-        check(decodedLegacy.notes == NotesConfig() && abs(decodedLegacy.notes.detailUIScale - 1.0) < 0.001 && abs(decodedLegacy.notes.bodyFontSizePx - 14.0) < 0.001, "Legacy AppConfig JSON decodes cleanly with default NotesConfig (1.0 / 14px)")
+        check(decodedLegacy.notes == NotesConfig() && abs(decodedLegacy.notes.detailUIScale - 1.0) < 0.001 && abs(decodedLegacy.notes.bodyFontSizePx - 16.0) < 0.001, "Legacy AppConfig JSON decodes cleanly with default NotesConfig (1.0 / 16px)")
         let migratedLegacyFontScale = try JSONDecoder().decode(NotesConfig.self, from: #"{"detailUIScale": 1.15, "fontScale": 1.2}"#.data(using: .utf8)!)
-        check(abs(migratedLegacyFontScale.detailUIScale - 1.15) < 0.001 && abs(migratedLegacyFontScale.bodyFontSizePx - 17.0) < 0.001, "Legacy NotesConfig fontScale migrates cleanly to bodyFontSizePx")
+        check(abs(migratedLegacyFontScale.detailUIScale - 1.15) < 0.001 && abs(migratedLegacyFontScale.bodyFontSizePx - 19.0) < 0.001, "Legacy NotesConfig fontScale migrates cleanly to bodyFontSizePx")
         let clampedHighNotes = try JSONDecoder().decode(NotesConfig.self, from: #"{"detailUIScale": 2.5, "bodyFontSizePx": 40}"#.data(using: .utf8)!)
         let clampedLowNotes = try JSONDecoder().decode(NotesConfig.self, from: #"{"detailUIScale": 0.2, "bodyFontSizePx": 4}"#.data(using: .utf8)!)
         check(abs(clampedHighNotes.detailUIScale - 1.4) < 0.001 && abs(clampedLowNotes.detailUIScale - 0.75) < 0.001, "NotesConfig clamps detailUIScale to 0.75...1.4")
