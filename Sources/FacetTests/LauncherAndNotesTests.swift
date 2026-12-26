@@ -79,6 +79,10 @@ func runLauncherAndNotesTests() throws {
         let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
         check(decodedLegacy.menuBarMode == .hidden && decodedLegacy.launcher == LauncherConfig(), "Legacy AppConfig JSON decodes cleanly with default LauncherConfig")
+        check(decodedLegacy.notes == NotesConfig() && abs(decodedLegacy.notes.detailUIScale - 1.0) < 0.001, "Legacy AppConfig JSON decodes cleanly with default NotesConfig (1.0)")
+        let clampedHighNotes = try JSONDecoder().decode(NotesConfig.self, from: #"{"detailUIScale": 2.5}"#.data(using: .utf8)!)
+        let clampedLowNotes = try JSONDecoder().decode(NotesConfig.self, from: #"{"detailUIScale": 0.2}"#.data(using: .utf8)!)
+        check(abs(clampedHighNotes.detailUIScale - 1.4) < 0.001 && abs(clampedLowNotes.detailUIScale - 0.75) < 0.001, "NotesConfig clamps detailUIScale to 0.75...1.4")
         check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
         check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
         check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
