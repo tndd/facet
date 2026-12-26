@@ -271,8 +271,10 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
 }
 
 public struct NotesConfig: Codable, Equatable, Sendable {
-    /// Normalized display scale for the note detail editor sheet (`1.0` = 100%, standard enlarged size).
+    /// Normalized UI layout scale for the notes board and detail editor sheet (`1.0` = 100%).
     public var detailUIScale: Double = 1.0
+    /// Normalized font size scale for the notes board and detail editor sheet (`1.0` = 100%).
+    public var fontScale: Double = 1.0
 
     public init() {}
 
@@ -280,6 +282,8 @@ public struct NotesConfig: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let rawScale = try c.decodeIfPresent(Double.self, forKey: .detailUIScale) ?? 1.0
         detailUIScale = max(0.75, min(1.4, rawScale))
+        let rawFontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? 1.0
+        fontScale = max(0.75, min(1.4, rawFontScale))
     }
 }
 
