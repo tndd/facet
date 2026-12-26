@@ -270,6 +270,19 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     }
 }
 
+public struct NotesConfig: Codable, Equatable, Sendable {
+    /// Normalized display scale for the note detail editor sheet (`1.0` = 100%, standard enlarged size).
+    public var detailUIScale: Double = 1.0
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawScale = try c.decodeIfPresent(Double.self, forKey: .detailUIScale) ?? 1.0
+        detailUIScale = max(0.75, min(1.4, rawScale))
+    }
+}
+
 public struct AppConfig: Codable, Equatable, Sendable {
     public var menuBarMode: MenuBarMode = .singleIcon
     public var remapTopRowWithoutFn: Bool = true
@@ -280,6 +293,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var forceTouch: ForceTouchConfig = ForceTouchConfig()
     public var keyBindings: [KeyBindingRule] = AppConfig.defaultKeyBindings()
     public var launcher: LauncherConfig = LauncherConfig()
+    public var notes: NotesConfig = NotesConfig()
 
     public init() {}
 
@@ -294,6 +308,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         forceTouch = try c.decodeIfPresent(ForceTouchConfig.self, forKey: .forceTouch) ?? ForceTouchConfig()
         keyBindings = try c.decodeIfPresent([KeyBindingRule].self, forKey: .keyBindings) ?? AppConfig.defaultKeyBindings()
         launcher = try c.decodeIfPresent(LauncherConfig.self, forKey: .launcher) ?? LauncherConfig()
+        notes = try c.decodeIfPresent(NotesConfig.self, forKey: .notes) ?? NotesConfig()
     }
 
     public static func defaultKeyBindings() -> [KeyBindingRule] {
