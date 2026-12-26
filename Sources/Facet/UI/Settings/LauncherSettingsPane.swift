@@ -67,7 +67,7 @@ struct LauncherSettingsPane: View {
             } header: {
                 Text("動作確認")
             } footer: {
-                Text("どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード、k / m / n でメモ、t で使い捨てターミナルへ即切替できます。")
+                Text(launcherFooterText)
             }
 
             Section {
@@ -288,5 +288,15 @@ struct LauncherSettingsPane: View {
             }
             Button("キャンセル", role: .cancel) {}
         }
+    }
+
+    private var launcherFooterText: String {
+        let base = "どのアプリを使っていても \(state.config.launcher.hotkey.label) でランチャーを起動できます。先頭に Space / f でドキュメント検索、cb でクリップボード"
+        let prefixes = state.config.notes.quickNotePrefixes
+        if prefixes.isEmpty {
+            return "\(base)、t で使い捨てターミナルへ即切替できます。"
+        }
+        let notePart = prefixes.joined(separator: " / ")
+        return "\(base)、\(notePart) でメモ、t で使い捨てターミナルへ即切替できます。"
     }
 }

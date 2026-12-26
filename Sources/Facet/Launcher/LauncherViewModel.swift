@@ -119,6 +119,7 @@ final class LauncherViewModel: ObservableObject {
         }
     }
     @Published var quickNoteColor: NoteColor = .neutral
+    var quickNotePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes
     @Published var maxVisibleResults: Int = 5 {
         didSet {
             if maxVisibleResults != oldValue {
@@ -245,7 +246,8 @@ final class LauncherViewModel: ObservableObject {
         widthScale: Double = 1.0,
         backdropOpacity: Double = 0.45,
         terminalWidth: Double = 820,
-        terminalHeight: Double = 520
+        terminalHeight: Double = 520,
+        quickNotePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes
     ) {
         self.appIndex = appIndex
         self.fileSearch = fileSearch
@@ -257,6 +259,7 @@ final class LauncherViewModel: ObservableObject {
         self.backdropOpacity = max(0.0, min(0.85, backdropOpacity))
         self.terminalWidth = max(540, min(1440, terminalWidth))
         self.terminalHeight = max(320, min(960, terminalHeight))
+        self.quickNotePrefixes = quickNotePrefixes
 
         self.terminalSession.onRequestExit = { [weak self] in
             self?.returnToAllMode()
@@ -536,7 +539,11 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeResults() {
-        let parsed = ParsedLauncherQuery.parse(query, forcedMode: activeTab == .all ? nil : activeTab)
+        let parsed = ParsedLauncherQuery.parse(
+            query,
+            forcedMode: activeTab == .all ? nil : activeTab,
+            notePrefixes: quickNotePrefixes
+        )
 
         // When entering a sub-mode via explicit prefix (" ", "'", "f ", "cb", "cb ", "clip ", "k "),
         // promote to that sticky mode and strip the prefix cleanly from the search box.

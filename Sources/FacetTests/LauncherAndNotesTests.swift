@@ -36,6 +36,14 @@ func runLauncherAndNotesTests() throws {
         check(qNoteNEmpty.mode == .note && qNoteNEmpty.term == "" && qNoteNEmpty.explicitPrefix, "Bare 'n ' enters note mode with empty body")
         let qNotesWord = ParsedLauncherQuery.parse("notes")
         check(qNotesWord.mode == .all && qNotesWord.term == "notes", "Word 'notes' without space after n stays in .all mode")
+        let qCustomPrefix = ParsedLauncherQuery.parse("memo buy eggs", notePrefixes: ["memo", "q"])
+        check(qCustomPrefix.mode == .note && qCustomPrefix.term == "buy eggs" && qCustomPrefix.explicitPrefix, "Custom multi-char note prefix enters note mode")
+        let qCustomUpper = ParsedLauncherQuery.parse("Q quick idea", notePrefixes: ["memo", "q"])
+        check(qCustomUpper.mode == .note && qCustomUpper.term == "quick idea" && qCustomUpper.explicitPrefix, "Custom note prefix matches case-insensitively")
+        let qRemovedDefault = ParsedLauncherQuery.parse("k keep app", notePrefixes: ["q"])
+        check(qRemovedDefault.mode == .all && qRemovedDefault.term == "k keep app", "Removed default prefix 'k' no longer triggers note mode")
+        let qEmptyPrefixes = ParsedLauncherQuery.parse("k keep app", notePrefixes: [])
+        check(qEmptyPrefixes.mode == .all && qEmptyPrefixes.term == "k keep app", "Empty notePrefixes list disables prefix-triggered note mode")
 
         let sExact = FuzzyMatcher.score(query: "Safari", target: "Safari") ?? -1
         let sPrefix = FuzzyMatcher.score(query: "saf", target: "Safari") ?? -1
@@ -88,6 +96,26 @@ func runLauncherAndNotesTests() throws {
         check(abs(clampedHighNotes.bodyFontSizePx - 24.0) < 0.001 && abs(clampedLowNotes.bodyFontSizePx - 10.0) < 0.001, "NotesConfig clamps bodyFontSizePx to 10...24")
         check(abs(NotesConfig.steppedDetailUIScale(from: 1.0, deltaPercent: 5) - 1.05) < 0.0001 && abs(NotesConfig.steppedDetailUIScale(from: 0.75, deltaPercent: -5) - 0.75) < 0.0001, "NotesConfig steps detailUIScale cleanly in 5% increments within bounds")
         check(abs(NotesConfig.steppedBodyFontSizePx(from: 14.0, deltaPx: 1) - 15.0) < 0.0001 && abs(NotesConfig.steppedBodyFontSizePx(from: 24.0, deltaPx: 1) - 24.0) < 0.0001, "NotesConfig steps bodyFontSizePx cleanly in 1px increments within bounds")
+        check(decodedLegacy.notes.quickNotePrefixes == ["k", "n", "m"], "Legacy NotesConfig defaults quickNotePrefixes to [k, n, m]")
+        let customPrefixNotes = try JSONDecoder().decode(NotesConfig.self, from: #"{"quickNotePrefixes": ["Q", "memo", "t", "f", "q", "bad space", ""]}"#.data(using: .utf8)!)
+        check(customPrefixNotes.quickNotePrefixes == ["q", "memo"], "NotesConfig sanitizes, lowercases, deduplicates, and filters reserved/invalid quickNotePrefixes")
+        let emptyPrefixNotes = try JSONDecoder().decode(NotesConfig.self, from: #"{"quickNotePrefixes": []}"#.data(using: .utf8)!)
+        check(emptyPrefixNotes.quickNotePrefixes.isEmpty, "NotesConfig preserves explicit empty quickNotePrefixes array")
+        if case .failure(.reserved("t")) = NotesConfig.validateQuickNotePrefix("T", existing: ["k"]) {
+            check(true, "validateQuickNotePrefix rejects reserved launcher prefix 't'")
+        } else {
+            check(false, "validateQuickNotePrefix should reject reserved launcher prefix 't'")
+        }
+        if case .failure(.duplicate("k")) = NotesConfig.validateQuickNotePrefix("K", existing: ["k", "n"]) {
+            check(true, "validateQuickNotePrefix rejects case-insensitive duplicate")
+        } else {
+            check(false, "validateQuickNotePrefix should reject duplicate")
+        }
+        if case .failure(.containsWhitespace) = NotesConfig.validateQuickNotePrefix("a b", existing: []) {
+            check(true, "validateQuickNotePrefix rejects prefixes containing whitespace")
+        } else {
+            check(false, "validateQuickNotePrefix should reject whitespace")
+        }
         check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
         check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
         check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")

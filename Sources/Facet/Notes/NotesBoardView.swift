@@ -16,6 +16,7 @@ final class NotesBoardCommandBus: ObservableObject {
     @Published var toggleSidebarTrigger: Int = 0
     @Published var detailUIScale: Double = NotesConfig.defaultDetailUIScale
     @Published var bodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx
+    @Published var quickNotePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes
 
     /// Non-published state so toggling composer expansion never animates or re-renders the whole board.
     var isComposerExpanded: Bool = false
@@ -642,7 +643,12 @@ struct NotesBoardView: View {
     private var emptySubtitle: String {
         if hasActiveSearchOrColorFilter { return "検索キーワードや色フィルタを変更してください" }
         switch scope {
-        case .notes:            return "上の入力欄から作成するか、ランチャーで「k 」に続けて素早く保存できます（#タグ対応）"
+        case .notes:
+            if commandBus.quickNotePrefixes.isEmpty {
+                return "上の入力欄から素早く保存できます（#タグ対応）"
+            }
+            let prefixExamples = commandBus.quickNotePrefixes.map { "「\($0) 」" }.joined(separator: "・")
+            return "上の入力欄から作成するか、ランチャーで\(prefixExamples)に続けて素早く保存できます（#タグ対応）"
         case .floating:         return "各メモのホバーバーから付箋としてデスクトップに浮かせられます"
         case .label:            return "上の入力欄で作成するか、メモ内に「#\(currentScopeLabel ?? "タグ")」と入力すると自動分類されます"
         case .color(let color): return "上の入力欄から作成すると「\(color.label)」で保存されます"

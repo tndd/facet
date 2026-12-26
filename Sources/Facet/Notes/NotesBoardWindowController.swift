@@ -69,6 +69,7 @@ final class NotesBoardWindowController {
         frameAutosaveName: String = "FacetNotesBoardWindowV2",
         initialDetailUIScale: Double = NotesConfig.defaultDetailUIScale,
         initialBodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx,
+        initialQuickNotePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes,
         onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
@@ -77,6 +78,7 @@ final class NotesBoardWindowController {
         self.onOpenSettings = onOpenSettings
         self.commandBus.detailUIScale = initialDetailUIScale
         self.commandBus.bodyFontSizePx = initialBodyFontSizePx
+        self.commandBus.quickNotePrefixes = initialQuickNotePrefixes
         self.commandBus.onOpenSettings = onOpenSettings
     }
 
@@ -89,6 +91,12 @@ final class NotesBoardWindowController {
     func updateBodyFontSizePx(_ px: Double) {
         if abs(commandBus.bodyFontSizePx - px) > 0.01 {
             commandBus.bodyFontSizePx = px
+        }
+    }
+
+    func updateQuickNotePrefixes(_ prefixes: [String]) {
+        if commandBus.quickNotePrefixes != prefixes {
+            commandBus.quickNotePrefixes = prefixes
         }
     }
 
