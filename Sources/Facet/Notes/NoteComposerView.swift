@@ -68,6 +68,7 @@ struct NoteComposerView: View {
                 .padding(.horizontal, nscaled(16, by: s))
                 .padding(.top, nscaled(14, by: s))
                 .padding(.bottom, nscaled(6, by: s))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             HStack(alignment: .center, spacing: nscaled(10, by: s)) {
@@ -209,6 +210,7 @@ struct NoteComposerView: View {
                 .padding(.horizontal, nscaled(12, by: s))
                 .padding(.top, nscaled(8, by: s))
                 .padding(.bottom, nscaled(10, by: s))
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: nscaled(560, by: s))
@@ -216,6 +218,7 @@ struct NoteComposerView: View {
             RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .fill(draftColor.cardBackground(for: colorScheme))
         )
+        .clipShape(RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .strokeBorder(
@@ -229,7 +232,8 @@ struct NoteComposerView: View {
             x: 0,
             y: isExpanded ? 5 : 2
         )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isExpanded)
+        .contentShape(RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous))
         .onTapGesture {
             if !isExpanded {
                 expandIfNeeded()

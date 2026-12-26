@@ -298,6 +298,7 @@ struct NotesBoardView: View {
             .padding(.horizontal, nscaled(24, by: s))
             .padding(.top, nscaled(20, by: s))
             .padding(.bottom, nscaled(40, by: s))
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isComposerExpanded)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
