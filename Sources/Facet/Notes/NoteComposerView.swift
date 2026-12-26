@@ -7,9 +7,9 @@ import FacetCore
 struct NoteComposerView: View {
     @ObservedObject var store: NoteStore
     let scope: NotesBoardScope
-    @Binding var isExpanded: Bool
     let focusTrigger: Int
     let commitTrigger: Int
+    var onExpandedChange: ((Bool) -> Void)? = nil
 
     @State private var draftTitle: String = ""
     @State private var draftBody: String = ""
@@ -17,6 +17,7 @@ struct NoteComposerView: View {
     @State private var draftLabels: [String] = []
     @State private var draftPinned: Bool = false
     @State private var draftFloating: Bool = false
+    @State private var isExpanded: Bool = false
     @State private var showColors: Bool = false
     @State private var showLabels: Bool = false
 
@@ -68,7 +69,6 @@ struct NoteComposerView: View {
                 .padding(.horizontal, nscaled(16, by: s))
                 .padding(.top, nscaled(14, by: s))
                 .padding(.bottom, nscaled(6, by: s))
-                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             HStack(alignment: .center, spacing: nscaled(10, by: s)) {
@@ -210,7 +210,6 @@ struct NoteComposerView: View {
                 .padding(.horizontal, nscaled(12, by: s))
                 .padding(.top, nscaled(8, by: s))
                 .padding(.bottom, nscaled(10, by: s))
-                .transition(.opacity)
             }
         }
         .frame(maxWidth: nscaled(560, by: s))
@@ -218,7 +217,6 @@ struct NoteComposerView: View {
             RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .fill(draftColor.cardBackground(for: colorScheme))
         )
-        .clipShape(RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous)
                 .strokeBorder(
@@ -232,7 +230,6 @@ struct NoteComposerView: View {
             x: 0,
             y: isExpanded ? 5 : 2
         )
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isExpanded)
         .contentShape(RoundedRectangle(cornerRadius: nscaled(10, by: s), style: .continuous))
         .onTapGesture {
             if !isExpanded {
@@ -260,6 +257,9 @@ struct NoteComposerView: View {
             if isExpanded {
                 collapseAndCommit()
             }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            onExpandedChange?(expanded)
         }
     }
 

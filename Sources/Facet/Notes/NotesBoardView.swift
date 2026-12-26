@@ -17,6 +17,9 @@ final class NotesBoardCommandBus: ObservableObject {
     @Published var detailUIScale: Double = 1.0
     @Published var fontScale: Double = 1.0
 
+    /// Non-published state so toggling composer expansion never animates or re-renders the whole board.
+    var isComposerExpanded: Bool = false
+
     var onOpenSettings: (() -> Void)?
     var onCloseWindow: (() -> Void)?
     var onEscape: (() -> Bool)?
@@ -56,7 +59,6 @@ struct NotesBoardView: View {
     @State private var scope: NotesBoardScope = .notes
     @State private var searchText: String = ""
     @State private var selectedColorFilter: NoteColor? = nil
-    @State private var isComposerExpanded: Bool = false
     @State private var composerFocusTrigger: Int = 0
     @State private var composerCommitTrigger: Int = 0
 
@@ -229,7 +231,7 @@ struct NotesBoardView: View {
             showLabelsEditorSheet = false
             return true
         }
-        if isComposerExpanded {
+        if commandBus.isComposerExpanded {
             composerCommitTrigger &+= 1
             return true
         }
@@ -250,9 +252,11 @@ struct NotesBoardView: View {
                     NoteComposerView(
                         store: store,
                         scope: scope,
-                        isExpanded: $isComposerExpanded,
                         focusTrigger: composerFocusTrigger,
-                        commitTrigger: composerCommitTrigger
+                        commitTrigger: composerCommitTrigger,
+                        onExpandedChange: { expanded in
+                            commandBus.isComposerExpanded = expanded
+                        }
                     )
                     .frame(maxWidth: .infinity)
                 }
@@ -298,7 +302,6 @@ struct NotesBoardView: View {
             .padding(.horizontal, nscaled(24, by: s))
             .padding(.top, nscaled(20, by: s))
             .padding(.bottom, nscaled(40, by: s))
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isComposerExpanded)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
