@@ -286,3 +286,123 @@ struct NoteEditorSheet: View {
         onClose()
     }
 }
+
+// MARK: - Lightweight Static Editor Preview (for 120fps GPU Zoom Transition)
+
+/// Pure SwiftUI replica of `NoteEditorSheet` without AppKit `NSTextView` (`TextEditor`) or popovers.
+/// Rasterized into a single Metal texture via `.drawingGroup()` during the 140–190ms zoom animation
+/// so opening and closing cards runs purely on the GPU with zero main-thread layout or text-engine stalls.
+struct NoteEditorStaticPreview: View {
+    let note: NoteItem
+    let metrics: NoteEditorLayoutMetrics
+    let width: CGFloat
+    let height: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let m = metrics
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: round(10 * m.scale)) {
+                Text(note.title.isEmpty ? "タイトル" : note.title)
+                    .font(.system(size: m.titleFontSize, weight: .bold))
+                    .foregroundStyle(note.title.isEmpty ? Color.secondary.opacity(0.45) : .primary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: round(4 * m.scale)) {
+                    staticIcon(
+                        note.isPinned ? "pin.fill" : "pin",
+                        active: note.isPinned,
+                        size: m.iconButtonSize,
+                        iconSize: m.headerIconSize
+                    )
+                    staticIcon(
+                        note.isFloating ? "macwindow.on.rectangle" : "rectangle.badge.plus",
+                        active: note.isFloating,
+                        size: m.iconButtonSize,
+                        iconSize: m.headerIconSize
+                    )
+                }
+            }
+            .padding(.horizontal, m.headerHorizontalPadding)
+            .padding(.top, m.headerTopPadding)
+            .padding(.bottom, m.headerBottomPadding)
+
+            Text(note.body.isEmpty ? "メモを入力…（#タグ でラベル追加）" : note.body)
+                .font(.system(size: m.bodyFontSize))
+                .lineSpacing(m.bodyLineSpacing)
+                .foregroundStyle(note.body.isEmpty ? Color.secondary.opacity(0.45) : .primary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.top, 1)
+                .padding(.leading, 5)
+                .padding(.horizontal, m.bodyHorizontalPadding)
+                .clipped()
+
+            if !note.labels.isEmpty {
+                FlowTagLayout(
+                    horizontalSpacing: round(6 * m.scale),
+                    verticalSpacing: round(5 * m.scale)
+                ) {
+                    ForEach(note.labels, id: \.self) { label in
+                        NoteLabelChip(
+                            name: label,
+                            scale: m.scale,
+                            fontScale: m.textScale
+                        )
+                    }
+                }
+                .padding(.horizontal, m.chipHorizontalPadding)
+                .padding(.bottom, round(12 * m.scale))
+            }
+
+            Divider()
+                .opacity(colorScheme == .dark ? 0.25 : 0.45)
+
+            HStack(spacing: round(4 * m.scale)) {
+                staticIcon(
+                    "paintpalette",
+                    active: note.color != .neutral,
+                    activeColor: note.color == .neutral ? .accentColor : note.color.swatchColor,
+                    size: m.iconButtonSize,
+                    iconSize: m.headerIconSize
+                )
+                staticIcon("tag", active: !note.labels.isEmpty, size: m.iconButtonSize, iconSize: m.actionIconSize)
+                staticIcon(note.isArchived ? "tray.and.arrow.up" : "archivebox", active: false, size: m.iconButtonSize, iconSize: m.actionIconSize)
+                staticIcon("doc.on.doc", active: false, size: m.iconButtonSize, iconSize: m.actionIconSize)
+                staticIcon("trash", active: false, size: m.iconButtonSize, iconSize: m.actionIconSize)
+
+                Spacer()
+
+                Text(NoteTimestampFormatter.editorLabel(for: note.updatedAt))
+                    .font(.system(size: m.timestampFontSize))
+                    .foregroundStyle(.tertiary)
+                    .padding(.trailing, round(8 * m.scale))
+
+                Text("完了")
+                    .font(.system(size: m.doneButtonControlSize == .regular ? 13 : 11.5, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, m.doneButtonControlSize == .regular ? 12 : 9)
+                    .padding(.vertical, m.doneButtonControlSize == .regular ? 4 : 3)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .padding(.horizontal, m.footerHorizontalPadding)
+            .padding(.vertical, m.footerVerticalPadding)
+        }
+        .frame(width: width, height: height)
+        .background(note.color.cardBackground(for: colorScheme))
+    }
+
+    private func staticIcon(
+        _ systemName: String,
+        active: Bool,
+        activeColor: Color = NoteColor.pinAccent,
+        size: CGFloat,
+        iconSize: CGFloat
+    ) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: iconSize, weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? activeColor : .secondary)
+            .frame(width: size, height: size)
+    }
+}
