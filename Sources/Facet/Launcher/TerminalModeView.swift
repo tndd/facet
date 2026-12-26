@@ -13,6 +13,7 @@ struct TerminalModeView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var copiedBlockID: UUID?
+    @State private var scrollMetrics = TerminalScrollMetrics(contentHeight: 0, offsetY: 0)
 
     private var isDark: Bool { colorScheme == .dark }
     private var terminalAccent: Color { Color(red: 0.24, green: 0.78, blue: 0.68) }
@@ -240,6 +241,33 @@ struct TerminalModeView: View {
                         }
                         .padding(.horizontal, round(12 * scale))
                         .padding(.vertical, round(10 * scale))
+                        .background(
+                            GeometryReader { contentGeo in
+                                Color.clear.preference(
+                                    key: TerminalScrollMetricsKey.self,
+                                    value: TerminalScrollMetrics(
+                                        contentHeight: contentGeo.size.height,
+                                        offsetY: -contentGeo.frame(in: .named("terminal-blocks-scroll")).minY
+                                    )
+                                )
+                            }
+                        )
+                    }
+                    .coordinateSpace(name: "terminal-blocks-scroll")
+                    .scrollIndicators(.hidden)
+                    .overlay(alignment: .trailing) {
+                        GeometryReader { containerGeo in
+                            ThinScrollIndicator(
+                                containerHeight: containerGeo.size.height,
+                                contentHeight: scrollMetrics.contentHeight,
+                                offsetY: scrollMetrics.offsetY,
+                                isDark: isDark
+                            )
+                        }
+                        .allowsHitTesting(false)
+                    }
+                    .onPreferenceChange(TerminalScrollMetricsKey.self) { metrics in
+                        scrollMetrics = metrics
                     }
                     .onChange(of: session.blocks.count) { _, _ in
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -492,6 +520,47 @@ private struct TerminalBlockCard: View {
                     .padding(.vertical, round(1.5 * scale))
                     .background(Color.red.opacity(0.14), in: Capsule())
             }
+        }
+    }
+}
+
+// MARK: - Thin Overlay Scroll Indicator (avoids legacy NSScroller gutter)
+
+private struct TerminalScrollMetrics: Equatable {
+    let contentHeight: CGFloat
+    let offsetY: CGFloat
+}
+
+private struct TerminalScrollMetricsKey: PreferenceKey {
+    static let defaultValue = TerminalScrollMetrics(contentHeight: 0, offsetY: 0)
+    static func reduce(value: inout TerminalScrollMetrics, nextValue: () -> TerminalScrollMetrics) {
+        value = nextValue()
+    }
+}
+
+private struct ThinScrollIndicator: View {
+    let containerHeight: CGFloat
+    let contentHeight: CGFloat
+    let offsetY: CGFloat
+    let isDark: Bool
+
+    var body: some View {
+        let scrollable = contentHeight > containerHeight + 2
+        if scrollable && containerHeight > 16 {
+            let verticalInset: CGFloat = 6
+            let trackHeight = max(0, containerHeight - verticalInset * 2)
+            let ratio = containerHeight / contentHeight
+            let thumbHeight = max(24, min(trackHeight, trackHeight * ratio))
+            let maxOffset = max(1, contentHeight - containerHeight)
+            let progress = min(1, max(0, offsetY / maxOffset))
+            let thumbY = verticalInset + (trackHeight - thumbHeight) * progress
+
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.28 : 0.22))
+                .frame(width: 3.5, height: thumbHeight)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 3)
+                .offset(y: thumbY)
         }
     }
 }
