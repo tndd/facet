@@ -289,6 +289,9 @@ func runLauncherAndNotesTests() throws {
         check(decodedSnapshot.notes.count == 2, "NotesSnapshot decodes legacy v1 notes.json array")
         check(decodedSnapshot.notes[0].createdAt == decodedSnapshot.notes[0].updatedAt, "Missing createdAt defaults to updatedAt")
         check(decodedSnapshot.notes[1].color == .neutral, "Unknown NoteColor rawValue safely falls back to .neutral")
+        let legacyPaletteJSON = #"["coral","teal","pink","red","orange","yellow","green","blue","purple","gray"]"#.data(using: .utf8)!
+        let decodedColors = try JSONDecoder().decode([NoteColor].self, from: legacyPaletteJSON)
+        check(decodedColors == [.red, .blue, .purple, .red, .orange, .yellow, .green, .blue, .purple, .gray], "NoteColor decodes macOS 7-color palette and migrates legacy coral/teal/pink safely")
         check(decodedSnapshot.notes[0].plainTextForClipboard == "買い物\n\n牛乳と卵", "plainTextForClipboard joins title and body")
         check(decodedSnapshot.notes[1].plainTextForClipboard == "未知カラーテスト", "plainTextForClipboard omits empty title")
 

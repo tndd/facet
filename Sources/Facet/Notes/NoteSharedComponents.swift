@@ -546,6 +546,7 @@ struct NoteColorSwatchButton: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: diameter * 0.44, weight: .bold))
                         .foregroundStyle(checkmarkColor)
+                        .shadow(color: color == .neutral ? .clear : Color.black.opacity(0.28), radius: 1, y: 0.5)
                 }
             }
             .scaleEffect(isHovered ? 1.12 : 1.0)
@@ -565,21 +566,23 @@ struct NoteColorSwatchButton: View {
         if color == .neutral {
             return colorScheme == .dark ? Color(white: 0.22) : Color.white
         }
-        return color.cardBackground(for: colorScheme)
+        return color.swatchColor
     }
 
     private var swatchBorder: Color {
         if isSelected {
-            return color == .neutral ? Color.accentColor : color.swatchColor
+            return color == .neutral
+                ? Color.primary.opacity(colorScheme == .dark ? 0.85 : 0.72)
+                : Color.primary.opacity(colorScheme == .dark ? 0.75 : 0.35)
         }
         if color == .neutral {
-            return Color.primary.opacity(isHovered ? 0.42 : 0.22)
+            return Color.primary.opacity(isHovered ? 0.45 : 0.24)
         }
-        return color.swatchColor.opacity(isHovered ? 0.90 : 0.58)
+        return Color.black.opacity(colorScheme == .dark ? (isHovered ? 0.35 : 0.20) : (isHovered ? 0.24 : 0.12))
     }
 
     private var checkmarkColor: Color {
-        color == .neutral ? Color.accentColor : color.swatchColor
+        color == .neutral ? Color.primary : Color.white
     }
 }
 
