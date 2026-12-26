@@ -4,33 +4,43 @@ import Foundation
 
 public enum NoteColor: String, Codable, CaseIterable, Identifiable, Sendable {
     case neutral
-    case coral
+    case red
+    case orange
     case yellow
     case green
-    case teal
     case blue
     case purple
-    case pink
+    case gray
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
         case .neutral: return "デフォルト"
-        case .coral:   return "コーラル"
+        case .red:     return "レッド"
+        case .orange:  return "オレンジ"
         case .yellow:  return "イエロー"
         case .green:   return "グリーン"
-        case .teal:    return "ティール"
         case .blue:    return "ブルー"
         case .purple:  return "パープル"
-        case .pink:    return "ピンク"
+        case .gray:    return "グレイ"
         }
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = (try? container.decode(String.self)) ?? Self.neutral.rawValue
-        self = NoteColor(rawValue: raw) ?? .neutral
+        if let exact = NoteColor(rawValue: raw) {
+            self = exact
+            return
+        }
+        // Backward-compatible migration from the previous Keep-style palette keys.
+        switch raw {
+        case "coral": self = .red
+        case "teal":  self = .blue
+        case "pink":  self = .purple
+        default:      self = .neutral
+        }
     }
 }
 

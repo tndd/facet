@@ -3,23 +3,23 @@ import Foundation
 import Combine
 import FacetCore
 
-// MARK: - Refined Google Keep Palette (Light & Dark)
+// MARK: - macOS Finder-Aligned Note Palette (Light & Dark)
 
 extension NoteColor {
     /// Shared warm amber accent used for pins, floating badges, and undo highlights.
     static let pinAccent = Color(red: 0.96, green: 0.76, blue: 0.18)
 
-    /// Saturated swatch dot used in color pickers and filter pills.
+    /// Standard macOS tag swatch color shared across the sidebar, color pickers, and launcher.
     var swatchColor: Color {
         switch self {
         case .neutral: return Color(nsColor: .tertiaryLabelColor)
-        case .coral:   return Color(red: 0.94, green: 0.45, blue: 0.37)
-        case .yellow:  return Color(red: 0.96, green: 0.76, blue: 0.18)
-        case .green:   return Color(red: 0.34, green: 0.75, blue: 0.44)
-        case .teal:    return Color(red: 0.22, green: 0.73, blue: 0.71)
-        case .blue:    return Color(red: 0.35, green: 0.63, blue: 0.96)
-        case .purple:  return Color(red: 0.66, green: 0.47, blue: 0.92)
-        case .pink:    return Color(red: 0.93, green: 0.45, blue: 0.63)
+        case .red:     return Color(nsColor: .systemRed)
+        case .orange:  return Color(nsColor: .systemOrange)
+        case .yellow:  return Color(nsColor: .systemYellow)
+        case .green:   return Color(nsColor: .systemGreen)
+        case .blue:    return Color(nsColor: .systemBlue)
+        case .purple:  return Color(nsColor: .systemPurple)
+        case .gray:    return Color(nsColor: .systemGray)
         }
     }
 
@@ -28,20 +28,20 @@ extension NoteColor {
         switch self {
         case .neutral:
             return isDark ? Color(red: 0.125, green: 0.129, blue: 0.141) : Color.white
-        case .coral:
-            return isDark ? Color(red: 0.310, green: 0.173, blue: 0.165) : Color(red: 0.992, green: 0.910, blue: 0.894)
+        case .red:
+            return isDark ? Color(red: 0.305, green: 0.155, blue: 0.160) : Color(red: 1.000, green: 0.914, blue: 0.910)
+        case .orange:
+            return isDark ? Color(red: 0.310, green: 0.205, blue: 0.130) : Color(red: 1.000, green: 0.941, blue: 0.867)
         case .yellow:
-            return isDark ? Color(red: 0.294, green: 0.251, blue: 0.125) : Color(red: 1.000, green: 0.965, blue: 0.812)
+            return isDark ? Color(red: 0.294, green: 0.251, blue: 0.125) : Color(red: 1.000, green: 0.970, blue: 0.835)
         case .green:
-            return isDark ? Color(red: 0.149, green: 0.255, blue: 0.180) : Color(red: 0.890, green: 0.965, blue: 0.902)
-        case .teal:
-            return isDark ? Color(red: 0.125, green: 0.251, blue: 0.263) : Color(red: 0.878, green: 0.965, blue: 0.961)
+            return isDark ? Color(red: 0.140, green: 0.255, blue: 0.172) : Color(red: 0.894, green: 0.973, blue: 0.910)
         case .blue:
-            return isDark ? Color(red: 0.145, green: 0.220, blue: 0.314) : Color(red: 0.886, green: 0.941, blue: 0.996)
+            return isDark ? Color(red: 0.135, green: 0.215, blue: 0.318) : Color(red: 0.886, green: 0.945, blue: 1.000)
         case .purple:
-            return isDark ? Color(red: 0.227, green: 0.176, blue: 0.314) : Color(red: 0.937, green: 0.906, blue: 0.992)
-        case .pink:
-            return isDark ? Color(red: 0.298, green: 0.169, blue: 0.227) : Color(red: 0.992, green: 0.902, blue: 0.941)
+            return isDark ? Color(red: 0.235, green: 0.165, blue: 0.310) : Color(red: 0.949, green: 0.910, blue: 0.996)
+        case .gray:
+            return isDark ? Color(red: 0.200, green: 0.204, blue: 0.216) : Color(red: 0.929, green: 0.933, blue: 0.941)
         }
     }
 

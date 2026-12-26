@@ -18,6 +18,16 @@ final class AppState: ObservableObject {
         didSet {
             guard config != oldValue else { return }
             scheduleConfigSave()
+            if config.notes.detailUIScale != oldValue.notes.detailUIScale {
+                notesBoardWindowController?.updateDetailUIScale(config.notes.detailUIScale)
+            }
+            if config.notes.bodyFontSizePx != oldValue.notes.bodyFontSizePx {
+                notesBoardWindowController?.updateBodyFontSizePx(config.notes.bodyFontSizePx)
+            }
+            if config.notes.quickNotePrefixes != oldValue.notes.quickNotePrefixes {
+                launcherController?.viewModel.quickNotePrefixes = config.notes.quickNotePrefixes
+                notesBoardWindowController?.updateQuickNotePrefixes(config.notes.quickNotePrefixes)
+            }
             onConfigChanged?(oldValue, config)
         }
     }
@@ -179,7 +189,8 @@ final class AppState: ObservableObject {
             widthScale: loaded.launcher.widthScale,
             backdropOpacity: loaded.launcher.backdropOpacity,
             terminalWidth: loaded.launcher.terminalWidth,
-            terminalHeight: loaded.launcher.terminalHeight
+            terminalHeight: loaded.launcher.terminalHeight,
+            quickNotePrefixes: loaded.notes.quickNotePrefixes
         )
         self.launcherController = LauncherPanelController(
             viewModel: launcherVM,
@@ -205,7 +216,11 @@ final class AppState: ObservableObject {
         self.notesBoardWindowController = NotesBoardWindowController(
             store: self.noteStore,
             defaults: environment.defaults,
-            frameAutosaveName: environment.notesBoardWindowAutosaveName
+            frameAutosaveName: environment.notesBoardWindowAutosaveName,
+            initialDetailUIScale: loaded.notes.detailUIScale,
+            initialBodyFontSizePx: loaded.notes.bodyFontSizePx,
+            initialQuickNotePrefixes: loaded.notes.quickNotePrefixes,
+            onOpenSettings: { [weak self] in self?.onRequestOpenSettings?(.notes) }
         )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in

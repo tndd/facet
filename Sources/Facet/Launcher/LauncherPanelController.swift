@@ -554,7 +554,8 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         case .file(let hit):
             let parsedTerm = ParsedLauncherQuery.parse(
                 viewModel.query,
-                forcedMode: viewModel.activeTab == .all ? nil : viewModel.activeTab
+                forcedMode: viewModel.activeTab == .all ? nil : viewModel.activeTab,
+                notePrefixes: viewModel.quickNotePrefixes
             ).term
             viewModel.frecency.recordUse(id: hit.id, query: parsedTerm)
             hide(restoreFocus: false)

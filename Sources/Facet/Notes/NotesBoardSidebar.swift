@@ -10,10 +10,11 @@ struct NotesBoardSidebar: View {
     let onOpenLabelsEditor: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.notesUIScale) private var s
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: nscaled(2, by: s)) {
                 KeepSidebarPillButton(
                     title: "メモ",
                     isSelected: scope == .notes,
@@ -21,7 +22,7 @@ struct NotesBoardSidebar: View {
                     action: { onSelectScope(.notes) }
                 ) {
                     Image(systemName: "lightbulb")
-                        .font(.system(size: 14.5, weight: scope == .notes ? .semibold : .regular))
+                        .font(.system(size: nfont(14.5, by: s), weight: scope == .notes ? .semibold : .regular))
                 }
 
                 KeepSidebarPillButton(
@@ -31,7 +32,7 @@ struct NotesBoardSidebar: View {
                     action: { onSelectScope(.floating) }
                 ) {
                     Image(systemName: "macwindow.on.rectangle")
-                        .font(.system(size: 14.5, weight: scope == .floating ? .semibold : .regular))
+                        .font(.system(size: nfont(14.5, by: s), weight: scope == .floating ? .semibold : .regular))
                 }
 
                 sectionDivider
@@ -54,7 +55,7 @@ struct NotesBoardSidebar: View {
                             action: { onSelectScope(.label(label)) }
                         ) {
                             Image(systemName: "tag")
-                                .font(.system(size: 14.5, weight: selected ? .semibold : .regular))
+                                .font(.system(size: nfont(14.5, by: s), weight: selected ? .semibold : .regular))
                         }
                     }
 
@@ -65,7 +66,7 @@ struct NotesBoardSidebar: View {
                         action: onOpenLabelsEditor
                     ) {
                         Image(systemName: "pencil")
-                            .font(.system(size: 14.5, weight: .regular))
+                            .font(.system(size: nfont(14.5, by: s), weight: .regular))
                     }
                 }
 
@@ -91,7 +92,7 @@ struct NotesBoardSidebar: View {
                         ) {
                             Circle()
                                 .fill(color.swatchColor)
-                                .frame(width: 13, height: 13)
+                                .frame(width: nscaled(13, by: s), height: nscaled(13, by: s))
                                 .overlay(
                                     Circle()
                                         .strokeBorder(color.swatchColor.opacity(0.35), lineWidth: 0.8)
@@ -109,7 +110,7 @@ struct NotesBoardSidebar: View {
                     action: { onSelectScope(.archive) }
                 ) {
                     Image(systemName: "archivebox")
-                        .font(.system(size: 14.5, weight: scope == .archive ? .semibold : .regular))
+                        .font(.system(size: nfont(14.5, by: s), weight: scope == .archive ? .semibold : .regular))
                 }
 
                 KeepSidebarPillButton(
@@ -119,23 +120,23 @@ struct NotesBoardSidebar: View {
                     action: { onSelectScope(.trash) }
                 ) {
                     Image(systemName: "trash")
-                        .font(.system(size: 14.5, weight: scope == .trash ? .semibold : .regular))
+                        .font(.system(size: nfont(14.5, by: s), weight: scope == .trash ? .semibold : .regular))
                 }
             }
-            .padding(.top, 10)
-            .padding(.bottom, 20)
-            .padding(.trailing, 10)
+            .padding(.top, nscaled(10, by: s))
+            .padding(.bottom, nscaled(20, by: s))
+            .padding(.trailing, nscaled(10, by: s))
         }
-        .frame(width: 224)
+        .frame(width: nscaled(224, by: s))
         .frame(maxHeight: .infinity)
     }
 
     private var sectionDivider: some View {
         Divider()
             .opacity(colorScheme == .dark ? 0.22 : 0.45)
-            .padding(.leading, 22)
-            .padding(.trailing, 12)
-            .padding(.vertical, 6)
+            .padding(.leading, nscaled(22, by: s))
+            .padding(.trailing, nscaled(12, by: s))
+            .padding(.vertical, nscaled(6, by: s))
     }
 }
 
@@ -153,15 +154,19 @@ private struct KeepSidebarPillButton<Leading: View>: View {
     @ViewBuilder let leading: () -> Leading
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
     @State private var isHovered = false
 
-    private let pillShape = UnevenRoundedRectangle(
-        topLeadingRadius: 0,
-        bottomLeadingRadius: 0,
-        bottomTrailingRadius: 22,
-        topTrailingRadius: 22,
-        style: .continuous
-    )
+    private var pillShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: nscaled(22, by: s),
+            topTrailingRadius: nscaled(22, by: s),
+            style: .continuous
+        )
+    }
 
     private var activeText: Color {
         selectedTextColor ?? NoteColor.sidebarActiveText(for: colorScheme)
@@ -169,13 +174,13 @@ private struct KeepSidebarPillButton<Leading: View>: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 16) {
+            HStack(spacing: nscaled(16, by: s)) {
                 leading()
                     .foregroundStyle(isSelected ? activeText : .secondary)
-                    .frame(width: 20, alignment: .center)
+                    .frame(width: nscaled(20, by: s), alignment: .center)
 
                 Text(title)
-                    .font(.system(size: fontSize, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: nfont(fontSize, by: fs), weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? activeText : .primary.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -184,14 +189,14 @@ private struct KeepSidebarPillButton<Leading: View>: View {
 
                 if let count, count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .font(.system(size: nfont(11, by: fs), weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? activeText.opacity(0.75) : Color.secondary.opacity(0.72))
                 }
             }
-            .padding(.leading, 22)
-            .padding(.trailing, 16)
-            .frame(height: rowHeight)
+            .padding(.leading, nscaled(22, by: s))
+            .padding(.trailing, nscaled(16, by: s))
+            .frame(height: nscaled(rowHeight, by: s))
             .background(pillShape.fill(rowBackground))
             .contentShape(pillShape)
         }
@@ -223,29 +228,31 @@ private struct KeepSidebarSectionHeader: View {
     var trailingActionHelp: String? = nil
     var onTrailingAction: (() -> Void)? = nil
 
+    @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: nscaled(6, by: s)) {
             Button {
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
                     isExpanded.toggle()
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: nscaled(6, by: s)) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: nfont(9.5, by: s), weight: .bold))
                         .foregroundStyle(isHovered ? .secondary : .tertiary)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: 12, height: 12)
+                        .frame(width: nscaled(12, by: s), height: nscaled(12, by: s))
 
                     Text(title)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: nfont(11, by: fs), weight: .semibold))
                         .foregroundStyle(isHovered ? .primary : .secondary)
 
                     Spacer(minLength: 4)
                 }
-                .padding(.vertical, 5)
+                .padding(.vertical, nscaled(5, by: s))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -254,14 +261,14 @@ private struct KeepSidebarSectionHeader: View {
                 NoteIconButton(
                     systemName: icon,
                     helpText: trailingActionHelp ?? "",
-                    size: 20,
-                    iconSize: 10,
+                    size: nscaled(20, by: s),
+                    iconSize: nfont(10, by: s),
                     action: action
                 )
             }
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 12)
+        .padding(.leading, nscaled(18, by: s))
+        .padding(.trailing, nscaled(12, by: s))
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering

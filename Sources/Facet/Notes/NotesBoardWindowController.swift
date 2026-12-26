@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import FacetCore
 
 /// Custom NSWindow subclass that reliably routes Cmd+F (search), Cmd+N (new note),
 /// and Cmd+\ (toggle sidebar) inside the Notes Board even when Facet runs as an
@@ -8,6 +9,8 @@ private final class NotesBoardWindow: NSWindow {
     var onFocusSearch: (() -> Void)?
     var onFocusComposer: (() -> Void)?
     var onToggleSidebar: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onEscape: (() -> Bool)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -25,8 +28,27 @@ private final class NotesBoardWindow: NSWindow {
                 onToggleSidebar?()
                 return true
             }
+            if key == "," || event.keyCode == 43 {
+                onOpenSettings?()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown && event.keyCode == 53 {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let hasSheet = attachedSheet != nil
+            let hasPopoverOrChild = !(childWindows?.isEmpty ?? true)
+            let isComposingIME = (firstResponder as? NSTextView)?.hasMarkedText() ?? false
+            if mods.isEmpty && !hasSheet && !hasPopoverOrChild && !isComposingIME {
+                if onEscape?() == true {
+                    return
+                }
+            }
+        }
+        super.sendEvent(event)
     }
 }
 
@@ -37,17 +59,45 @@ final class NotesBoardWindowController {
     private let store: NoteStore
     private let defaults: UserDefaults
     private let frameAutosaveName: String
+    private let onOpenSettings: (() -> Void)?
     private let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
 
     init(
         store: NoteStore,
         defaults: UserDefaults = .standard,
-        frameAutosaveName: String = "FacetNotesBoardWindowV2"
+        frameAutosaveName: String = "FacetNotesBoardWindowV2",
+        initialDetailUIScale: Double = NotesConfig.defaultDetailUIScale,
+        initialBodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx,
+        initialQuickNotePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes,
+        onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
         self.defaults = defaults
         self.frameAutosaveName = frameAutosaveName
+        self.onOpenSettings = onOpenSettings
+        self.commandBus.detailUIScale = initialDetailUIScale
+        self.commandBus.bodyFontSizePx = initialBodyFontSizePx
+        self.commandBus.quickNotePrefixes = initialQuickNotePrefixes
+        self.commandBus.onOpenSettings = onOpenSettings
+    }
+
+    func updateDetailUIScale(_ scale: Double) {
+        if abs(commandBus.detailUIScale - scale) > 0.001 {
+            commandBus.detailUIScale = scale
+        }
+    }
+
+    func updateBodyFontSizePx(_ px: Double) {
+        if abs(commandBus.bodyFontSizePx - px) > 0.01 {
+            commandBus.bodyFontSizePx = px
+        }
+    }
+
+    func updateQuickNotePrefixes(_ prefixes: [String]) {
+        if commandBus.quickNotePrefixes != prefixes {
+            commandBus.quickNotePrefixes = prefixes
+        }
     }
 
     func owns(_ candidate: NSWindow) -> Bool {
@@ -95,6 +145,15 @@ final class NotesBoardWindowController {
         }
         win.onToggleSidebar = { [weak self] in
             self?.commandBus.requestToggleSidebar()
+        }
+        win.onOpenSettings = { [weak self] in
+            self?.onOpenSettings?()
+        }
+        win.onEscape = { [weak self] in
+            self?.commandBus.onEscape?() ?? false
+        }
+        commandBus.onCloseWindow = { [weak win] in
+            win?.performClose(nil)
         }
 
         let view = NotesBoardView(store: store, commandBus: commandBus)

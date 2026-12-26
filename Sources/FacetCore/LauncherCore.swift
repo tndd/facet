@@ -24,9 +24,13 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
     /// Parses raw search input while respecting an explicit tab override.
     /// - Leading space `" "`, `"'"`, or `"f "` enters File Search mode (Alfred-style).
     /// - Leading `"cb "` or `"clip "` enters Clipboard History mode.
-    /// - Leading `"k "`, `"m "`, or `"n "` enters Quick Note mode.
+    /// - Leading `"<prefix> "` (default `"k "`, `"n "`, `"m "`, user-configurable) enters Quick Note mode.
     /// - Leading `"t "` enters Disposable Quick Terminal mode.
-    public static func parse(_ raw: String, forcedMode: LauncherSearchMode? = nil) -> ParsedLauncherQuery {
+    public static func parse(
+        _ raw: String,
+        forcedMode: LauncherSearchMode? = nil,
+        notePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes
+    ) -> ParsedLauncherQuery {
         if let forcedMode, forcedMode != .all {
             let trimmed = forcedMode == .terminal || forcedMode == .note
                 ? raw
@@ -55,13 +59,22 @@ public struct ParsedLauncherQuery: Equatable, Sendable {
             let rest = lower == "clip" ? "" : String(raw.dropFirst(5)).trimmingCharacters(in: .whitespaces)
             return ParsedLauncherQuery(mode: .clipboard, term: rest, explicitPrefix: true)
         }
-        if lower.hasPrefix("k ") || lower.hasPrefix("m ") || lower.hasPrefix("n ") {
-            let rest = String(raw.dropFirst(2))
-            return ParsedLauncherQuery(mode: .note, term: rest, explicitPrefix: true)
-        }
         if lower.hasPrefix("t ") {
             let rest = String(raw.dropFirst(2))
             return ParsedLauncherQuery(mode: .terminal, term: rest, explicitPrefix: true)
+        }
+        for prefix in notePrefixes {
+            let token = prefix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !token.isEmpty else { continue }
+            let tokenLen = token.count
+            if raw.count > tokenLen,
+               raw.prefix(tokenLen).lowercased() == token {
+                let afterPrefix = raw.dropFirst(tokenLen)
+                if afterPrefix.first == " " {
+                    let rest = String(afterPrefix.dropFirst())
+                    return ParsedLauncherQuery(mode: .note, term: rest, explicitPrefix: true)
+                }
+            }
         }
 
         return ParsedLauncherQuery(
