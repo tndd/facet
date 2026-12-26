@@ -230,7 +230,7 @@ struct LauncherView: View {
                     noteKeyHint(key: "#タグ", label: "分類")
                     noteKeyHint(key: "↩", label: "保存")
                     noteKeyHint(key: "⌘↩", label: "改行")
-                    noteKeyHint(key: "Esc", label: "戻る")
+                    noteKeyHint(key: "Esc", label: "閉じる")
                 }
             }
         }

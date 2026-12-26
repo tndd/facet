@@ -74,6 +74,9 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         viewModel.onRequestExecute = { [weak self] item, alternate in
             self?.execute(item, alternate: alternate)
         }
+        viewModel.onRequestHide = { [weak self] in
+            self?.hide(restoreFocus: true)
+        }
         viewModel.onModeChanged = { [weak self] oldMode, newMode in
             self?.handleModeChanged(from: oldMode, to: newMode)
         }

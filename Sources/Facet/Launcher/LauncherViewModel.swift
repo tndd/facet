@@ -141,6 +141,7 @@ final class LauncherViewModel: ObservableObject {
     let terminalSession = TerminalSession()
 
     var onRequestExecute: ((LauncherResultKind, Bool) -> Void)?
+    var onRequestHide: (() -> Void)?
     var onModeChanged: ((LauncherSearchMode, LauncherSearchMode) -> Void)?
     var onDidCopyClipboardEntry: ((ClipboardEntry) -> Void)?
 

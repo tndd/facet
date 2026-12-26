@@ -75,11 +75,11 @@ final class LauncherKeyHandler {
         let isNoteMode = viewModel.effectiveMode == .note
 
         switch event.keyCode {
-        case 53: // Esc -> return to All mode from Files/Clipboard/Note, otherwise hide launcher
-            if viewModel.effectiveMode != .all {
-                viewModel.returnToAllMode()
-            } else {
+        case 53: // Esc -> hide launcher when query is empty, otherwise clear query (all modes)
+            if viewModel.query.isEmpty {
                 onHide()
+            } else {
+                viewModel.query = ""
             }
             return nil
 
@@ -165,9 +165,9 @@ final class LauncherKeyHandler {
 
     private func handleTerminalBlockKeyDown(_ event: NSEvent, mods: NSEvent.ModifierFlags, in panel: NSPanel) -> NSEvent? {
         switch event.keyCode {
-        case 53: // Esc -> return to launcher ONLY on an empty input line; otherwise clear input line first
+        case 53: // Esc -> hide launcher when input line is empty; otherwise clear input line first
             if viewModel.query.isEmpty {
-                viewModel.returnToAllMode()
+                onHide()
             } else {
                 viewModel.query = ""
             }

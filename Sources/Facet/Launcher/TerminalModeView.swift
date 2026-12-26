@@ -162,12 +162,12 @@ struct TerminalModeView: View {
             }
 
             Button {
-                vm.returnToAllMode()
+                vm.onRequestHide?()
             } label: {
-                keyHintChip(key: "Esc", label: "戻る")
+                keyHintChip(key: "Esc", label: "閉じる")
             }
             .buttonStyle(.plain)
-            .help("空行で Esc を押すとランチャーへ戻ります")
+            .help("空行で Esc を押すとランチャーを閉じます")
         }
     }
 
@@ -274,7 +274,7 @@ struct TerminalModeView: View {
                 keyHintChip(key: "↑↓", label: "履歴")
                 keyHintChip(key: "Tab", label: "補完")
                 keyHintChip(key: "⌃C", label: "中断")
-                keyHintChip(key: "Esc", label: "戻る")
+                keyHintChip(key: "Esc", label: "閉じる")
             }
             .padding(.top, round(3 * scale))
 
