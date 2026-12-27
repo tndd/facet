@@ -6,6 +6,7 @@ import FacetCore
 /// and Cmd+\ (toggle sidebar) inside the Notes Board even when Facet runs as an
 /// `.accessory` (LSUIElement) app and regardless of English / Japanese IME input source.
 private final class NotesBoardWindow: NSWindow {
+    var onScaleStep: ((Int) -> Void)?
     var onFocusSearch: (() -> Void)?
     var onFocusComposer: (() -> Void)?
     var onToggleSidebar: (() -> Void)?
@@ -14,6 +15,19 @@ private final class NotesBoardWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if (mods == .command || mods == [.command, .shift]), attachedSheet == nil {
+            // Shift の位置が異なる JIS / US とテンキーのいずれでも、実際の記号で判定する。
+            switch event.charactersIgnoringModifiers {
+            case "+", "=", "＋", "＝":
+                onScaleStep?(NotesConfig.detailUIScaleStepPercent)
+                return true
+            case "-", "−", "－":
+                onScaleStep?(-NotesConfig.detailUIScaleStepPercent)
+                return true
+            default:
+                break
+            }
+        }
         if mods == .command {
             let key = event.charactersIgnoringModifiers?.lowercased()
             if key == "f" || event.keyCode == 3 {
@@ -59,6 +73,7 @@ final class NotesBoardWindowController {
     private let store: NoteStore
     private let defaults: UserDefaults
     private let frameAutosaveName: String
+    private let onScaleChange: (Double) -> Void
     private let onOpenSettings: (() -> Void)?
     private let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
@@ -70,11 +85,13 @@ final class NotesBoardWindowController {
         initialDetailUIScale: Double = NotesConfig.defaultDetailUIScale,
         initialBodyFontSizePx: Double = NotesConfig.defaultBodyFontSizePx,
         initialQuickNotePrefixes: [String] = NotesConfig.defaultQuickNotePrefixes,
+        onScaleChange: @escaping (Double) -> Void,
         onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
         self.defaults = defaults
         self.frameAutosaveName = frameAutosaveName
+        self.onScaleChange = onScaleChange
         self.onOpenSettings = onOpenSettings
         self.commandBus.detailUIScale = initialDetailUIScale
         self.commandBus.bodyFontSizePx = initialBodyFontSizePx
@@ -137,6 +154,12 @@ final class NotesBoardWindowController {
             win.center()
         }
 
+        win.onScaleStep = { [weak self] delta in
+            guard let self else { return }
+            let current = self.commandBus.detailUIScale
+            let next = NotesConfig.steppedDetailUIScale(from: current, deltaPercent: delta)
+            if next != current { self.onScaleChange(next) }
+        }
         win.onFocusSearch = { [weak self] in
             self?.commandBus.requestFocusSearch()
         }

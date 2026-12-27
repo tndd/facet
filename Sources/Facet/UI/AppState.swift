@@ -220,6 +220,7 @@ final class AppState: ObservableObject {
             initialDetailUIScale: loaded.notes.detailUIScale,
             initialBodyFontSizePx: loaded.notes.bodyFontSizePx,
             initialQuickNotePrefixes: loaded.notes.quickNotePrefixes,
+            onScaleChange: { [weak self] scale in self?.config.notes.detailUIScale = scale },
             onOpenSettings: { [weak self] in self?.onRequestOpenSettings?(.notes) }
         )
 

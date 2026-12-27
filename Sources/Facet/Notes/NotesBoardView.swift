@@ -65,6 +65,7 @@ struct NotesBoardView: View {
     @State private var composerFocusTrigger: Int = 0
     @State private var composerCommitTrigger: Int = 0
 
+    @State private var scaleFeedback: Int?
     @State private var editorSession: NoteEditorSession?
     @State private var rootAnchorBox = NoteViewAnchorBox()
     @State private var showLabelsEditorSheet: Bool = false
@@ -165,6 +166,25 @@ struct NotesBoardView: View {
                 .id(session.noteID)
                 .zIndex(100)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if let percent = scaleFeedback {
+                Text("\(percent)%")
+                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                    .padding(.bottom, 26)
+                    .allowsHitTesting(false)
+                    .task(id: percent) {
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                        withAnimation(.easeOut(duration: 0.15)) { scaleFeedback = nil }
+                    }
+            }
+        }
+        .onChange(of: commandBus.detailUIScale) { _, scale in
+            scaleFeedback = Int((scale * 100).rounded())
         }
         .background(NoteViewAnchorReporter(box: rootAnchorBox, isFlippedRoot: true))
         .ignoresSafeArea(.container, edges: .top)

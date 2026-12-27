@@ -57,7 +57,7 @@ struct NotesSettingsPane: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("UI の表示倍率")
                             .font(.system(size: 13))
-                        Text("5% 刻み（75%〜140%）")
+                        Text("⌘＋ / ⌘− で 5% 刻み（75%〜140%）")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
