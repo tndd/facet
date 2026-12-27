@@ -14,8 +14,12 @@ func runMonitorAndPowerTests() {
         check(snap.memoryTotal > 0 && snap.memoryUsed > 0, "Live Mach memory stats readable")
         check(snap.memoryApp > 0 && snap.memoryWired > 0, "Memory app/wired breakdown readable")
         check(!snap.chipName.isEmpty, "Chip name readable")
-        let procs = Sampler.topMemoryProcesses(limit: 4)
-        check(!procs.isEmpty && procs[0].bytes > 0, "Top memory processes grouped and readable")
+        // 他に大きなプロセスがない CI でも、このプロセス自身が 16 MiB の集計閾値を超えるようにする。
+        let procs = withExtendedLifetime(Data(repeating: 0x5a, count: 24 * 1024 * 1024)) {
+            Sampler.topMemoryProcesses(limit: 4)
+        }
+        check(!procs.isEmpty && procs.count <= 4 && procs.allSatisfy { $0.bytes > 0 && !$0.name.isEmpty }, "メモリ上位のプロセスを取得できる")
+        check(Set(procs.map(\.id)).count == procs.count && procs.map(\.bytes) == procs.map(\.bytes).sorted(by: >), "プロセスを重複なくメモリ使用量順に集計する")
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 

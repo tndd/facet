@@ -3,6 +3,7 @@
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #include <libproc.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -149,15 +150,15 @@ static int compare_proc_desc(const void *a, const void *b) {
 int32_t mp_top_memory_processes(MPProcessMem *outBuffer, int32_t maxCount) {
     if (!outBuffer || maxCount <= 0) return 0;
 
-    int bytes = proc_listallpids(NULL, 0);
-    if (bytes <= 0) return 0;
-    int cap = (bytes / (int)sizeof(pid_t)) + 64;
+    // proc_listallpids は引数にバイト数を受け取り、戻り値は PID の件数を返す。
+    int estimated = proc_listallpids(NULL, 0);
+    if (estimated <= 0 || estimated > INT_MAX / (int)sizeof(pid_t) - 64) return 0;
+    int cap = estimated + 64;
     pid_t *pids = (pid_t *)malloc((size_t)cap * sizeof(pid_t));
     if (!pids) return 0;
 
-    int filledBytes = proc_listallpids(pids, cap * (int)sizeof(pid_t));
-    int count = filledBytes / (int)sizeof(pid_t);
-    if (count <= 0) {
+    int count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
+    if (count <= 0 || count > cap) {
         free(pids);
         return 0;
     }
