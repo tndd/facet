@@ -3,7 +3,7 @@ import Foundation
 import FacetCore
 
 /// Detects real conflicts between Facet's selected launcher hotkey and
-/// enabled macOS symbolic hotkeys or running launcher apps (Alfred / Raycast).
+/// enabled macOS symbolic hotkeys or a running Raycast instance.
 enum ShortcutConflictDetector {
     private static let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
 
@@ -42,14 +42,8 @@ enum ShortcutConflictDetector {
             }
         }
 
-        // 2. Running Alfred
-        if isAnyRunning(["com.runningwithcrayons.Alfred", "com.runningwithcrayons.Alfred-3", "com.runningwithcrayons.Alfred-4", "com.runningwithcrayons.Alfred-5"]),
-           alfredHotkeyMatches(keyCode: targetKeyCode, modifiers: targetModifiers) {
-            results.append("Alfred")
-        }
-
-        // 3. Running Raycast
-        if isAnyRunning(["com.raycast.macos"]),
+        // Alfred の同期設定には別の Mac のキー割り当ても残るため、競合の根拠にしない。
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.raycast.macos").isEmpty,
            raycastHotkeyMatches(hotkey: hotkey) {
             results.append("Raycast")
         }
@@ -63,37 +57,6 @@ enum ShortcutConflictDetector {
         case .commandSpace: return .command
         case .controlSpace: return .control
         }
-    }
-
-    private static func isAnyRunning(_ bundleIDs: [String]) -> Bool {
-        bundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
-    }
-
-    private static func alfredHotkeyMatches(keyCode: Int, modifiers: NSEvent.ModifierFlags) -> Bool {
-        let localDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Alfred/Alfred.alfredpreferences/preferences/local")
-        guard let children = try? FileManager.default.contentsOfDirectory(
-            at: localDir,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return false
-        }
-        for child in children {
-            let plistURL = child.appendingPathComponent("hotkey/prefs.plist")
-            guard let data = try? Data(contentsOf: plistURL),
-                  let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  let def = root["default"] as? [String: Any],
-                  let key = def["key"] as? Int,
-                  let mod = def["mod"] as? Int else {
-                continue
-            }
-            let flags = NSEvent.ModifierFlags(rawValue: UInt(mod)).intersection(relevantModifiers)
-            if key == keyCode && flags == modifiers {
-                return true
-            }
-        }
-        return false
     }
 
     private static func raycastHotkeyMatches(hotkey: LauncherHotkey) -> Bool {
