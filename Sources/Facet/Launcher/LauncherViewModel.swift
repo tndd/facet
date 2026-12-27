@@ -469,6 +469,10 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func activate(_ item: LauncherResultKind, alternate: Bool = false) {
+        if let path = item.filePath, !FileManager.default.fileExists(atPath: path) {
+            recomputeResults()
+            return
+        }
         if case .command(let cmd) = item {
             if case .openClipboardHistory = cmd.action {
                 performBatchUpdate {
@@ -619,9 +623,7 @@ final class LauncherViewModel: ObservableObject {
                                 }
                             }
                         }
-                        if !instantPool.isEmpty {
-                            results = rankFileHits(instantPool, term: term, tokens: tokens)
-                        }
+                        results = rankFileHits(instantPool, term: term, tokens: tokens)
                         triggerSpotlightSearch(term: term, tokens: tokens, limit: candidatePoolLimit)
                     }
                 }
@@ -749,7 +751,8 @@ final class LauncherViewModel: ObservableObject {
             return lhs.hit.name.localizedCaseInsensitiveCompare(rhs.hit.name) == .orderedAscending
         }
 
-        return Array(scored.prefix(maxVisibleResults).map { .file($0.hit) })
+        return LauncherPathUtilities.visibleResults(scored, limit: maxVisibleResults) { $0.hit.path }
+            .map { .file($0.hit) }
     }
 
     private func matchAppsAndCommands(term: String) -> [LauncherResultKind] {
@@ -806,7 +809,8 @@ final class LauncherViewModel: ObservableObject {
             return lhs.item.title.localizedCaseInsensitiveCompare(rhs.item.title) == .orderedAscending
         }
 
-        return Array(scored.prefix(maxVisibleResults).map(\.item))
+        return LauncherPathUtilities.visibleResults(scored, limit: maxVisibleResults) { $0.item.filePath }
+            .map(\.item)
     }
 
     private func clampSelection() {

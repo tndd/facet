@@ -13,6 +13,17 @@ func runLauncherAndNotesTests() throws {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         try fm.createSymbolicLink(at: apps.appendingPathComponent("Safari.app"), withDestinationURL: safari)
+        let file = root.appendingPathComponent("example.txt")
+        try Data().write(to: file)
+        let cached: [String?] = [file.path, nil, safari.path]
+        func visible() -> [String?] {
+            LauncherPathUtilities.visibleResults(cached, limit: 2) { $0 }
+        }
+        check(visible() == [file.path, nil], "削除前のファイルとパスのないコマンドを表示する")
+        try fm.removeItem(at: file)
+        check(visible() == [nil, safari.path], "同じキャッシュから削除済みファイルを除き次候補で埋める")
+        try Data().write(to: file)
+        check(visible() == [file.path, nil], "同一パスが復活すれば候補に戻す")
         let found = LauncherAppDiscovery.applications(in: [apps.path, system.path])
         check(found.map(\.lastPathComponent).sorted() == ["Example.APP", "Safari.app"], "リンクと実体を重複させず、サブフォルダのアプリも検索する")
         check(LauncherAppDiscovery.roots.contains("/System/Cryptexes/App/System/Applications"), "Cryptex 内のシステムアプリを検索対象に含める")
