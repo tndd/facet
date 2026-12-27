@@ -154,7 +154,7 @@ func runMonitorAndPowerTests() {
         ) { key in (key, nil) }
         check(idleReport.hasAnomaly, "Idle report flags anomalous drain stretch")
         check(idleReport.stretches.count == 2 && idleReport.stretches[0].drainPercent == 8 && idleReport.worstStretch?.drainPercent == 8, "Idle report captures 2h -8% display-off stretch (newest first)")
-        check(idleReport.culprits.first?.bundleID == "dev.arch.browser" && idleReport.culprits.first?.tag == "起床回数多", "Idle report identifies runaway Arch browser as top culprit")
+        check(idleReport.culprits.first?.bundleID == "dev.arch.browser" && idleReport.culprits.first?.tag == "CPU復帰多数", "Idle report identifies runaway Arch browser as top culprit")
         check(idleReport.culprits.contains(where: { $0.id == "com.openssh.sshd" }), "Idle report also includes non-BundleId background daemons")
 
         let shortIdle = PowerlogReader.analyzeIdleStretches(

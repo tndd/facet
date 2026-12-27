@@ -617,7 +617,7 @@ final class AppState: ObservableObject {
         guard !analytics.sleepDiagnosisRunning else { return }
         analytics.sleepDiagnosisRunning = true
         samplerQueue.async { [weak self] in
-            let summary = SleepDiagnostics.readLogSummary(now: Date(), hours: 24.0)
+            let summary = SleepDiagnostics.readLogSummary(now: Date(), hours: 7 * 24)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.analytics.sleepDiagnosis = summary
@@ -741,7 +741,7 @@ final class AppState: ObservableObject {
                 self.analytics.appEnergyItems = pl.energy.items
                 self.analytics.appPowerRates = pl.powerRates
                 self.analytics.idleDrainReport = pl.idleReport
-                if abs(hours - 24.0) < 0.1 || self.analytics.batteryIdleReport.stretches.isEmpty {
+                if abs(hours - 24.0) < 0.1 {
                     self.analytics.batteryIdleReport = pl.idleReport
                 }
                 if self.isPopoverVisible {
@@ -773,7 +773,7 @@ final class AppState: ObservableObject {
             ("com.apple.airportd", "Wi-Fi 通信"),
             ("DriverKit-AppleBCMWLAN", "Wi-Fi 通信"),
             ("XprotectFramework", "XProtect（セキュリティ）"),
-            ("com.apple.mobileassetd", "システムアセット更新"),
+            ("com.apple.mobileassetd", "システムデータ管理（mobileassetd）"),
             ("com.apple.softwareupdated", "ソフトウェアアップデート"),
             ("com.apple.backupd", "Time Machine"),
             ("com.apple.installd", "インストーラ"),

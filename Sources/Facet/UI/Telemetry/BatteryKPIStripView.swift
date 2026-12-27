@@ -17,7 +17,7 @@ struct BatteryKPIStripView: View {
             )
             Divider().frame(height: 44).padding(.horizontal, 10)
             longevityStat(
-                label: "スリープ中の減少",
+                label: "画面オフ中の減少",
                 value: sleepDrainKPI.value,
                 badge: sleepDrainKPI.badge,
                 badgeColor: sleepDrainKPI.badgeColor,

@@ -402,7 +402,7 @@ extension PowerlogReader {
                 let share = (v.energy / totalEnergy) * 100.0
                 let tag: String?
                 if v.wakeups >= 10_000 {
-                    tag = "起床回数多"
+                    tag = "CPU復帰多数"
                 } else if v.energy >= 40.0 || v.cpu >= 60.0 {
                     tag = "高消費"
                 } else if v.gpu >= 5.0 && (v.gpu / max(v.energy, 0.01)) >= 0.22 {
