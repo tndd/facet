@@ -138,20 +138,19 @@ extension PowerlogReader {
         for (rawS, rawE) in screenOffIntervals {
             guard rawE - rawS >= minStretchSeconds else { continue }
 
-            let startSample = sortedBattery.last(where: { $0.ts <= rawS + 300 })
+            // 境界に最も近い標本だけを使う。復帰後の操作による減少や古い標本の使い回しを避ける。
+            let startSample = sortedBattery.last { $0.ts <= rawS && $0.ts >= rawS - 300 }
+                ?? sortedBattery.first { $0.ts > rawS && $0.ts <= rawS + 300 }
             if startSample?.charging == true { continue }
 
-            let inside = sortedBattery.filter { $0.ts > rawS && $0.ts <= rawE }
-            let effectiveEnd: Double
-            if let firstCharge = inside.first(where: { $0.charging }) {
-                effectiveEnd = firstCharge.ts
-            } else {
-                effectiveEnd = rawE
-            }
+            let firstCharge = sortedBattery.first { $0.ts > rawS && $0.ts <= rawE && $0.charging }
+            let effectiveEnd = firstCharge?.ts ?? rawE
             guard effectiveEnd - rawS >= minStretchSeconds else { continue }
 
-            let endSample = sortedBattery.last(where: { $0.ts <= effectiveEnd + 180 && !$0.charging })
-                ?? sortedBattery.first(where: { $0.ts >= effectiveEnd && $0.ts <= effectiveEnd + 300 && !$0.charging })
+            let before = sortedBattery.last { $0.ts <= effectiveEnd && $0.ts >= effectiveEnd - 300 && !$0.charging }
+            let after = firstCharge == nil ? sortedBattery.first { $0.ts > rawE && $0.ts <= rawE + 180 } : nil
+            let endSample = [before, after].compactMap { $0 }.filter { !$0.charging }
+                .min { abs($0.ts - effectiveEnd) < abs($1.ts - effectiveEnd) }
             let startPct = startSample?.level
             let endPct = endSample?.level
 
@@ -356,7 +355,7 @@ extension PowerlogReader {
 
             let tag: String?
             if idle.energy >= 20.0 || idle.cpu >= 30.0 {
-                tag = "スリープ中も稼働"
+                tag = "画面オフ中も稼働"
             } else if share >= 35.0 {
                 tag = "高消費"
             } else if gpuShare >= 0.22 && agg.gpu >= 5.0 {

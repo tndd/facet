@@ -34,7 +34,11 @@ public struct SleepInterval: Equatable, Sendable {
     public let startPercent: Int
     public let endPercent: Int
 
-    public init(start: Date, end: Date, startPercent: Int, endPercent: Int) {
+    public let darkWakeReasons: [String: Int]
+    public var darkWakeCount: Int { darkWakeReasons.values.reduce(0, +) }
+
+    public init(start: Date, end: Date, startPercent: Int, endPercent: Int, darkWakeReasons: [String: Int] = [:]) {
+        self.darkWakeReasons = darkWakeReasons
         self.start = start
         self.end = end
         self.startPercent = startPercent
@@ -165,50 +169,36 @@ public enum SleepDiagnostics {
         var requesterCounts: [String: Int] = [:]
         var intervals: [SleepInterval] = []
         var openStart: (date: Date, percent: Int)?
+        var intervalReasons: [String: Int] = [:]
 
         for rawLine in output.split(separator: "\n") {
-            let line = String(rawLine)
-            guard line.count >= 26 else { continue }
-            guard let date = df.date(from: String(line.prefix(25))),
+            guard let event = PmsetUtilities.event(in: rawLine),
+                  let date = df.date(from: String(rawLine.prefix(25))),
                   date >= cutoff, date <= now else { continue }
 
+            let line = String(rawLine)
             let onBattery = line.contains("Using Batt") || line.contains("Using BATT")
-            let isFullWakeLine: Bool
-            if line.contains("DarkWake") {
-                if line.contains("DarkWake to FullWake") {
-                    fullWakes += 1
-                    isFullWakeLine = true
-                } else {
-                    darkWakes += 1
-                    reasonCounts[darkWakeReasonLabel(line), default: 0] += 1
-                    isFullWakeLine = false
-                }
-            } else if line.contains("\tWake ") || line.contains(" Wake ") {
-                isFullWakeLine = line.contains("Wake from") || line.contains("Wake:")
-                if isFullWakeLine { fullWakes += 1 }
-            } else {
-                isFullWakeLine = false
-            }
+            if line.contains("Using AC") { openStart = nil }
 
-            // Sleep stretches: open at the first battery "Entering Sleep",
-            // close at the next full wake on battery. Re-entries after a
-            // DarkWake keep the original start; a stretch that ends on AC is
-            // dropped because its end level includes charging.
-            if line.contains("Entering Sleep") {
+            switch event {
+            case .sleep:
                 if openStart == nil, onBattery, let pct = chargePercent(in: line) {
                     openStart = (date, pct)
+                    intervalReasons.removeAll(keepingCapacity: true)
                 }
-            } else if isFullWakeLine, let open = openStart {
-                openStart = nil
-                if onBattery, let pct = chargePercent(in: line) {
-                    let interval = SleepInterval(start: open.date, end: date, startPercent: open.percent, endPercent: pct)
-                    if interval.durationHours >= 0.5 {
-                        intervals.append(interval)
-                    }
-                }
-            }
-
-            if line.contains("Wake Requests") {
+            case .darkWake:
+                let reason = darkWakeReasonLabel(line)
+                darkWakes += 1
+                reasonCounts[reason, default: 0] += 1
+                if openStart != nil { intervalReasons[reason, default: 0] += 1 }
+            case .wake:
+                fullWakes += 1
+                defer { openStart = nil }
+                guard let open = openStart, onBattery, let pct = chargePercent(in: line),
+                      pct <= open.percent, date.timeIntervalSince(open.date) >= 1800 else { continue }
+                intervals.append(SleepInterval(start: open.date, end: date, startPercent: open.percent,
+                                               endPercent: pct, darkWakeReasons: intervalReasons))
+            case .request:
                 var rest = Substring(line)
                 while let r = rest.range(of: "process=") {
                     let tail = rest[r.upperBound...]

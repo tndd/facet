@@ -13,9 +13,28 @@ internal enum PmsetUtilities {
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
             return String(data: data, encoding: .utf8)
         } catch {
             return nil
+        }
+    }
+
+    enum Event {
+        case sleep, darkWake, wake, request
+    }
+
+    // メッセージ内の DarkWake（予約や診断ログ）と実際のイベント種別を区別する。
+    static func event(in line: Substring) -> Event? {
+        let fields = line.dropFirst(25).split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard let kind = fields.first else { return nil }
+        switch kind {
+        case "Sleep" where line.contains("Entering Sleep"): return .sleep
+        case "DarkWake": return line.contains("DarkWake to FullWake") ? .wake : .darkWake
+        case "Wake" where line.contains("DarkWake to FullWake"): return .wake
+        case "Wake" where line.contains("Wake Requests"): return .request
+        case "Wake" where line.contains("Wake from") || line.contains("Wake:"): return .wake
+        default: return nil
         }
     }
 
@@ -53,7 +72,8 @@ extension PowerlogReader {
                   let pct = PmsetUtilities.chargePercent(in: line) else { continue }
 
             let isAC = line.contains("Using AC")
-            let isSleepLine = line.contains("DarkWake") || line.contains("Entering Sleep")
+            let event = PmsetUtilities.event(in: line)
+            let isSleepLine = event == .darkWake || event == .sleep
 
             if isAC {
                 if lastChargedDate == nil || date > lastChargedDate! {

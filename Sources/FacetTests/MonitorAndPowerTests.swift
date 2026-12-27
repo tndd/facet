@@ -284,6 +284,29 @@ func runMonitorAndPowerTests() {
             check(abs(iv.durationHours - 9.36) < 0.01 && abs(iv.drainPerHour - 0.96) < 0.01, "sleep interval rate is drain per hour")
         }
 
+        check(summary.intervals.first?.darkWakeReasons == ["定期メンテナンス": 2, "Bluetooth": 1], "一時起床の理由をスリープ区間単位で保持する")
+        let transitions = """
+        2026-12-21 04:00:00 +0900 Sleep Entering Sleep Using Batt (Charge:60%)
+        2026-12-21 04:15:00 +0900 DarkWake DarkWake from Deep Idle due to Bluetooth Using AC (Charge:60%)
+        2026-12-21 05:01:00 +0900 Wake Wake from Deep Idle Using BATT (Charge:60%)
+        2026-12-21 06:00:00 +0900 Sleep Entering Sleep Using Batt (Charge:59%)
+        2026-12-21 06:09:00 +0900 Assertions DarkWake activity
+        2026-12-21 06:10:00 +0900 Wake Requests [process=powerd request=DarkWake]
+        2026-12-21 07:00:00 +0900 Wake DarkWake to FullWake from Deep Idle Using BATT (Charge:58%)
+        """
+        let detail = SleepDiagnostics.parseLog(transitions, now: refNow)
+        check(detail.fullWakeCount == 2 && detail.darkWakeCount == 1, "予約やログ中の文字列を一時起床に数えない")
+        check(detail.intervals.count == 1 && detail.intervals.first?.darkWakeCount == 0, "途中給電を除外し前の区間の起床を引き継がない")
+        check(PowerlogReader.parsePmsetLog(transitions, now: refNow).samples.last?.isSleep == false, "完全起床への遷移をスリープに含めない")
+
+        let edges = PowerlogReader.analyzeIdleStretches(
+            screenOffIntervals: [(0, 3600), (7200, 11000)],
+            batteryPoints: [(0, 71, false), (3599, 69, false), (3700, 67, false), (7200, 62, false)],
+            coalitionRows: [], windowHours: 12
+        ) { ($0, nil) }
+        check(edges.stretches.last?.drainPercent == 2, "画面復帰後に生じた消費を含めない")
+        check(edges.stretches.first?.drainPercent == nil, "終了時の残量が不明なら消費ゼロとしない")
+
         let shortAndAC = """
         2026-12-21 09:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 900 secs
         2026-12-21 09:15:00 +0900 Wake                Wake from Deep Idle [CDNVA] : due to smc.70070000 lid Using BATT (Charge:62%)
