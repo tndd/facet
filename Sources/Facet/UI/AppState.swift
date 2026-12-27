@@ -224,7 +224,11 @@ final class AppState: ObservableObject {
         )
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
-            self?.launcherIndexedAppCount = count
+            guard let self else { return }
+            self.launcherIndexedAppCount = count
+            if self.launcherController.isVisible && self.launcherController.viewModel.effectiveMode == .all {
+                self.launcherController.viewModel.recomputeResults()
+            }
         }
         self.clipboardMonitor.onChanged = { [weak self] in
             guard let self else { return }

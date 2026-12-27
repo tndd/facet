@@ -2,6 +2,25 @@ import Foundation
 import FacetCore
 
 func runLauncherAndNotesTests() throws {
+    do {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let system = root.appendingPathComponent("Cryptexes/App/System/Applications")
+        let apps = root.appendingPathComponent("Applications")
+        let safari = system.appendingPathComponent("Safari.app")
+        for folder in [safari, apps.appendingPathComponent("Utilities/Example.APP"), apps.appendingPathComponent(".Hidden.app")] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(at: apps.appendingPathComponent("Safari.app"), withDestinationURL: safari)
+        let found = LauncherAppDiscovery.applications(in: [apps.path, system.path])
+        check(found.map(\.lastPathComponent).sorted() == ["Example.APP", "Safari.app"], "リンクと実体を重複させず、サブフォルダのアプリも検索する")
+        check(LauncherAppDiscovery.roots.contains("/System/Cryptexes/App/System/Applications"), "Cryptex 内のシステムアプリを検索対象に含める")
+        if fm.fileExists(atPath: "/Applications/Safari.app") {
+            check(LauncherAppDiscovery.applications().filter { $0.lastPathComponent == "Safari.app" }.count == 1, "実機の Safari を一件だけ検出する")
+        }
+    }
+
     // 8. LauncherCore: Query Parser, FuzzyMatcher, FrecencyStore, ClipboardHistoryStore, backward-compatible AppConfig
     do {
         let qAll = ParsedLauncherQuery.parse("safari")

@@ -145,15 +145,6 @@ final class AppIndexService {
 
     private static func scanAll(includeSystemSettings: Bool) -> [IndexedApp] {
         let fm = FileManager.default
-        let userApps = (NSHomeDirectory() as NSString).appendingPathComponent("Applications")
-        let roots = [
-            "/Applications",
-            userApps,
-            "/System/Applications",
-            "/System/Applications/Utilities",
-            "/System/Library/CoreServices/Applications"
-        ]
-
         var results: [IndexedApp] = []
         var seenPaths = Set<String>()
 
@@ -185,30 +176,8 @@ final class AppIndexService {
             appendApp(at: finderURL)
         }
 
-        for root in roots {
-            let rootURL = URL(fileURLWithPath: root)
-            guard let children = try? fm.contentsOfDirectory(
-                at: rootURL,
-                includingPropertiesForKeys: [.localizedNameKey, .isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-
-            for url in children {
-                if url.pathExtension == "app" {
-                    appendApp(at: url)
-                } else if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                    // 1-level subfolder scan (e.g. /Applications/Utilities, /Applications/Setapp)
-                    if let sub = try? fm.contentsOfDirectory(
-                        at: url,
-                        includingPropertiesForKeys: [.localizedNameKey],
-                        options: [.skipsHiddenFiles]
-                    ) {
-                        for subURL in sub where subURL.pathExtension == "app" {
-                            appendApp(at: subURL)
-                        }
-                    }
-                }
-            }
+        for url in LauncherAppDiscovery.applications() {
+            appendApp(at: url)
         }
 
         if includeSystemSettings {
