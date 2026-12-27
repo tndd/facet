@@ -9,6 +9,9 @@ struct SleepStatusBarView: View {
     let onRunSleepDiagnosis: () -> Void
     @Binding var isExpanded: Bool
 
+    @State private var showAllIntervals = false
+    @State private var hasRequestedLog = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -54,10 +57,12 @@ struct SleepStatusBarView: View {
             if isExpanded {
                 VStack(alignment: .leading, spacing: 7) {
                     if idleReport.stretches.isEmpty {
-                        Text("過去24時間に30分以上のバッテリースリープ区間はありません。")
+                        Text("過去\(Int(idleReport.windowHours))時間に30分以上の画面オフ区間はありません。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
+                        Text("画面オフ履歴 · 過去\(Int(idleReport.windowHours))時間（Powerlog）")
+                            .font(.system(size: 11, weight: .medium))
                         ForEach(idleReport.stretches.prefix(5)) { stretch in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -83,8 +88,8 @@ struct SleepStatusBarView: View {
                                     }.joined(separator: " · ")
                                     Text("主な稼働：\(names)")
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .padding(.vertical, 2)
@@ -93,35 +98,23 @@ struct SleepStatusBarView: View {
 
                     Divider().opacity(0.6)
 
+                    HStack {
+                        Text("スリープ履歴 · 過去7日間（pmset）")
+                            .fontWeight(.medium)
+                        Spacer()
+                        Button(sleepDiagnosisRunning ? "取得中…" : sleepDiagnosis == nil ? "詳細ログを取得" : "ログを更新") {
+                            hasRequestedLog = true
+                            onRunSleepDiagnosis()
+                        }
+                        .buttonStyle(.link)
+                        .disabled(sleepDiagnosisRunning)
+                    }
+                    .font(.system(size: 11))
                     if let diag = sleepDiagnosis {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("システム起床ログ（過去24時間）")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("DarkWake \(diag.darkWakeCount)回 · 完全起床 \(diag.fullWakeCount)回")
-                                    .font(.system(size: 10.5).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            if !diag.darkWakeReasons.isEmpty {
-                                let reasons = diag.darkWakeReasons.map { "\($0.label) \($0.count)回" }.joined(separator: " · ")
-                                Text("主な起床理由：\(reasons)")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    } else {
-                        HStack {
-                            Text("システム起床ログ（DarkWake 等）も確認できます")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                            Spacer()
-                            Button(sleepDiagnosisRunning ? "取得中…" : "詳細ログを取得", action: onRunSleepDiagnosis)
-                                .buttonStyle(.link)
-                                .font(.system(size: 10.5))
-                                .disabled(sleepDiagnosisRunning)
-                        }
+                        sleepHistory(diag)
+                    } else if hasRequestedLog && !sleepDiagnosisRunning {
+                        Text("起床ログを取得できませんでした。再度お試しください。")
+                            .font(.caption)
                     }
                 }
                 .padding(.top, 2)
@@ -135,26 +128,55 @@ struct SleepStatusBarView: View {
         return .green
     }
 
+    private func sleepHistory(_ summary: SleepLogSummary) -> some View {
+        let intervals = summary.intervals.reversed()
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("一時起床（DarkWake）\(summary.darkWakeCount)回 · 完全起床 \(summary.fullWakeCount)回（電源接続中を含む）")
+            if intervals.isEmpty {
+                Text("バッテリー駆動で30分以上の完了したスリープ記録はありません。")
+            } else {
+                Text("バッテリー駆動で30分以上の区間です。画面オフ時とは測定時点が異なります。残量は整数のため、短い区間ほど毎時の値に誤差が出ます。")
+                ForEach(Array(intervals.prefix(showAllIntervals ? intervals.count : 5)), id: \.start) { interval in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("\(TelemetryFormatting.monthDayTime(interval.start))〜\(TelemetryFormatting.monthDayTime(interval.end))")
+                            Spacer()
+                            Text("\(interval.startPercent)% → \(interval.endPercent)%")
+                            Text(String(format: "%.2f%%/時", interval.drainPerHour))
+                                .frame(minWidth: 64, alignment: .trailing)
+                        }
+                        .foregroundStyle(.primary)
+                        .monospacedDigit()
+                        let reasons = interval.darkWakeReasons.sorted {
+                            $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
+                        }.map { "\($0.key) \($0.value)回" }.joined(separator: "・")
+                        Text("一時起床 \(interval.darkWakeCount)回" + (reasons.isEmpty ? "" : "（\(reasons)）"))
+                    }
+                }
+                if intervals.count > 5 {
+                    Button(showAllIntervals ? "直近5件に戻す" : "全\(intervals.count)件を表示") {
+                        showAllIntervals.toggle()
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+    }
+
     private var statusHeadline: String {
         if idleReport.hasAnomaly {
-            let topNames = idleReport.culprits.prefix(2).map { item in
-                item.cpuSeconds >= 60
-                    ? "\(item.displayName)（CPU \(TelemetryFormatting.duration(seconds: item.cpuSeconds))）"
-                    : item.displayName
-            }
-            if !topNames.isEmpty {
-                return "スリープ中に高い消費を検出：\(topNames.joined(separator: "・"))"
-            }
-            return "スリープ中に通常より多いバッテリー消費を検出しました"
+            return "画面オフ中に残量の低下や多くのバックグラウンド処理を検出しました"
         }
         if let longest = idleReport.longestStretch {
             let dur = TelemetryFormatting.compactHours(longest.durationHours)
             if let drain = longest.drainPercent {
-                return "スリープ中は安定しています（最長 \(dur) · -\(drain)%）"
+                return "画面オフ中の消費（最長 \(dur) · \(drain)%減）"
             }
-            return "スリープ中は安定しています（最長 \(dur)）"
+            return "画面オフ（最長 \(dur) · 残量変化は不明）"
         }
-        return "スリープ中の消費を自動監視しています"
+        return "画面オフ中の消費とスリープ履歴"
     }
 
     private var preventerSummary: String {
@@ -169,8 +191,8 @@ struct SleepStatusBarView: View {
     private func stretchMetricText(_ stretch: IdleStretch) -> String {
         let dur = TelemetryFormatting.compactHours(stretch.durationHours)
         if let drain = stretch.drainPercent, let rate = stretch.drainPerHour {
-            return String(format: "%@ · -%d%% · %.2f%%/時", dur, drain, rate)
+            return String(format: "%@ · %d%%減 · %.2f%%/時", dur, drain, rate)
         }
-        return dur
+        return "\(dur) · 残量変化は不明"
     }
 }

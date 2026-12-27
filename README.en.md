@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="Resources/AppIcon.png" width="128" height="128" alt="Facet App Icon" />
+  <img src="./Resources/AppIcon.png" width="128" height="128" alt="Facet App Icon" />
 </p>
 
 <h1 align="center">Facet</h1>
 
 <p align="center">
-  A lightweight, native macOS menu bar utility combining a launcher, clipboard history, input remapping, window &amp; mouse controls, menu bar organization, system monitoring, and anti-sleep in one process.
+  A lightweight, native macOS menu bar utility combining a launcher, notes, a terminal, clipboard history, input remapping, window &amp; mouse controls, menu bar organization, system monitoring, and anti-sleep.
 </p>
 
 <p align="center">
@@ -37,9 +37,11 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
   - Optional System Settings pane indexing
   - Automatic switch to ASCII input on open (restores the previous input source on close)
   - Customizable window scale, width scale, and visible result count; `⌘ ,` opens Launcher settings directly
-- **On-demand Spotlight file search**: Prefix with `Space` to search files asynchronously via `MDQuery` without background indexing overhead
-- **Clipboard history**: Summon via `cb` or a dedicated hotkey (`⌥ ⇧ V` / `⌘ ⇧ V`) with optional auto-paste. Polling pauses during sleep, and concealed entries from password managers are automatically excluded
-- **Real conflict-based hotkey warnings**: Checks enabled macOS `AppleSymbolicHotKeys` (Spotlight, Input Source switching, etc.) and running Alfred / Raycast hotkeys, warning only when an actual conflict exists
+- Open **file search** with a leading space, `'`, or `f` followed by a space. App search combines the local index and Spotlight.
+- Open **clipboard history** with `cb`, `clip`, `⌥ ⇧ V`, or `⌘ ⇧ V`. Selecting an entry copies it by default. You can enable automatic paste in Settings. Monitoring pauses when the display sleeps and skips entries marked as concealed.
+- **Shortcut warnings** check enabled macOS shortcuts and the configured hotkey of a running Raycast instance.
+- Start a **quick note** with `k`, `n`, or `m` followed by a space. You can customize these prefixes. Search for `note` or `keep` to open the board and organize notes with labels, colors, and floating stickies. Use `⌘ +` and `⌘ -` to zoom in 5% steps from 75% to 140%.
+- Open the **quick terminal** with `t` followed by a space to run a local shell with Tab completion for commands and paths.
 
 ### 2. Key Remapping, Eisu/Kana Switching & Force Touch
 - **Fn-free top-row function key remapping** (`hidutil` integration):
@@ -61,13 +63,14 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
 ### 4. Menu Bar Modes & Icon Drawer
 - **Three display modes** (remembers `⌘ + drag` position):
   - **Hidden**: Zero menu bar footprint; reopen settings anytime via a launcher
-  - **Single Icon**: Minimal 4-diamond mark (turns green when Anti-Sleep is active)
+  - **Single Icon**: Framed icon with three meter bars (turns green when Anti-Sleep is active)
   - **Expanded**: Compact CPU / GPU / RAM bars only
 - **Selective menu bar icon hiding**: Works without Screen Recording permission and supports notched Macs. Separates third-party and macOS system icons for individual hide/restore control
 
 ### 5. System Monitoring & Anti-Sleep
 - **Compact click popover**: CPU / GPU / Memory bars, remaining time & drain-slope summary, and 24-hour battery & screen-on charts
 - **Detailed monitoring tabs**: Performance (memory pressure & per-app power rate) and Battery (history, drain rate & sleep diagnostics)
+- **Battery diagnostics** show estimated energy shares among processes while the display was off. Open Details and fetch the log to compare charge changes and dark wake reasons for battery sleep periods of at least 30 minutes over the last seven days.
 - **Anti-Sleep**: Prevents idle and clamshell sleep (while still allowing the display to sleep), backed by a watchdog helper that safely restores system settings on unexpected exit
 
 ---
@@ -117,12 +120,13 @@ swift run FacetTests
 
 ```text
 Sources/
-├── Facet/          # AppKit / SwiftUI app (UI, Input, Launcher, Drawer, Power)
+├── Facet/          # AppKit / SwiftUI app (UI, Input, Launcher, Notes, Drawer, Power)
 ├── FacetCore/      # Config models, Eikana state machine, scroll/resize/launcher logic
 ├── MonitorCore/    # CPU / GPU / memory / battery sampling, Powerlog & sleep diagnostics
 ├── AntiSleepCore/  # Anti-sleep session & crash-recovery switch
 ├── CMetrics/       # Low-level IOKit / Mach metrics
 ├── CMultitouch/    # Trackpad multitouch / force-touch bridge
+├── CTerminal/      # Pseudoterminal (PTY) bridge
 └── FacetTests/     # Standalone unit test runner
 ```
 
@@ -131,3 +135,5 @@ Sources/
 ## License
 
 [GNU General Public License v3.0](LICENSE) (see [THIRD_PARTY.md](THIRD_PARTY.md) for third-party notices).
+
+Facet is distributed under GPLv3 because its menu bar item movement code incorporates code from Ice.

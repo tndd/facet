@@ -1,6 +1,11 @@
 import SwiftUI
 import FacetCore
 
+// 見出しと各行で基準を共有し、倍率を変えてもアイコンの中心を揃える。
+enum NotesSidebarLayout {
+    static func iconCenter(_ scale: CGFloat) -> CGFloat { nscaled(32, by: scale) }
+}
+
 struct NotesBoardSidebar: View {
     @ObservedObject var store: NoteStore
     let scope: NotesBoardScope
@@ -174,7 +179,7 @@ private struct KeepSidebarPillButton<Leading: View>: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: nscaled(16, by: s)) {
+            HStack(spacing: nscaled(25, by: s)) {
                 leading()
                     .foregroundStyle(isSelected ? activeText : .secondary)
                     .frame(width: nscaled(20, by: s), alignment: .center)
@@ -194,7 +199,7 @@ private struct KeepSidebarPillButton<Leading: View>: View {
                         .foregroundStyle(isSelected ? activeText.opacity(0.75) : Color.secondary.opacity(0.72))
                 }
             }
-            .padding(.leading, nscaled(22, by: s))
+            .padding(.leading, NotesSidebarLayout.iconCenter(s) - nscaled(20, by: s) / 2)
             .padding(.trailing, nscaled(16, by: s))
             .frame(height: nscaled(rowHeight, by: s))
             .background(pillShape.fill(rowBackground))
@@ -267,7 +272,7 @@ private struct KeepSidebarSectionHeader: View {
                 )
             }
         }
-        .padding(.leading, nscaled(18, by: s))
+        .padding(.leading, NotesSidebarLayout.iconCenter(s) - nscaled(12, by: s) / 2)
         .padding(.trailing, nscaled(12, by: s))
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {

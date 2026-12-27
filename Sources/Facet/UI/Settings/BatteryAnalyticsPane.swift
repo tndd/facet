@@ -55,7 +55,7 @@ struct BatteryAnalyticsPane: View {
                     windowHours: $analytics.energyWindowHours
                 )
             } header: {
-                Text("アプリ別の消費とスリープ中稼働")
+                Text("アプリ別の消費と画面オフ中の稼働")
             }
         }
         .formStyle(.grouped)

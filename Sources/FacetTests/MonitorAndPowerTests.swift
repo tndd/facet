@@ -14,8 +14,12 @@ func runMonitorAndPowerTests() {
         check(snap.memoryTotal > 0 && snap.memoryUsed > 0, "Live Mach memory stats readable")
         check(snap.memoryApp > 0 && snap.memoryWired > 0, "Memory app/wired breakdown readable")
         check(!snap.chipName.isEmpty, "Chip name readable")
-        let procs = Sampler.topMemoryProcesses(limit: 4)
-        check(!procs.isEmpty && procs[0].bytes > 0, "Top memory processes grouped and readable")
+        // 他に大きなプロセスがない CI でも、このプロセス自身が 16 MiB の集計閾値を超えるようにする。
+        let procs = withExtendedLifetime(Data(repeating: 0x5a, count: 24 * 1024 * 1024)) {
+            Sampler.topMemoryProcesses(limit: 4)
+        }
+        check(!procs.isEmpty && procs.count <= 4 && procs.allSatisfy { $0.bytes > 0 && !$0.name.isEmpty }, "メモリ上位のプロセスを取得できる")
+        check(Set(procs.map(\.id)).count == procs.count && procs.map(\.bytes) == procs.map(\.bytes).sorted(by: >), "プロセスを重複なくメモリ使用量順に集計する")
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -154,7 +158,7 @@ func runMonitorAndPowerTests() {
         ) { key in (key, nil) }
         check(idleReport.hasAnomaly, "Idle report flags anomalous drain stretch")
         check(idleReport.stretches.count == 2 && idleReport.stretches[0].drainPercent == 8 && idleReport.worstStretch?.drainPercent == 8, "Idle report captures 2h -8% display-off stretch (newest first)")
-        check(idleReport.culprits.first?.bundleID == "dev.arch.browser" && idleReport.culprits.first?.tag == "起床回数多", "Idle report identifies runaway Arch browser as top culprit")
+        check(idleReport.culprits.first?.bundleID == "dev.arch.browser" && idleReport.culprits.first?.tag == "CPU復帰多数", "Idle report identifies runaway Arch browser as top culprit")
         check(idleReport.culprits.contains(where: { $0.id == "com.openssh.sshd" }), "Idle report also includes non-BundleId background daemons")
 
         let shortIdle = PowerlogReader.analyzeIdleStretches(
@@ -283,6 +287,29 @@ func runMonitorAndPowerTests() {
             check(iv.startPercent == 71 && iv.endPercent == 62 && iv.drainPercent == 9, "sleep interval drain is start minus end charge")
             check(abs(iv.durationHours - 9.36) < 0.01 && abs(iv.drainPerHour - 0.96) < 0.01, "sleep interval rate is drain per hour")
         }
+
+        check(summary.intervals.first?.darkWakeReasons == ["定期メンテナンス": 2, "Bluetooth": 1], "一時起床の理由をスリープ区間単位で保持する")
+        let transitions = """
+        2026-12-21 04:00:00 +0900 Sleep Entering Sleep Using Batt (Charge:60%)
+        2026-12-21 04:15:00 +0900 DarkWake DarkWake from Deep Idle due to Bluetooth Using AC (Charge:60%)
+        2026-12-21 05:01:00 +0900 Wake Wake from Deep Idle Using BATT (Charge:60%)
+        2026-12-21 06:00:00 +0900 Sleep Entering Sleep Using Batt (Charge:59%)
+        2026-12-21 06:09:00 +0900 Assertions DarkWake activity
+        2026-12-21 06:10:00 +0900 Wake Requests [process=powerd request=DarkWake]
+        2026-12-21 07:00:00 +0900 Wake DarkWake to FullWake from Deep Idle Using BATT (Charge:58%)
+        """
+        let detail = SleepDiagnostics.parseLog(transitions, now: refNow)
+        check(detail.fullWakeCount == 2 && detail.darkWakeCount == 1, "予約やログ中の文字列を一時起床に数えない")
+        check(detail.intervals.count == 1 && detail.intervals.first?.darkWakeCount == 0, "途中給電を除外し前の区間の起床を引き継がない")
+        check(PowerlogReader.parsePmsetLog(transitions, now: refNow).samples.last?.isSleep == false, "完全起床への遷移をスリープに含めない")
+
+        let edges = PowerlogReader.analyzeIdleStretches(
+            screenOffIntervals: [(0, 3600), (7200, 11000)],
+            batteryPoints: [(0, 71, false), (3599, 69, false), (3700, 67, false), (7200, 62, false)],
+            coalitionRows: [], windowHours: 12
+        ) { ($0, nil) }
+        check(edges.stretches.last?.drainPercent == 2, "画面復帰後に生じた消費を含めない")
+        check(edges.stretches.first?.drainPercent == nil, "終了時の残量が不明なら消費ゼロとしない")
 
         let shortAndAC = """
         2026-12-21 09:00:00 +0900 Sleep               Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=disabled Using Batt (Charge:62%) 900 secs

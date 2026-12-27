@@ -535,11 +535,11 @@ final class SpotlightFileSearch {
         for i in 0..<total {
             guard let raw = MDQueryGetResultAtIndex(query, i) else { continue }
             let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
-            guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String else { continue }
+            guard let rawPath = MDItemCopyAttribute(item, kMDItemPath) as? String,
+                  rawPath.lowercased().hasSuffix(".app"), fm.fileExists(atPath: rawPath) else { continue }
+            let url = LauncherAppDiscovery.resolvedApplication(URL(fileURLWithPath: rawPath))
+            let path = url.path
             if SpotlightQueryHelper.isExcludedSpotlightPath(path) { continue }
-            guard path.hasSuffix(".app"), fm.fileExists(atPath: path) else { continue }
-
-            let url = URL(fileURLWithPath: path)
             let rawName = url.deletingPathExtension().lastPathComponent
             let mdDisplay: String = Self.prefetchedAttribute(query, kMDItemDisplayName, at: i) ?? rawName
             let localized = mdDisplay.hasSuffix(".app")

@@ -63,14 +63,17 @@ struct NotesBoardTopBar: View {
     }
 
     var body: some View {
+        let buttonSize = nscaled(34, by: s)
+        let barHeight = nscaled(56, by: s)
+        let sideWidth = min(196, nscaled(196, by: s))
         HStack(spacing: nscaled(12, by: s)) {
             // Left: Sidebar toggle + Emblem + Section Title
-            HStack(spacing: nscaled(10, by: s)) {
+            HStack(spacing: nscaled(13, by: s)) {
                 NoteIconButton(
                     systemName: "line.3.horizontal",
                     helpText: isSidebarVisible ? "サイドバーを隠す" : "サイドバーを表示",
-                    size: nscaled(30, by: s),
-                    iconSize: nfont(13.5, by: s)
+                    size: buttonSize,
+                    iconSize: nfont(17, by: s)
                 ) {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                         isSidebarVisible.toggle()
@@ -79,8 +82,8 @@ struct NotesBoardTopBar: View {
 
                 if scope == .notes {
                     KeepLightbulbEmblem(
-                        size: nscaled(26, by: s),
-                        iconSize: nfont(13, by: s),
+                        size: nscaled(30, by: s),
+                        iconSize: nfont(16, by: s),
                         cornerRadius: nscaled(8, by: s)
                     )
                 } else if case .color(let color) = scope {
@@ -98,8 +101,8 @@ struct NotesBoardTopBar: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
-            .padding(.leading, 76)
-            .frame(minWidth: nscaled(196, by: s), alignment: .leading)
+            .padding(.leading, NotesSidebarLayout.iconCenter(s) - buttonSize / 2)
+            .frame(width: sideWidth, alignment: .leading)
 
             Spacer(minLength: 8)
 
@@ -182,9 +185,11 @@ struct NotesBoardTopBar: View {
                 }
             }
             .padding(.trailing, nscaled(16, by: s))
-            .frame(minWidth: nscaled(196, by: s), alignment: .trailing)
+            .frame(width: sideWidth, alignment: .trailing)
         }
-        .frame(height: nscaled(56, by: s))
+        .frame(height: barHeight)
+        // 標準のウィンドウボタン直下に開閉ボタンの当たり領域を置く。
+        .padding(.top, max(0, 22 - (barHeight - buttonSize) / 2))
         .background(NoteColor.boardCanvasBackground(for: colorScheme))
     }
 

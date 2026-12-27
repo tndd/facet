@@ -5,7 +5,7 @@ import MonitorCore
 struct AppEnergySectionView: View {
     enum Mode: String, CaseIterable {
         case total = "総消費"
-        case sleep = "スリープ中"
+        case sleep = "画面オフ中"
     }
 
     let items: [AppEnergyItem]
@@ -92,21 +92,21 @@ struct AppEnergySectionView: View {
         }
     }
 
-    // MARK: - 2. "スリープ中" Mode (Screen-Off / Sleep Culprits)
+    // MARK: - 2. "画面オフ中" Mode (Screen-Off / Sleep Culprits)
 
     @ViewBuilder
     private var sleepCulpritsContent: some View {
         if idleReport.culprits.isEmpty {
             HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "info.circle")
                     .font(.system(size: 12))
                     .foregroundStyle(.green)
-                Text("過去\(Int(windowHours))時間のスリープ中に目立った消費はありません")
+                Text(idleReport.stretches.isEmpty ? "対象となる30分以上の画面オフ記録がありません" : "表示対象のプロセスはありません")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 if idleReport.totalIdleHours > 0 {
                     Spacer()
-                    Text("スリープ合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
+                    Text("画面オフ合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -115,11 +115,11 @@ struct AppEnergySectionView: View {
         } else {
             if idleReport.totalIdleHours > 0 {
                 HStack {
-                    Text("バッテリー駆動・画面オフ中に裏で動いていたプロセス")
+                    Text(String(format: "画面オフ中のプロセス推定消費量 · %.1f J", idleReport.totalIdleEnergyJoules))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("スリープ合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
+                    Text("画面オフ合計 \(TelemetryFormatting.compactHours(idleReport.totalIdleHours))")
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -127,13 +127,20 @@ struct AppEnergySectionView: View {
 
             proportionalBar(shares: idleReport.culprits.prefix(4).map(\.sharePercent))
 
+            if idleReport.culprits.contains(where: { $0.id.contains("com.apple.mobileassetd") }) {
+                Text("mobileassetd は macOS のシステム用データを管理します。稼働記録だけでは、更新の有無や一時起床の原因は特定できません。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             let visible = showAll ? idleReport.culprits : Array(idleReport.culprits.prefix(4))
             VStack(spacing: 0) {
                 ForEach(Array(visible.enumerated()), id: \.element.id) { idx, culprit in
                     let accent = idx < TelemetryPalette.appSeries.count
                         ? TelemetryPalette.appSeries[idx]
                         : Color.secondary
-                    let isWarn = (culprit.tag == "高消費" || culprit.tag == "起床回数多")
+                    let isWarn = (culprit.tag == "高消費" || culprit.tag == "CPU復帰多数")
 
                     energyRow(
                         name: culprit.displayName,
@@ -143,7 +150,7 @@ struct AppEnergySectionView: View {
                         tagColor: isWarn ? .orange : nil,
                         barFraction: min(1.0, culprit.sharePercent / 100.0),
                         primaryValue: String(format: "%.1f%%", culprit.sharePercent),
-                        subtitle: "CPU \(TelemetryFormatting.duration(seconds: culprit.cpuSeconds))",
+                        subtitle: String(format: "%.1f J", culprit.energyJoules) + " · CPU \(TelemetryFormatting.duration(seconds: culprit.cpuSeconds))",
                         tooltip: sleepModeTooltip(culprit)
                     )
 
@@ -153,7 +160,7 @@ struct AppEnergySectionView: View {
                 }
             }
 
-            footerRow(totalCount: idleReport.culprits.count, caption: "スリープ・画面オフ中のバックグラウンド消費（プロセス含む）")
+            footerRow(totalCount: idleReport.culprits.count, caption: "割合は集計したプロセスの推定消費量に占める比率です。バッテリー残量の減少率とは異なります。")
         }
     }
 
@@ -248,7 +255,7 @@ struct AppEnergySectionView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .frame(width: 76, alignment: .trailing)
+            .frame(width: mode == .sleep ? 112 : 76, alignment: .trailing)
         }
         .padding(.vertical, 5)
         .contentShape(Rectangle())
@@ -288,16 +295,16 @@ struct AppEnergySectionView: View {
         let cpu = TelemetryFormatting.duration(seconds: item.cpuSeconds)
         var text = "画面オン使用：\(fg) / CPU実行：\(cpu) / 消費：\(Int(item.energyJoules.rounded())) J"
         if item.idleEnergyJoules >= 1.0 {
-            text += "（うちスリープ中 \(Int(item.idleEnergyJoules.rounded())) J）"
+            text += "（うち画面オフ中 \(Int(item.idleEnergyJoules.rounded())) J）"
         }
         return text
     }
 
     private func sleepModeTooltip(_ culprit: IdleCulpritItem) -> String {
         let cpu = TelemetryFormatting.duration(seconds: culprit.cpuSeconds)
-        var text = "スリープ中のCPU稼働：\(cpu) / 消費：\(Int(culprit.energyJoules.rounded())) J"
+        var text = "画面オフ中のCPU稼働：\(cpu) / 推定消費：\(String(format: "%.1f", culprit.energyJoules)) J"
         if culprit.idleWakeups >= 100 {
-            text += " / 起床回数：\(TelemetryFormatting.integerCount(culprit.idleWakeups))回"
+            text += " / CPUのアイドル解除：\(TelemetryFormatting.integerCount(culprit.idleWakeups))回"
         }
         return text
     }
