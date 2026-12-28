@@ -23,6 +23,32 @@ func runRegressionTests() throws {
     let vm = LauncherViewModel(appIndex: AppIndexService(), fileSearch: SpotlightFileSearch(),
         clipboardMonitor: ClipboardMonitor(maxItems: 5, url: root.appendingPathComponent("clips")),
         frecency: FrecencyStore())
+    // 実際のキーハンドラーを通してターミナルの空入力と実行中の操作を検証する。
+    _ = NSApplication.shared
+    let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    let keyHandler = LauncherKeyHandler(viewModel: vm, onHide: { preconditionFailure("ランチャーが閉じられた") },
+        onSaveQuickNote: { _, _ in false })
+    func deleteEvent(modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: "\u{7f}",
+            charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
+    }
+    vm.prepareForOpen(initialMode: .terminal)
+    vm.query = "echo"
+    precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) != nil && vm.effectiveMode == .terminal)
+    vm.query = ""
+    precondition(keyHandler.handleKeyDown(deleteEvent(modifiers: .option), in: panel) != nil && vm.effectiveMode == .terminal)
+    vm.terminalSession.forceFullscreenView = true
+    precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) != nil && vm.effectiveMode == .terminal)
+    vm.terminalSession.forceFullscreenView = false
+    precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) == nil && vm.effectiveMode == .all)
+    vm.prepareForOpen(initialMode: .terminal)
+    vm.terminalSession.executeCommand("sleep 10")
+    precondition(vm.terminalSession.isCommandRunning)
+    precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) != nil && vm.effectiveMode == .terminal)
+    vm.returnToAllMode()
+    panel.close()
+
     func candidate(_ url: URL) -> LauncherResultKind {
         .file(SpotlightFileHit(id: url.path, name: url.lastPathComponent, path: url.path,
             parentDisplayPath: "", isDirectory: false, isApplication: false, lastUsedDate: nil))
