@@ -739,9 +739,7 @@ final class AppState: ObservableObject {
                 self.analytics.appEnergyItems = pl.energy.items
                 self.analytics.appPowerRates = pl.powerRates
                 self.analytics.idleDrainReport = pl.idleReport
-                if abs(hours - 24.0) < 0.1 {
-                    self.analytics.batteryIdleReport = pl.idleReport
-                }
+                self.analytics.batteryIdleReport = pl.batteryIdleReport
                 if self.isPopoverVisible {
                     self.onStatusVisualsChanged?()
                 }

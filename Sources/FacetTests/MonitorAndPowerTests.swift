@@ -3,6 +3,13 @@ import MonitorCore
 import AntiSleepCore
 
 func runMonitorAndPowerTests() {
+    for hours in [12.0, 48.0] {
+        let report = PowerlogReader.fixedBatteryReport(selected: IdleDrainReport(windowHours: hours),
+            now: 172800, initialBacklight: false, events: [], points: [(86400, 80, false), (172800, 75, false)],
+            rows: [], limit: 1) { ($0, nil) }
+        check(report.windowHours == 24 && report.totalIdleHours == 24 && report.worstStretch?.drainPercent == 5,
+              "選択期間と固定24時間の分離")
+    }
     // 5. MonitorCore live sampling + CPU math + Powerlog / Sleep Summary
     do {
         let c1 = CPUCounter(active: 100, idle: 300)
