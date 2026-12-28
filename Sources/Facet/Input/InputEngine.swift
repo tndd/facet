@@ -169,6 +169,16 @@ final class InputEngine {
         return true
     }
 
+    func suspendTaps() {
+        setMouseMoveTapEnabled(false)
+        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
+        hoverDrag.reset()
+    }
+
+    func resumeTaps() {
+        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+
     func stop() {
         if let moveTap = mouseMoveTap {
             CGEvent.tapEnable(tap: moveTap, enable: false)

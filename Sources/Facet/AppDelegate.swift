@@ -22,27 +22,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         setupPopover()
         state.onConfigChanged = { [weak self] oldCfg, newCfg in
             guard let self else { return }
-            if !self.state.isStaging {
-                let inputChanged = oldCfg.windowControl != newCfg.windowControl
-                    || oldCfg.eikana != newCfg.eikana
-                    || oldCfg.scroll != newCfg.scroll
-                    || oldCfg.keyBindings != newCfg.keyBindings
-                    || oldCfg.remapTopRowWithoutFn != newCfg.remapTopRowWithoutFn
-                    || oldCfg.launcher.enabled != newCfg.launcher.enabled
-                    || oldCfg.launcher.hotkey != newCfg.launcher.hotkey
-                    || oldCfg.launcher.clipboardEnabled != newCfg.launcher.clipboardEnabled
-                    || oldCfg.launcher.clipboardHotkey != newCfg.launcher.clipboardHotkey
-                if inputChanged {
-                    self.state.inputEngine.update(config: newCfg)
-                }
+            let changes = ConfigChanges(oldCfg, newCfg)
+            if !self.state.isStaging && changes.input {
+                self.state.inputEngine.update(config: newCfg)
             }
-            if oldCfg.launcher != newCfg.launcher {
+            if changes.launcher {
                 self.state.updateLauncherConfig(newCfg.launcher, from: oldCfg.launcher)
             }
-            if oldCfg.forceTouch != newCfg.forceTouch {
+            if changes.forceTouch {
                 self.state.forceTouchMonitor.update(config: newCfg.forceTouch)
             }
-            if oldCfg.menuBarMode != newCfg.menuBarMode {
+            if changes.menuBar {
                 self.applyMenuBarMode()
                 self.state.updateSamplingCadence()
             }

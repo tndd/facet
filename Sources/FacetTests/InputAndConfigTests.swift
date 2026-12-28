@@ -20,6 +20,19 @@ func runInputAndConfigTests() throws {
         detector.touch(3, config: config, now: 6)
         check(press(6) == nil && press(7) != nil, "押し直しのクールダウン")
     }
+    do {
+        var policy = ServicePolicy()
+        check(policy.handle(.screenOff) == .pause && policy.handle(.sleeping) == .unchanged, "消灯後に重複停止しない")
+        check(policy.handle(.awake) == .unchanged && policy.cadence(live: true, expanded: true, battery: true) == nil, "画面が消えたままの復帰では計測しない")
+        check(policy.handle(.screenOn) == .resume && policy.handle(.screenOn) == .unchanged, "一度だけ再開")
+        check(policy.handle(.sleeping) == .pause && policy.handle(.screenOn) == .unchanged && policy.handle(.awake) == .resume, "通知順序の逆転")
+        check(policy.cadence(live: false, expanded: false, battery: false)?.seconds == 300, "待機中は5分間隔")
+        var config = AppConfig()
+        config.launcher.maxVisibleResults += 1
+        let diff = ConfigChanges(AppConfig(), config)
+        check(diff.launcher && !diff.input && !diff.forceTouch, "表示件数変更では入力監視を再構築しない")
+    }
+
     // 1. EikanaStateMachine tests
     do {
         let sm = EikanaStateMachine()

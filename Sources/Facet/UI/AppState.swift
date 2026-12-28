@@ -93,7 +93,10 @@ final class AppState: ObservableObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var isSettingsWindowVisible = false
     private var isPopoverVisible = false
-    private var isDisplayOrSystemAsleep = false
+    private var servicePolicy = ServicePolicy()
+    private var wakeRefresh: Task<Void, Never>?
+    private var needsBackfill = false
+    private var servicesRunning = false
     private var lastPowerlogFetch: Date = .distantPast
     private var lastTopMemFetch: Date = .distantPast
     private var lastHelperCheckDate: Date = .distantPast
@@ -257,6 +260,8 @@ final class AppState: ObservableObject {
     }
 
     func startServices() {
+        guard !servicesRunning else { return }
+        servicesRunning = true
         refreshPermissionsAndEngines()
         forceTouchMonitor.start()
         multitouchDevices = forceTouchMonitor.attachedDeviceCount
@@ -272,52 +277,19 @@ final class AppState: ObservableObject {
         refreshPowerlogData(includeBatteryBackfill: true)
         updateSamplingCadence()
 
-        // Pause background timers & multitouch while display/system sleeps; resume cleanly on wake.
-        for sleepNotif in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
-            workspaceObservers.append(
-                NSWorkspace.shared.notificationCenter.addObserver(
-                    forName: sleepNotif,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        self.isDisplayOrSystemAsleep = true
-                        self.updateSamplingCadence()
-                        self.forceTouchMonitor.pauseForSleep()
-                        self.clipboardMonitor.setAsleep(true)
-                        self.launcherFrecency.flush()
-                        self.batteryHistory.flush()
-                        self.noteStore.flush()
-                        self.flushConfig()
-                    }
-                }
-            )
+        let events: [(Notification.Name, ServicePolicy.Event)] = [
+            (NSWorkspace.screensDidSleepNotification, .screenOff),
+            (NSWorkspace.screensDidWakeNotification, .screenOn),
+            (NSWorkspace.willSleepNotification, .sleeping),
+            (NSWorkspace.didWakeNotification, .awake)
+        ]
+        for (name, event) in events {
+            workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handlePowerEvent(event) }
+            })
         }
-
-        workspaceObservers.append(
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.screensDidWakeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    await self?.handleWake(refreshPowerlog: false)
-                }
-            }
-        )
-
-        workspaceObservers.append(
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didWakeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    await self?.handleWake(refreshPowerlog: true)
-                }
-            }
-        )
 
         // In staging preview mode, skip system-wide power assertions & MenuDrawer auto-reconcile
         // so it runs cleanly side-by-side with production /Applications/Facet.app!
@@ -371,20 +343,45 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func handleWake(refreshPowerlog: Bool) async {
-        isDisplayOrSystemAsleep = false
-        forceTouchMonitor.resumeFromSleep()
-        clipboardMonitor.setAsleep(false)
-        updateSamplingCadence()
-        if refreshPowerlog {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            refreshPowerlogData(includeBatteryBackfill: true)
-        } else {
+    private func handlePowerEvent(_ event: ServicePolicy.Event) {
+        guard servicesRunning else { return }
+        if event == .sleeping { needsBackfill = true }
+        switch servicePolicy.handle(event) {
+        case .unchanged: return
+        case .pause:
+            wakeRefresh?.cancel()
+            updateSamplingCadence()
+            forceTouchMonitor.pauseForSleep()
+            inputEngine.suspendTaps()
+            globalHotKeyRegistrar.unregisterAll()
+            clipboardMonitor.setAsleep(true)
+            launcherFrecency.flush()
+            batteryHistory.flush()
+            noteStore.flush()
+            flushConfig()
+        case .resume:
+            refreshPermissionsAndEngines()
+            if tapActive { inputEngine.resumeTaps() }
+            syncLauncherHotKeys()
+            forceTouchMonitor.resumeFromSleep()
+            multitouchDevices = forceTouchMonitor.attachedDeviceCount
+            clipboardMonitor.setAsleep(false)
+            updateSamplingCadence()
             sampleOnce()
+            if needsBackfill {
+                wakeRefresh = Task { [weak self] in
+                    do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+                    guard let self, servicesRunning, !servicePolicy.paused else { return }
+                    needsBackfill = false
+                    refreshPowerlogData(includeBatteryBackfill: true)
+                }
+            }
         }
     }
 
     func shutdownServices() async {
+        servicesRunning = false
+        wakeRefresh?.cancel()
         monitorTimer?.invalidate()
         monitorTimer = nil
         powerTimer?.invalidate()
@@ -473,6 +470,7 @@ final class AppState: ObservableObject {
     }
 
     private func applyAccessibilityTrust(_ trusted: Bool) {
+        guard !servicePolicy.paused else { return }
         accessibilityTrusted = trusted
         if isStaging {
             tapActive = trusted
@@ -518,20 +516,17 @@ final class AppState: ObservableObject {
     }
 
     func updateSamplingCadence() {
-        if isDisplayOrSystemAsleep {
+        guard let cadence = servicePolicy.cadence(
+            live: (isSettingsWindowVisible && selectedTab == .performance) || isPopoverVisible,
+            expanded: config.menuBarMode == .expanded,
+            battery: isSettingsWindowVisible && selectedTab == .battery
+        ) else {
             monitorTimer?.invalidate()
             monitorTimer = nil
             monitorInterval = 0
             return
         }
-
-        let needsFast = (isSettingsWindowVisible && selectedTab == .performance)
-            || isPopoverVisible
-        let expandedMenuBar = (config.menuBarMode == .expanded)
-        let viewingBattery = isSettingsWindowVisible && selectedTab == .battery
-        // When no live UI is visible, macOS Powerlog already logs history at zero cost,
-        // so a 5-minute heartbeat keeps memory & wakeups virtually zero.
-        let desired: TimeInterval = needsFast ? 2.0 : (expandedMenuBar ? 5.0 : (viewingBattery ? 10.0 : 300.0))
+        let desired = cadence.seconds
         guard abs(desired - monitorInterval) > 0.1 || monitorTimer == nil else { return }
 
         monitorTimer?.invalidate()
@@ -542,7 +537,7 @@ final class AppState: ObservableObject {
             }
         }
         // Allow macOS timer coalescing to save significant wakeups & energy
-        timer.tolerance = needsFast ? 0.4 : (expandedMenuBar ? 1.0 : (viewingBattery ? 2.0 : 30.0))
+        timer.tolerance = cadence.tolerance
         monitorTimer = timer
     }
 
@@ -575,6 +570,7 @@ final class AppState: ObservableObject {
     }
 
     private func onMonitorTick() {
+        guard !servicePolicy.paused else { return }
         sampleTickCounter += 1
         let needsBattery = isSettingsWindowVisible || isPopoverVisible || (sampleTickCounter % 12 == 0)
         sampleOnce(includeBattery: needsBattery)
@@ -594,6 +590,7 @@ final class AppState: ObservableObject {
     }
 
     func refreshHeavyDashboardData(forcePowerlog: Bool) {
+        guard !servicePolicy.paused else { return }
         refreshTopMemoryProcesses()
         refreshSleepPreventers()
         if forcePowerlog || analytics.appEnergyItems.isEmpty || Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
@@ -626,6 +623,7 @@ final class AppState: ObservableObject {
     }
 
     private func sampleOnce(includeBattery: Bool = true) {
+        guard !servicePolicy.paused else { return }
         let shouldNotifyVisuals = isPopoverVisible || config.menuBarMode == .expanded
         samplerQueue.async { [weak self] in
             guard let self else { return }
@@ -699,6 +697,7 @@ final class AppState: ObservableObject {
     }
 
     func refreshPowerlogData(includeBatteryBackfill: Bool) {
+        guard !servicePolicy.paused else { return }
         lastPowerlogFetch = Date()
         let hours = analytics.energyWindowHours
         samplerQueue.async { [weak self] in
@@ -972,6 +971,7 @@ final class AppState: ObservableObject {
     }
 
     func syncLauncherHotKeys() {
+        guard !servicePolicy.paused else { return }
         // Production uses InputEngine's existing CGEventTap (zero extra listeners).
         // Staging (or when Accessibility is not yet granted) uses zero-polling Carbon RegisterEventHotKey.
         let useCarbonFallback = isStaging || !inputEngine.isTapActive
