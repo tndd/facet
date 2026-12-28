@@ -86,7 +86,7 @@ final class ClipboardMonitor {
 
     /// Reads `NSPasteboard.general.changeCount` (an O(1) integer check) and captures text only if changed.
     func checkNow() {
-        guard enabled else { return }
+        guard enabled && !asleep else { return }
         let pb = NSPasteboard.general
         let current = pb.changeCount
         guard current != lastChangeCount else { return }

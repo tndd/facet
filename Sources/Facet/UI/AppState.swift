@@ -361,8 +361,7 @@ final class AppState: ObservableObject {
             flushConfig()
         case .resume:
             refreshPermissionsAndEngines()
-            if tapActive { inputEngine.resumeTaps() }
-            syncLauncherHotKeys()
+            if isStaging { syncLauncherHotKeys() }
             forceTouchMonitor.resumeFromSleep()
             multitouchDevices = forceTouchMonitor.attachedDeviceCount
             clipboardMonitor.setAsleep(false)
@@ -465,7 +464,7 @@ final class AppState: ObservableObject {
 
     private func refreshPermissionsIfNeeded() {
         let trusted = AXIsProcessTrusted()
-        guard trusted != accessibilityTrusted else { return }
+        guard trusted != accessibilityTrusted || (trusted && !tapActive) else { return }
         applyAccessibilityTrust(trusted)
     }
 
@@ -478,6 +477,7 @@ final class AppState: ObservableObject {
             return
         }
         tapActive = trusted ? inputEngine.start() : false
+        if tapActive { inputEngine.resumeTaps() }
         clipboardMonitor.setHasTapCopyDetector(tapActive)
         syncLauncherHotKeys()
     }

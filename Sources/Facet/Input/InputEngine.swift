@@ -19,6 +19,7 @@ final class InputEngine {
     var onClipboardHotKey: (() -> Void)?
     var onPotentialCopy: (() -> Void)?
 
+    private var suspended = false
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var mouseMoveTap: CFMachPort?
@@ -170,12 +171,14 @@ final class InputEngine {
     }
 
     func suspendTaps() {
+        suspended = true
         setMouseMoveTapEnabled(false)
         if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
         hoverDrag.reset()
     }
 
     func resumeTaps() {
+        suspended = false
         if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
     }
 
@@ -219,6 +222,7 @@ final class InputEngine {
     }
 
     private func handleMouseMovedEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if suspended { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let moveTap = mouseMoveTap, mouseMoveTapEnabled {
                 CGEvent.tapEnable(tap: moveTap, enable: true)
@@ -250,6 +254,7 @@ final class InputEngine {
     // MARK: - Unified Event Dispatch (Runs on Main RunLoop)
 
     private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if suspended { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
