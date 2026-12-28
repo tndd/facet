@@ -55,7 +55,7 @@ final class LauncherKeyHandler {
         viewModel.isCommandHeld = false
     }
 
-    private func handleKeyDown(_ event: NSEvent, in panel: NSPanel) -> NSEvent? {
+    func handleKeyDown(_ event: NSEvent, in panel: NSPanel) -> NSEvent? {
         // In fullscreen TUI mode (vim / less / top / etc.), let TerminalScreenNSView receive every key directly.
         if viewModel.effectiveMode == .terminal && viewModel.terminalSession.isFullscreenTerminalActive {
             return event
@@ -174,6 +174,12 @@ final class LauncherKeyHandler {
                 viewModel.query = ""
             }
             return nil
+
+        case 51: // Delete / Backspace
+            if mods.isEmpty && viewModel.query.isEmpty && !viewModel.terminalSession.isCommandRunning {
+                viewModel.returnToAllMode()
+                return nil
+            }
 
         case 36, 76: // Return / Keypad Enter
             if mods == .shift || mods == .command {
