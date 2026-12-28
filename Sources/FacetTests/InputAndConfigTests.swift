@@ -3,6 +3,23 @@ import CoreGraphics
 import FacetCore
 
 func runInputAndConfigTests() throws {
+    do {
+        var detector = ForcePress()
+        let config = ForceTouchConfig()
+        func press(_ time: Double, _ stage: Int = 2, _ pressure: Double = 0) -> CuratedAction? {
+            detector.press(stage: stage, pressure: pressure, config: config, now: time)
+        }
+        detector.touch(2, config: config, now: 0)
+        check(press(0) == nil, "2本指では発火しない")
+        detector.touch(3, config: config, now: 1)
+        check(press(1) == .startScreenSaver, "第2段階の開始時に発火")
+        check(press(3) == nil, "長押し中は再発火しない")
+        _ = press(4, 0)
+        check(press(5, 1, 0.95) == nil && press(5.15, 1, 0.95) == .startScreenSaver, "強い第1段階の持続")
+        detector.touch(0, config: config, now: 6)
+        detector.touch(3, config: config, now: 6)
+        check(press(6) == nil && press(7) != nil, "押し直しのクールダウン")
+    }
     // 1. EikanaStateMachine tests
     do {
         let sm = EikanaStateMachine()

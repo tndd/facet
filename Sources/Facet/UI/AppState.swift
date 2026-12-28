@@ -168,7 +168,6 @@ final class AppState: ObservableObject {
             self?.refreshDrawerList()
             self?.onStatusVisualsChanged?()
         }
-        self.inputEngine.forceTouchMonitor = self.forceTouchMonitor
         self.forceTouchMonitor.onLiveTelemetry = { [weak self] fingers, stage, pressure in
             guard let self else { return }
             self.trackpad.liveFingers = fingers
@@ -475,12 +474,10 @@ final class AppState: ObservableObject {
         accessibilityTrusted = trusted
         if isStaging {
             tapActive = trusted
-            forceTouchMonitor.setTapDeliversPressure(false)
             clipboardMonitor.setHasTapCopyDetector(false)
             return
         }
         tapActive = trusted ? inputEngine.start() : false
-        forceTouchMonitor.setTapDeliversPressure(tapActive)
         clipboardMonitor.setHasTapCopyDetector(tapActive)
         syncLauncherHotKeys()
     }
