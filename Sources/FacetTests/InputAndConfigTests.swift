@@ -19,6 +19,13 @@ func runInputAndConfigTests() throws {
         detector.touch(0, config: config, now: 6)
         detector.touch(3, config: config, now: 6)
         check(press(6) == nil && press(7) != nil, "押し直しのクールダウン")
+        detector.touch(3, config: config, now: 9)
+        detector.touch(0, config: config, now: 9.01)
+        detector.touch(2, config: config, now: 9.02)
+        check(press(9.03) == nil, "完全に離した後の二本指を前の三本指と混同しない")
+        detector.touch(3, config: config, now: 10)
+        detector.touch(2, config: config, now: 10.05)
+        check(press(10.06) != nil, "押し込み時に一瞬だけ指が浮いても検出")
     }
     do {
         var policy = ServicePolicy()

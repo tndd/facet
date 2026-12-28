@@ -76,6 +76,12 @@ final class ForceTouchMonitor {
         installPressureMonitorsIfNeeded()
     }
 
+    #if DEBUG
+    var pressureSubscriptionsActive: Bool {
+        globalPressureMonitor != nil && localPressureMonitor != nil
+    }
+    #endif
+
     private func installPressureMonitorsIfNeeded() {
         if globalPressureMonitor == nil {
             globalPressureMonitor = NSEvent.addGlobalMonitorForEvents(matching: .pressure) { [weak self] event in

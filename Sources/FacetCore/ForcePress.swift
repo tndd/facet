@@ -1,4 +1,5 @@
 import Foundation
+
 /// 指の本数と筆圧は独立して届く。時刻は同一の単調時計を使う。
 public struct ForcePress {
     public init() {}
@@ -16,6 +17,7 @@ public struct ForcePress {
             lastTargetFingerCountTime = now
         }
         if fingers == 0 {
+            lastTargetFingerCountTime = -100
             currentStage = 0
             currentPressure = 0.0
             stage1HighPressureSince = nil
@@ -27,7 +29,7 @@ public struct ForcePress {
         currentStage = stage
         currentPressure = pressure
         let fingers = activeFingers
-        let recentMatch = (fingers == cfg.fingerCount) || (fingers >= max(2, cfg.fingerCount - 1) && (now - lastTargetFingerCountTime) <= 0.22)
+        let recentMatch = (fingers == cfg.fingerCount) || (fingers == max(2, cfg.fingerCount - 1) && (now - lastTargetFingerCountTime) <= 0.22)
         if stage == 0 {
             armed = true
             stage1HighPressureSince = nil

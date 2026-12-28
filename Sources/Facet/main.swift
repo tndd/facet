@@ -6,6 +6,22 @@ if RecoveryMonitor.runIfRequested() {
 }
 
 #if DEBUG
+if CommandLine.arguments.contains("--check-trackpad") {
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        let monitor = ForceTouchMonitor(config: .init()) { _ in }
+        monitor.start()
+        precondition(monitor.pressureSubscriptionsActive)
+        monitor.pauseForSleep()
+        precondition(!monitor.pressureSubscriptionsActive)
+        monitor.resumeFromSleep()
+        precondition(monitor.pressureSubscriptionsActive)
+        print("筆圧のローカル・グローバル監視を確認。接続台数: \(monitor.attachedDeviceCount)")
+        monitor.stop()
+    }
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--regression-tests") {
     try MainActor.assumeIsolated { try runRegressionTests() }
     exit(0)
