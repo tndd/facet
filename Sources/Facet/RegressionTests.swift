@@ -5,6 +5,9 @@ import FacetCore
 /// 本番の設定・履歴を使わず、アプリ層の非同期処理を実際のファイルで検証する。
 @MainActor
 func runRegressionTests() throws {
+    for symbol in ["+", "=", "＋", "＝"] { precondition(BoardZoom.step(symbol) == 5) }
+    for symbol in ["-", "−", "－"] { precondition(BoardZoom.step(symbol) == -5) }
+    precondition(BoardZoom.step("f") == nil && BoardZoom.percent(1.15) == 115)
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: true)

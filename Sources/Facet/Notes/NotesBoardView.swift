@@ -66,7 +66,7 @@ struct NotesBoardView: View {
     @State private var composerCommitTrigger: Int = 0
 
     @State private var scaleFeedback: Int?
-    @State private var editorSession: NoteEditorSession?
+    @State private var editing = BoardEditing()
     @State private var rootAnchorBox = NoteViewAnchorBox()
     @State private var showLabelsEditorSheet: Bool = false
     @State private var showEmptyTrashConfirm: Bool = false
@@ -161,7 +161,7 @@ struct NotesBoardView: View {
                 }
             }
 
-            if let session = editorSession, let note = store.note(id: session.noteID) {
+            if let session = editing.session, let note = store.note(id: session.noteID) {
                 NoteEditorZoomOverlayView(
                     note: note,
                     sourceFrame: session.sourceFrame,
@@ -173,7 +173,7 @@ struct NotesBoardView: View {
                         scope = .label(label)
                     },
                     onDismissComplete: {
-                        editorSession = nil
+                        editing.close()
                     }
                 )
                 .id(session.noteID)
@@ -197,7 +197,7 @@ struct NotesBoardView: View {
             }
         }
         .onChange(of: commandBus.detailUIScale) { _, scale in
-            scaleFeedback = Int((scale * 100).rounded())
+            scaleFeedback = BoardZoom.percent(scale)
         }
         .background(NoteViewAnchorReporter(box: rootAnchorBox, isFlippedRoot: true))
         .ignoresSafeArea(.container, edges: .top)
@@ -210,24 +210,25 @@ struct NotesBoardView: View {
                 handleEscape()
             }
         }
+        .onDisappear { commandBus.onEscape = nil }
         .onChange(of: scope) { _, newScope in
             if case .color = newScope {
                 selectedColorFilter = nil
             }
         }
         .onChange(of: commandBus.focusSearchTrigger) { _, _ in
-            guard editorSession == nil else { return }
+            guard editing.session == nil else { return }
             isSearchFocused = true
         }
         .onChange(of: commandBus.focusComposerTrigger) { _, _ in
-            guard editorSession == nil else { return }
+            guard editing.session == nil else { return }
             if !canShowComposer {
                 scope = .notes
             }
             composerFocusTrigger &+= 1
         }
         .onChange(of: commandBus.toggleSidebarTrigger) { _, _ in
-            guard editorSession == nil else { return }
+            guard editing.session == nil else { return }
             withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                 isSidebarVisible.toggle()
             }
@@ -265,11 +266,11 @@ struct NotesBoardView: View {
     }
 
     private func handleEscape() -> Bool {
-        if editorSession != nil {
+        if editing.session != nil {
             if let closeOverlay = commandBus.onRequestCloseEditor {
                 closeOverlay()
             } else {
-                editorSession = nil
+                editing.close()
             }
             return true
         }
@@ -293,12 +294,7 @@ struct NotesBoardView: View {
         guard !note.isTrashed else { return }
         composerCommitTrigger &+= 1
         isSearchFocused = false
-        let sourceRect = anchor.frame(in: rootAnchorBox)
-        editorSession = NoteEditorSession(
-            noteID: note.id,
-            sourceFrame: sourceRect,
-            anchor: anchor
-        )
+        editing.open(note, anchor: anchor, root: rootAnchorBox)
     }
 
     // MARK: - Main Board Canvas
@@ -334,7 +330,6 @@ struct NotesBoardView: View {
                     if !partitioned.pinned.isEmpty {
                         notesSection(
                             title: "ピン留め",
-                            count: partitioned.pinned.count,
                             items: partitioned.pinned
                         )
                     }
@@ -343,7 +338,6 @@ struct NotesBoardView: View {
                         let header: String? = (!partitioned.pinned.isEmpty) ? "その他" : nil
                         notesSection(
                             title: header,
-                            count: partitioned.others.count,
                             items: partitioned.others
                         )
                     }
@@ -351,7 +345,6 @@ struct NotesBoardView: View {
                     if !partitioned.archived.isEmpty {
                         notesSection(
                             title: "アーカイブ済み",
-                            count: partitioned.archived.count,
                             items: partitioned.archived
                         )
                     }
@@ -414,58 +407,9 @@ struct NotesBoardView: View {
 
     // MARK: - Notes Sections (True Dynamic-Height Masonry or List)
 
-    private func notesSection(title: String?, count: Int, items: [NoteItem]) -> some View {
-        VStack(alignment: .leading, spacing: nscaled(10, by: s)) {
-            if let title {
-                HStack(spacing: nscaled(6, by: s)) {
-                    Text(title)
-                        .font(.system(size: nfont(11, by: fs), weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .tracking(0.6)
-                    Text("\(count)")
-                        .font(.system(size: nfont(10.5, by: fs), weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.leading, nscaled(4, by: s))
-            }
-
-            let labels = store.allLabels
-            MasonryLayout(
-                minColumnWidth: nscaled(228, by: s),
-                maxColumns: 4,
-                spacing: nscaled(14, by: s),
-                forcedColumns: layoutMode == .list ? 1 : nil
-            ) {
-                ForEach(items) { note in
-                    NoteCardView(
-                        note: note,
-                        availableLabels: labels,
-                        isListLayout: layoutMode == .list,
-                        isHiddenForHeroTransition: editorSession?.noteID == note.id,
-                        actions: NoteCardActions(
-                            onOpen: { anchor in
-                                openNoteEditor(note: note, anchor: anchor)
-                            },
-                            onTogglePin: { store.togglePin(id: note.id) },
-                            onToggleFloat: { store.toggleFloating(id: note.id) },
-                            onToggleArchive: { store.toggleArchive(id: note.id) },
-                            onSelectColor: { color in store.setColor(id: note.id, color: color) },
-                            onToggleLabel: { label in store.toggleLabel(label, on: note.id) },
-                            onCreateAndAddLabel: { newLabel in store.addLabel(newLabel, to: note.id) },
-                            onRemoveLabel: { label in store.removeLabel(label, from: note.id) },
-                            onTapLabel: { label in scope = .label(label) },
-                            onDuplicate: { store.duplicateNote(id: note.id) },
-                            onMoveToTrash: { store.moveToTrash(id: note.id) },
-                            onRestoreFromTrash: { store.restoreFromTrash(id: note.id) },
-                            onDeletePermanently: { store.deletePermanently(id: note.id) }
-                        )
-                    )
-                }
-            }
-        }
-        .frame(maxWidth: layoutMode == .list ? nscaled(600, by: s) : .infinity, alignment: .leading)
-        .frame(maxWidth: .infinity)
+    private func notesSection(title: String?, items: [NoteItem]) -> some View {
+        NotesSection(store: store, layoutMode: layoutMode, editorID: editing.session?.noteID,
+            title: title, items: items, open: openNoteEditor, selectLabel: { scope = .label($0) })
     }
 
     // MARK: - Empty State
@@ -587,7 +531,85 @@ struct NotesBoardView: View {
     }
 }
 
+private struct NotesSection: View {
+    @ObservedObject var store: NoteStore
+    let layoutMode: NotesBoardLayoutMode
+    let editorID: UUID?
+    let title: String?
+    let items: [NoteItem]
+    let open: (NoteItem, NoteViewAnchorBox) -> Void
+    let selectLabel: (String) -> Void
+    @Environment(\.notesUIScale) private var s
+    @Environment(\.notesFontScale) private var fs
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: nscaled(10, by: s)) {
+            if let title {
+                HStack(spacing: nscaled(6, by: s)) {
+                    Text(title)
+                        .font(.system(size: nfont(11, by: fs), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .tracking(0.6)
+                    Text("\(items.count)")
+                        .font(.system(size: nfont(10.5, by: fs), weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.leading, nscaled(4, by: s))
+            }
+
+            let labels = store.allLabels
+            MasonryLayout(
+                minColumnWidth: nscaled(228, by: s),
+                maxColumns: 4,
+                spacing: nscaled(14, by: s),
+                forcedColumns: layoutMode == .list ? 1 : nil
+            ) {
+                ForEach(items) { note in
+                    NoteCardView(
+                        note: note,
+                        availableLabels: labels,
+                        isListLayout: layoutMode == .list,
+                        isHiddenForHeroTransition: editorID == note.id,
+                        actions: NoteCardActions(
+                            onOpen: { anchor in
+                                open(note, anchor)
+                            },
+                            onTogglePin: { store.togglePin(id: note.id) },
+                            onToggleFloat: { store.toggleFloating(id: note.id) },
+                            onToggleArchive: { store.toggleArchive(id: note.id) },
+                            onSelectColor: { color in store.setColor(id: note.id, color: color) },
+                            onToggleLabel: { label in store.toggleLabel(label, on: note.id) },
+                            onCreateAndAddLabel: { newLabel in store.addLabel(newLabel, to: note.id) },
+                            onRemoveLabel: { label in store.removeLabel(label, from: note.id) },
+                            onTapLabel: { label in selectLabel(label) },
+                            onDuplicate: { store.duplicateNote(id: note.id) },
+                            onMoveToTrash: { store.moveToTrash(id: note.id) },
+                            onRestoreFromTrash: { store.restoreFromTrash(id: note.id) },
+                            onDeletePermanently: { store.deletePermanently(id: note.id) }
+                        )
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: layoutMode == .list ? nscaled(600, by: s) : .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
+    }
+
+}
+
 // MARK: - Isolated GPU-Accelerated Card Zoom Editor Overlay
+
+private struct BoardEditing {
+    private(set) var session: NoteEditorSession?
+
+    @MainActor
+    mutating func open(_ note: NoteItem, anchor: NoteViewAnchorBox, root: NoteViewAnchorBox) {
+        session = NoteEditorSession(noteID: note.id, sourceFrame: anchor.frame(in: root), anchor: anchor)
+    }
+
+    mutating func close() { session = nil }
+}
 
 private struct NoteEditorSession: Equatable {
     let noteID: UUID

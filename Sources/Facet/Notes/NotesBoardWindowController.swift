@@ -17,15 +17,9 @@ private final class NotesBoardWindow: NSWindow {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if (mods == .command || mods == [.command, .shift]), attachedSheet == nil {
             // Shift の位置が異なる JIS / US とテンキーのいずれでも、実際の記号で判定する。
-            switch event.charactersIgnoringModifiers {
-            case "+", "=", "＋", "＝":
-                onScaleStep?(NotesConfig.detailUIScaleStepPercent)
+            if let step = BoardZoom.step(event.charactersIgnoringModifiers) {
+                onScaleStep?(step)
                 return true
-            case "-", "−", "－":
-                onScaleStep?(-NotesConfig.detailUIScaleStepPercent)
-                return true
-            default:
-                break
             }
         }
         if mods == .command {
@@ -185,4 +179,16 @@ final class NotesBoardWindowController {
         self.window = win
         return win
     }
+}
+
+enum BoardZoom {
+    static func step(_ symbol: String?) -> Int? {
+        switch symbol {
+        case "+", "=", "＋", "＝": return NotesConfig.detailUIScaleStepPercent
+        case "-", "−", "－": return -NotesConfig.detailUIScaleStepPercent
+        default: return nil
+        }
+    }
+
+    static func percent(_ scale: Double) -> Int { Int((scale * 100).rounded()) }
 }
