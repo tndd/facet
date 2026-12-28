@@ -10,6 +10,7 @@ struct IndexedApp: Identifiable, Sendable {
     let subtitle: String
     let kind: Kind
     let keywords: [String]
+    var origin = "アプリ索引"
 
     enum Kind: Sendable {
         case application
@@ -28,6 +29,11 @@ struct IndexedApp: Identifiable, Sendable {
 /// Uses a one-time shallow scan + kernel kqueue (O_EVTONLY) watchers on /Applications & ~/Applications
 /// so idle CPU usage and timer wakeups are literally 0.
 final class AppIndexService {
+    private let roots: [String]
+    init(roots: [String] = LauncherAppDiscovery.roots) {
+        self.roots = roots
+    }
+
     private let lock = NSLock()
     private var items: [IndexedApp] = []
     private var includeSystemSettings: Bool = true
@@ -52,7 +58,6 @@ final class AppIndexService {
         scanQueue.async { [weak self] in
             guard let self else { return }
             self.includeSystemSettings = includeSystemSettings
-            self.setupDirectoryWatchersOnQueue()
             self.scheduleRescanOnQueue(delay: 0)
         }
     }
@@ -96,9 +101,9 @@ final class AppIndexService {
     // MARK: - kqueue Directory Watchers (0% idle CPU)
 
     private func setupDirectoryWatchersOnQueue() {
-        guard watchers.isEmpty else { return }
-        let userApps = (NSHomeDirectory() as NSString).appendingPathComponent("Applications")
-        let watchedDirs = ["/Applications", userApps]
+        watchers.forEach { $0.cancel() }
+        watchers.removeAll()
+        let watchedDirs = LauncherAppDiscovery.watchDirectories(in: roots)
 
         for dir in watchedDirs {
             let fd = open(dir, O_EVTONLY)
@@ -124,7 +129,8 @@ final class AppIndexService {
         let includeSettings = includeSystemSettings
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let scanned = Self.scanAll(includeSystemSettings: includeSettings)
+            self.setupDirectoryWatchersOnQueue()
+            let scanned = self.scanAll(includeSystemSettings: includeSettings)
             self.lock.lock()
             self.items = scanned
             self.lock.unlock()
@@ -143,7 +149,7 @@ final class AppIndexService {
 
     // MARK: - Shallow Native Scan (~25-75ms off main thread)
 
-    private static func scanAll(includeSystemSettings: Bool) -> [IndexedApp] {
+    private func scanAll(includeSystemSettings: Bool) -> [IndexedApp] {
         let fm = FileManager.default
         var results: [IndexedApp] = []
         var seenPaths = Set<String>()
@@ -176,12 +182,12 @@ final class AppIndexService {
             appendApp(at: finderURL)
         }
 
-        for url in LauncherAppDiscovery.applications() {
+        for url in LauncherAppDiscovery.applications(in: roots) {
             appendApp(at: url)
         }
 
         if includeSystemSettings {
-            results.append(contentsOf: scanSystemSettingsPanes())
+            results.append(contentsOf: Self.scanSystemSettingsPanes())
         }
 
         results.sort { $0.localizedName.localizedCaseInsensitiveCompare($1.localizedName) == .orderedAscending }

@@ -7,9 +7,10 @@ struct SpotlightFileHit: Identifiable, Sendable {
     let name: String
     let path: String
     let parentDisplayPath: String
-    let isDirectory: Bool
+    var isDirectory: Bool
     let isApplication: Bool
     let lastUsedDate: Date?
+    var origin = "Spotlight"
 }
 
 /// Low-latency, zero-background-cost Spotlight search using CoreServices MDQuery.
@@ -102,6 +103,14 @@ final class SpotlightFileSearch {
         for q in running {
             MDQueryStop(q)
         }
+    }
+
+    func invalidate(path: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        discoveredAppsByPath.removeValue(forKey: path)
+        recentCache.removeAll()
+        recentAppQueryCache.removeAll()
     }
 
     func cancelAll() {
@@ -537,6 +546,7 @@ final class SpotlightFileSearch {
             let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
             guard let rawPath = MDItemCopyAttribute(item, kMDItemPath) as? String,
                   rawPath.lowercased().hasSuffix(".app"), fm.fileExists(atPath: rawPath) else { continue }
+            if SpotlightQueryHelper.isExcludedSpotlightPath(rawPath) { continue }
             let url = LauncherAppDiscovery.resolvedApplication(URL(fileURLWithPath: rawPath))
             let path = url.path
             if SpotlightQueryHelper.isExcludedSpotlightPath(path) { continue }
@@ -555,7 +565,7 @@ final class SpotlightFileSearch {
                     path: path,
                     subtitle: displayDir,
                     kind: .application,
-                    keywords: []
+                    keywords: [], origin: "Spotlight"
                 )
             )
         }

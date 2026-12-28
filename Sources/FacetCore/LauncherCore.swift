@@ -605,12 +605,16 @@ public enum LauncherPathUtilities {
         guard limit > 0 else { return [] }
         var result: [S.Element] = []
         for item in ranked {
-            if let path = path(item), !FileManager.default.fileExists(atPath: path) { continue }
+            if let path = path(item), !isAvailable(path) { continue }
             result.append(item)
             if result.count == limit { break }
         }
         return result
     }
+    public static func isAvailable(_ path: String) -> Bool {
+        !SpotlightQueryHelper.isExcludedSpotlightPath(path) && FileManager.default.fileExists(atPath: path)
+    }
+
     public static func abbreviatePath(_ path: String, homeDirectory: String = NSHomeDirectory()) -> String {
         if path == homeDirectory { return "~" }
         if path.hasPrefix(homeDirectory + "/") {
@@ -748,7 +752,8 @@ public enum SpotlightQueryHelper {
 
     /// Paths that should never appear in Spotlight results (files inside `.app` bundles and Trash).
     public static func isExcludedSpotlightPath(_ path: String) -> Bool {
-        path.contains(".app/") || path.contains("/.Trash/")
+        let lower = path.lowercased()
+        return lower.contains(".app/") || lower.contains("/.trash/") || lower.contains("/.trashes/")
     }
 
     /// Returns a negative ranking penalty for noisy build/cache/archive paths instead of hiding them completely.

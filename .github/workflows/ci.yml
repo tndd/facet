@@ -19,4 +19,6 @@ jobs:
       - name: Build
         run: swift build -Xswiftc -gnone
       - name: Run FacetTests
-        run: .build/debug/FacetTests
+        run: |
+          .build/debug/FacetTests
+          .build/debug/Facet --regression-tests
