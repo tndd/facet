@@ -202,7 +202,12 @@ extension PowerlogReader {
                 startPercent: startPct,
                 endPercent: endPct,
                 totalEnergyJoules: stretchEnergy,
-                topCulprits: stretchCulprits
+                topCulprits: stretchCulprits,
+                sustainedDrop: DrainEvidence.sustained(sortedBattery.compactMap { sample in
+                    guard let startSample, let endSample, sample.ts >= startSample.ts,
+                          sample.ts <= endSample.ts, !sample.charging else { return nil }
+                    return (sample.ts, Double(sample.level))
+                })
             ))
             totalIdleSeconds += (effectiveEnd - rawS)
             totalIdleEnergy += stretchEnergy

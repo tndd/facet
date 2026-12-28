@@ -10,6 +10,14 @@ func runMonitorAndPowerTests() {
         check(report.windowHours == 24 && report.totalIdleHours == 24 && report.worstStretch?.drainPercent == 5,
               "選択期間と固定24時間の分離")
     }
+    func shortSleep(_ samples: [(Double, Int, Bool)]) -> IdleStretch? {
+        PowerlogReader.analyzeIdleStretches(screenOffIntervals: [(0, 1800)], batteryPoints: samples,
+            coalitionRows: [], windowHours: 24) { ($0, nil) }.worstStretch
+    }
+    check(shortSleep([(0, 80, false), (1800, 79, false)])?.uncertainDrop == true, "整数丸めを保留")
+    check(shortSleep([(0, 80, false), (900, 80, false), (1800, 76, false)])?.isAnomalous == false, "単発の補正を保留")
+    check(shortSleep([(0, 80, false)])?.drainPercent == nil, "欠測を補完しない")
+    check(shortSleep([(0, 80, false), (900, 78, false), (1800, 76, false)])?.isAnomalous == true, "継続する高消費を検出")
     // 5. MonitorCore live sampling + CPU math + Powerlog / Sleep Summary
     do {
         let c1 = CPUCounter(active: 100, idle: 300)

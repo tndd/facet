@@ -46,7 +46,8 @@ struct BatteryKPIStripView: View {
     private var sleepDrainKPI: (value: String, badge: String?, badgeColor: Color, detail: String) {
         if let worst = idleReport.worstStretch, let drain = worst.drainPercent, let rate = worst.drainPerHour {
             let rating: (label: String, color: Color) = {
-                if worst.isAnomalous || rate > 1.2 { return ("やや高め", .orange) }
+                if worst.isAnomalous { return ("やや高め", .orange) }
+                if worst.uncertainDrop { return ("判定保留", .secondary) }
                 if rate <= 0.5 { return ("良好", .green) }
                 return ("標準", .blue)
             }()
@@ -59,7 +60,7 @@ struct BatteryKPIStripView: View {
             )
         }
         if let pct = summary.sleepDrainPercent {
-            let badgeColor: Color = summary.sleepRatingLabel == "良好"
+            let badgeColor: Color = summary.sleepRatingLabel == "判定保留" ? .secondary : summary.sleepRatingLabel == "良好"
                 ? .green
                 : (summary.sleepRatingLabel == "標準" ? .blue : .orange)
             let detail: String
