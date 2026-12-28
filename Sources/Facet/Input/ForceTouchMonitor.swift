@@ -2,7 +2,8 @@ import AppKit
 import CMultitouch
 import FacetCore
 
-/// CGEventTap の作成成功は筆圧の受信を保証しない。筆圧は常に AppKit で受け取る。
+/// macOS 15 の実機では NSEvent の pressure (34) は Quartz の gesture (29) で届く。
+/// キーボード監視とは別に、フォースタッチ有効時だけ受動的に購読する。
 final class ForceTouchMonitor {
     private let lock = NSLock()
     private var config: ForceTouchConfig
@@ -11,6 +12,9 @@ final class ForceTouchMonitor {
     private var detector = ForcePress()
     private var running = false
     private var asleep = false
+    private var pressureTap: CFMachPort?
+    private var pressureSource: CFRunLoopSource?
+    static let gestureType: UInt32 = 29
     private var globalPressureMonitor: Any?
     private var localPressureMonitor: Any?
     private(set) var attachedDeviceCount: Int32 = 0
@@ -78,11 +82,46 @@ final class ForceTouchMonitor {
 
     #if DEBUG
     var pressureSubscriptionsActive: Bool {
-        globalPressureMonitor != nil && localPressureMonitor != nil
+        if let pressureTap { return CGEvent.tapIsEnabled(tap: pressureTap) }
+        return globalPressureMonitor != nil && localPressureMonitor != nil
     }
     #endif
 
+    var usesGestureTap: Bool { pressureTap != nil }
+
+    /// スクロールなども同じ番号なので、候補外では AppKit への変換を省く。
+    private var needsPressure: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveTelemetryActive || detector.activeFingers >= max(1, config.fingerCount - 1)
+    }
+
     private func installPressureMonitorsIfNeeded() {
+        guard pressureTap == nil else { return }
+        let callback: CGEventTapCallBack = { _, type, event, context in
+            guard let context else { return Unmanaged.passUnretained(event) }
+            let monitor = Unmanaged<ForceTouchMonitor>.fromOpaque(context).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = monitor.pressureTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            } else if type.rawValue == ForceTouchMonitor.gestureType, monitor.needsPressure,
+                      let pressure = NSEvent(cgEvent: event), pressure.type == .pressure {
+                monitor.handlePressureEvent(stage: pressure.stage, pressure: Double(pressure.pressure))
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            eventsOfInterest: CGEventMask(1) << Self.gestureType,
+            callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) {
+            pressureTap = tap
+            pressureSource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            return
+        }
+
+        // 入力監視権限がない場合にも自アプリ内での入力を維持する。
         if globalPressureMonitor == nil {
             globalPressureMonitor = NSEvent.addGlobalMonitorForEvents(matching: .pressure) { [weak self] event in
                 _ = self?.handlePressureEvent(stage: event.stage, pressure: Double(event.pressure))
@@ -97,6 +136,14 @@ final class ForceTouchMonitor {
     }
 
     private func removePressureMonitors() {
+        if let tap = pressureTap {
+            CFMachPortInvalidate(tap)
+            pressureTap = nil
+        }
+        if let source = pressureSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            pressureSource = nil
+        }
         if let globalPressureMonitor {
             NSEvent.removeMonitor(globalPressureMonitor)
             self.globalPressureMonitor = nil

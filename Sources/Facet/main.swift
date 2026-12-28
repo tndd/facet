@@ -16,7 +16,7 @@ if CommandLine.arguments.contains("--check-trackpad") {
         precondition(!monitor.pressureSubscriptionsActive)
         monitor.resumeFromSleep()
         precondition(monitor.pressureSubscriptionsActive)
-        print("筆圧のローカル・グローバル監視を確認。接続台数: \(monitor.attachedDeviceCount)")
+        print("筆圧監視の再開を確認。Quartz 経由: \(monitor.usesGestureTap) 接続台数: \(monitor.attachedDeviceCount)")
         monitor.stop()
     }
     exit(0)
