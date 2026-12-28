@@ -25,8 +25,7 @@ struct KeysTriggersPane: View {
                                 .foregroundStyle(rule.enabled ? .primary : .secondary)
                             if let sub = actionSubtitle(rule.action) {
                                 Text(sub)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .settingsCaption()
                             }
                         }
 
@@ -46,7 +45,7 @@ struct KeysTriggersPane: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, SettingsStyle.rowInset)
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
                         editingRuleID = rule.id

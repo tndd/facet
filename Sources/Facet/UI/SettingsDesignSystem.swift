@@ -711,3 +711,13 @@ struct InlineAlertCard: View {
         .padding(.vertical, 4)
     }
 }
+
+enum SettingsStyle {
+    static let rowInset: CGFloat = 2
+}
+
+extension View {
+    func settingsCaption() -> some View {
+        font(.system(size: 11)).foregroundStyle(.secondary)
+    }
+}

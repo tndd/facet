@@ -22,8 +22,7 @@ struct LauncherSettingsPane: View {
                         Text("クイックランチャー")
                             .font(.system(size: 13.5, weight: .semibold))
                         Text("アプリ起動・Spotlight ファイル検索・クリップボード履歴を省電力に統合")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
 
                     Spacer()
@@ -41,8 +40,7 @@ struct LauncherSettingsPane: View {
                         Text("クリップボード履歴をプレビュー")
                             .font(.system(size: 13))
                         Text("現在の蓄積数：\(state.clipboardHistoryCount) 件")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Button("クリップボードを開く") {
@@ -55,8 +53,7 @@ struct LauncherSettingsPane: View {
                         Text("クイックターミナルをプレビュー")
                             .font(.system(size: 13))
                         Text("t + Space で変形する使い捨て Warp 風ターミナル")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Button("ターミナルを開く") {
@@ -86,8 +83,7 @@ struct LauncherSettingsPane: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.orange)
                         Text("\(state.config.launcher.hotkey.label) は \(state.launcherHotkeyConflicts.joined(separator: "・")) のショートカットと競合しています。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                 }
 
@@ -258,8 +254,7 @@ struct LauncherSettingsPane: View {
                         Text("履歴をすべて消去")
                             .font(.system(size: 13))
                         Text("パスワード管理アプリの秘匿項目は自動で記録対象から除外されます")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Button("消去…", role: .destructive) {
