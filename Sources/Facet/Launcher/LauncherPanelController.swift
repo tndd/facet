@@ -29,7 +29,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private let actions: SystemActions
     private let getConfig: () -> LauncherConfig
     private let onOpenFacetSettings: () -> Void
-    private let onSaveQuickNote: (String, NoteColor) -> Void
+    private let onSaveQuickNote: (String, NoteColor) -> Bool
     private let onOpenNotesBoard: () -> Void
 
     private let inputSourceSwitcher = InputSourceSwitcher()
@@ -54,7 +54,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         actions: SystemActions,
         getConfig: @escaping () -> LauncherConfig,
         onOpenFacetSettings: @escaping () -> Void,
-        onSaveQuickNote: @escaping (String, NoteColor) -> Void = { _, _ in },
+        onSaveQuickNote: @escaping (String, NoteColor) -> Bool = { _, _ in false },
         onOpenNotesBoard: @escaping () -> Void = {}
     ) {
         self.viewModel = viewModel

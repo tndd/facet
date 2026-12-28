@@ -6,7 +6,7 @@ import FacetCore
 final class LauncherKeyHandler {
     private let viewModel: LauncherViewModel
     private let onHide: () -> Void
-    private let onSaveQuickNote: (String, NoteColor) -> Void
+    private let onSaveQuickNote: (String, NoteColor) -> Bool
 
     private var keyMonitor: Any?
     private var flagsMonitor: Any?
@@ -14,7 +14,7 @@ final class LauncherKeyHandler {
     init(
         viewModel: LauncherViewModel,
         onHide: @escaping () -> Void,
-        onSaveQuickNote: @escaping (String, NoteColor) -> Void
+        onSaveQuickNote: @escaping (String, NoteColor) -> Bool
     ) {
         self.viewModel = viewModel
         self.onHide = onHide
@@ -115,7 +115,7 @@ final class LauncherKeyHandler {
                 } else if mods.isEmpty {
                     let body = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !body.isEmpty {
-                        onSaveQuickNote(body, viewModel.quickNoteColor)
+                        guard onSaveQuickNote(body, viewModel.quickNoteColor) else { NSSound.beep(); return nil }
                     }
                     onHide()
                     return nil

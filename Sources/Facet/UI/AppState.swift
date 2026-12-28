@@ -197,14 +197,16 @@ final class AppState: ObservableObject {
             getConfig: { [weak self] in self?.config.launcher ?? LauncherConfig() },
             onOpenFacetSettings: { [weak self] in self?.onRequestOpenSettings?(.launcher) },
             onSaveQuickNote: { [weak self] rawBody, color in
+                guard let self, !self.noteStore.readBlocked else { return false }
                 let parsed = NoteTagParser.parseQuickNote(rawBody)
-                self?.noteStore.createNote(
+                self.noteStore.createNote(
                     title: "",
                     body: parsed.body,
                     color: color,
                     labels: parsed.tags,
                     isFloating: false
                 )
+                return true
             },
             onOpenNotesBoard: { [weak self] in self?.openNotesBoard() }
         )

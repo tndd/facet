@@ -111,6 +111,18 @@ struct NotesBoardView: View {
         ZStack(alignment: .topLeading) {
             ZStack(alignment: .bottomLeading) {
                 VStack(spacing: 0) {
+                    if store.readBlocked || store.saveFailed || store.recovered {
+                        HStack {
+                            Text(store.readBlocked ? "メモを読み込めません。原本を保護中です。" :
+                                (store.saveFailed ? "メモを保存できません。変更は未保存です。" : "前回の保存内容から復旧しました。"))
+                            Spacer()
+                            if store.readBlocked || store.saveFailed {
+                                Button("再試行") { store.retry() }
+                            }
+                        }
+                        .padding(10)
+                        .background(.orange.opacity(0.15))
+                    }
                     NotesBoardTopBar(
                         scope: scope,
                         isSidebarVisible: $isSidebarVisible,
@@ -119,7 +131,7 @@ struct NotesBoardView: View {
                         layoutModeRaw: $layoutModeRaw,
                         searchFocused: $isSearchFocused
                     )
-
+                    .disabled(store.readBlocked)
                     Divider().opacity(colorScheme == .dark ? 0.28 : 0.55)
 
                     HStack(spacing: 0) {
@@ -137,6 +149,7 @@ struct NotesBoardView: View {
 
                         boardCanvas(partitioned: partitioned)
                     }
+                    .disabled(store.readBlocked)
                 }
                 .background(NoteColor.boardCanvasBackground(for: colorScheme))
 
