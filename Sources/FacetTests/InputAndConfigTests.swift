@@ -27,9 +27,10 @@ func runInputAndConfigTests() throws {
         check(policy.handle(.screenOn) == .resume && policy.handle(.screenOn) == .unchanged, "一度だけ再開")
         check(policy.handle(.sleeping) == .pause && policy.handle(.screenOn) == .unchanged && policy.handle(.awake) == .resume, "通知順序の逆転")
         check(policy.cadence(live: false, expanded: false, battery: false)?.seconds == 300, "待機中は5分間隔")
-        var config = AppConfig()
+        let before = AppConfig()
+        var config = before
         config.launcher.maxVisibleResults += 1
-        let diff = ConfigChanges(AppConfig(), config)
+        let diff = ConfigChanges(before, config)
         check(diff.launcher && !diff.input && !diff.forceTouch, "表示件数変更では入力監視を再構築しない")
     }
 
