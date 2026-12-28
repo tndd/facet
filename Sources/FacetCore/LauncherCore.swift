@@ -294,6 +294,8 @@ public final class FrecencyStore {
     private var latches: [QueryLatchEntry] = []
     private let fileURL: URL?
     private var dirty = false
+    public private(set) var persistenceFailed = false
+    private var readBlocked = false
 
     public init(url: URL? = nil) {
         self.fileURL = url
@@ -424,12 +426,26 @@ public final class FrecencyStore {
 
     public func flush() {
         guard dirty, let fileURL else { return }
-        dirty = false
-        AtomicJSONStore.write(PersistedRankingState(records: records, latches: latches), to: fileURL)
+        guard !readBlocked else { return }
+        do {
+            try AtomicJSONStore.write(PersistedRankingState(records: records, latches: latches), to: fileURL)
+            dirty = false
+            persistenceFailed = false
+        } catch {
+            persistenceFailed = true
+            NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
+        }
     }
 
     private func load() {
-        guard let fileURL, let data = try? Data(contentsOf: fileURL) else {
+        guard let fileURL else { return }
+        let data: Data
+        do {
+            guard let value = try AtomicJSONStore.read(fileURL) else { return }
+            data = value
+        } catch {
+            readBlocked = true
+            persistenceFailed = true
             return
         }
         if let state = try? JSONDecoder().decode(PersistedRankingState.self, from: data) {
@@ -441,6 +457,9 @@ public final class FrecencyStore {
         if let legacy = try? JSONDecoder().decode([String: FrecencyRecord].self, from: data) {
             records = legacy
             latches = []
+        } else {
+            readBlocked = true
+            persistenceFailed = true
         }
     }
 }
@@ -502,6 +521,8 @@ public final class ClipboardHistoryStore {
 
     private let fileURL: URL?
     private var dirty = false
+    public private(set) var persistenceFailed = false
+    private var readBlocked = false
 
     public init(maxItems: Int = 50, url: URL? = nil) {
         self.maxItems = max(10, min(200, maxItems))
@@ -562,8 +583,15 @@ public final class ClipboardHistoryStore {
 
     public func flush() {
         guard dirty, let fileURL else { return }
-        dirty = false
-        AtomicJSONStore.write(entries, to: fileURL)
+        guard !readBlocked else { return }
+        do {
+            try AtomicJSONStore.write(entries, to: fileURL)
+            dirty = false
+            persistenceFailed = false
+        } catch {
+            persistenceFailed = true
+            NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
+        }
     }
 
     private func trimIfNeeded() {
@@ -573,27 +601,27 @@ public final class ClipboardHistoryStore {
     }
 
     private func load() {
-        guard let fileURL,
-              let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([ClipboardEntry].self, from: data) else {
-            return
+        guard let fileURL else { return }
+        do {
+            guard let data = try AtomicJSONStore.read(fileURL) else { return }
+            let decoded = try JSONDecoder().decode([ClipboardEntry].self, from: data)
+            entries = Array(decoded.prefix(maxItems))
+        } catch {
+            readBlocked = true
+            persistenceFailed = true
         }
-        entries = Array(decoded.prefix(maxItems))
     }
 }
 
-// MARK: - Shared Launcher Path, Spotlight Query & Atomic Persistence Helpers
-
 public enum AtomicJSONStore {
-    public static func write<T: Encodable>(_ value: T, to fileURL: URL, encoder: JSONEncoder = JSONEncoder()) {
-        do {
-            let dir = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try encoder.encode(value)
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            // Non-fatal persistence error
-        }
+    public static func read(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    public static func write<T: Encodable>(_ value: T, to fileURL: URL, encoder: JSONEncoder = JSONEncoder()) throws {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode(value).write(to: fileURL, options: .atomic)
     }
 }
 

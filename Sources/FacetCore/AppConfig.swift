@@ -491,16 +491,29 @@ public enum ConfigStore {
     private static let key = "facet.appConfig.v1"
 
     public static func load(from defaults: UserDefaults = .standard) -> AppConfig {
-        guard let data = defaults.data(forKey: key),
-              let decoded = try? JSONDecoder().decode(AppConfig.self, from: data) else {
+        guard defaults.object(forKey: key) != nil else { return AppConfig() }
+        do {
+            guard let data = defaults.data(forKey: key) else { throw CocoaError(.fileReadCorruptFile) }
+            return try JSONDecoder().decode(AppConfig.self, from: data)
+        } catch {
+            NSLog("設定を読み込めません。既存データを保持します")
             return AppConfig()
         }
-        return decoded
     }
 
-    public static func save(_ config: AppConfig, to defaults: UserDefaults = .standard) {
-        if let data = try? JSONEncoder().encode(config) {
+    @discardableResult
+    public static func save(_ config: AppConfig, to defaults: UserDefaults = .standard) -> Bool {
+        do {
+            if defaults.object(forKey: key) != nil {
+                guard let old = defaults.data(forKey: key) else { throw CocoaError(.fileReadCorruptFile) }
+                _ = try JSONDecoder().decode(AppConfig.self, from: old)
+            }
+            let data = try JSONEncoder().encode(config)
             defaults.set(data, forKey: key)
+            return defaults.data(forKey: key) == data
+        } catch {
+            NSLog("設定の保存失敗 (%ld)", (error as NSError).code)
+            return false
         }
     }
 }
