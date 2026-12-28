@@ -38,7 +38,7 @@ func runRegressionTests() throws {
     waitFor { vm.results.count == 1 && vm.results.first?.filePath == moved.path }
     let sub = root.appendingPathComponent("Utilities")
     try fm.createDirectory(at: sub, withIntermediateDirectories: true)
-    let index = AppIndexService(roots: [root.path])
+    let index = AppIndexService(roots: [root.path], rescanDelay: 0.05)
     index.start(includeSystemSettings: false)
     defer { index.stop() }
     waitFor { !index.snapshot().isEmpty }
@@ -74,9 +74,11 @@ func runRegressionTests() throws {
     try fm.createDirectory(at: url, withIntermediateDirectories: false)
     let blocked = NoteStore(fileURL: url)
     precondition(blocked.readBlocked)
+    var notices = 0
+    store.onSaveFailure = { notices += 1 }
     store.createNote(title: "second")
     store.flush()
-    precondition(store.saveFailed)
+    precondition(store.saveFailed && notices == 1)
     try fm.removeItem(at: url)
     try first.write(to: url)
     blocked.flush()

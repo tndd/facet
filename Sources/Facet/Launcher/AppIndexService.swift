@@ -30,7 +30,9 @@ struct IndexedApp: Identifiable, Sendable {
 /// so idle CPU usage and timer wakeups are literally 0.
 final class AppIndexService {
     private let roots: [String]
-    init(roots: [String] = LauncherAppDiscovery.roots) {
+    private let rescanDelay: TimeInterval
+    init(roots: [String] = LauncherAppDiscovery.roots, rescanDelay: TimeInterval = 1.2) {
+        self.rescanDelay = rescanDelay
         self.roots = roots
     }
 
@@ -114,7 +116,8 @@ final class AppIndexService {
                 queue: scanQueue
             )
             source.setEventHandler { [weak self] in
-                self?.scheduleRescanOnQueue(delay: 1.2)
+                guard let self else { return }
+                self.scheduleRescanOnQueue(delay: self.rescanDelay)
             }
             source.setCancelHandler {
                 close(fd)

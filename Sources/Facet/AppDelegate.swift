@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var settingsWindow: NSWindow?
     private var appearanceObservation: NSKeyValueObservation?
     private var localShortcutMonitor: Any?
+    private let noteWarning = LauncherToast()
     private var isTerminating = false
     private var lastExpandedKey: MenuBarRenderer.ExpandedRenderKey?
     private var lastSingleIconAntiSleep: Bool?
@@ -20,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         setupMainMenuAndShortcuts()
 
         setupPopover()
+        state.noteStore.onSaveFailure = { [weak self] in
+            self?.noteWarning.show(message: "メモが未保存です。メモボードで再試行してください",
+                                   symbol: "exclamationmark.triangle", duration: 5)
+        }
         state.onConfigChanged = { [weak self] oldCfg, newCfg in
             guard let self else { return }
             let changes = ConfigChanges(oldCfg, newCfg)

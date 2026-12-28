@@ -353,7 +353,10 @@ final class NoteStore: ObservableObject {
     private let archive: NoteArchive
     private var revision = 0
     @Published private(set) var readBlocked = false
-    @Published private(set) var saveFailed = false
+    var onSaveFailure: (() -> Void)?
+    @Published private(set) var saveFailed = false {
+        didSet { if saveFailed && !oldValue { onSaveFailure?() } }
+    }
     @Published private(set) var recovered = false
 
     func retry() {
