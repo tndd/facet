@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Build
-        run: swift build -Xswiftc -gnone
+        run: swift build --disable-index-store -Xswiftc -gnone
       - name: Run FacetTests
         run: |
           .build/debug/FacetTests
