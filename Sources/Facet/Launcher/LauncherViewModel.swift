@@ -77,6 +77,24 @@ enum LauncherResultKind: Identifiable {
         filePath != nil
     }
 
+    var isApplication: Bool {
+        switch self {
+        case .app(let app):
+            if case .application = app.kind { return true }
+            return false
+        case .file(let hit): return hit.isApplication
+        default: return false
+        }
+    }
+
+    var diagnostic: String {
+        switch self {
+        case .app(let app): return app.origin + " · " + app.path
+        case .file(let hit): return hit.origin + " · " + hit.path
+        default: return title
+        }
+    }
+
     var filePath: String? {
         switch self {
         case .app(let app):
@@ -288,6 +306,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func cleanupOnClose() {
+        cancelValidation()
         fileSearch.cancelAll()
         stopTerminalSession()
         isSearchingFiles = false
@@ -458,7 +477,10 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func activateSelected(alternate: Bool = false) {
-        guard let item = selectedResult else { return }
+        guard let item = selectedResult else {
+            if validating { pendingReturn = alternate }
+            return
+        }
         activate(item, alternate: alternate)
     }
 
@@ -469,8 +491,15 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func activate(_ item: LauncherResultKind, alternate: Bool = false) {
-        if let path = item.filePath, !FileManager.default.fileExists(atPath: path) {
-            recomputeResults()
+        if let path = item.filePath {
+            let generation = searchGeneration
+            activation?.cancel()
+            activation = Task { [weak self] in
+                let valid = await Task.detached { LauncherPathUtilities.isAvailable(path) && (!item.isApplication || LauncherAppDiscovery.isLaunchable(path)) }.value
+                guard let self, !Task.isCancelled, generation == searchGeneration else { return }
+                if valid { onRequestExecute?(item, alternate) }
+                else { invalidate(path) }
+            }
             return
         }
         if case .command(let cmd) = item {
@@ -543,6 +572,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeResults() {
+        cancelValidation()
         let parsed = ParsedLauncherQuery.parse(
             query,
             forcedMode: activeTab == .all ? nil : activeTab,
@@ -597,14 +627,14 @@ final class LauncherViewModel: ObservableObject {
                 selectedIndex = 0
             } else {
                 if term == lastFileQueryTerm {
-                    results = rankFileHits(mergeWithKnownFiles(cachedFileHits, tokens: tokens), term: term, tokens: tokens)
+                    validate(rankFileHits(mergeWithKnownFiles(cachedFileHits, tokens: tokens), term: term, tokens: tokens))
                 } else {
                     // Instant 0ms path: cache hit or Alfred-style known-file hints + local refinement while Spotlight runs
                     if let cached = fileSearch.cachedResults(for: term) {
                         cachedFileHits = cached
                         lastFileQueryTerm = term
                         isSearchingFiles = false
-                        results = rankFileHits(mergeWithKnownFiles(cached, tokens: tokens), term: term, tokens: tokens)
+                        validate(rankFileHits(mergeWithKnownFiles(cached, tokens: tokens), term: term, tokens: tokens))
                     } else {
                         var instantPool = matchKnownFiles(tokens: tokens)
                         if !lastFileQueryTerm.isEmpty && term.lowercased().hasPrefix(lastFileQueryTerm.lowercased()) {
@@ -623,7 +653,7 @@ final class LauncherViewModel: ObservableObject {
                                 }
                             }
                         }
-                        results = rankFileHits(instantPool, term: term, tokens: tokens)
+                        validate(rankFileHits(instantPool, term: term, tokens: tokens))
                         triggerSpotlightSearch(term: term, tokens: tokens, limit: candidatePoolLimit)
                     }
                 }
@@ -635,7 +665,7 @@ final class LauncherViewModel: ObservableObject {
             // augmented asynchronously by an on-demand Spotlight `.app` lane for custom bundles like `dist/*.app`.
             fileSearch.cancel()
             isSearchingFiles = false
-            results = matchAppsAndCommands(term: parsed.term)
+            validate(matchAppsAndCommands(term: parsed.term))
             if parsed.term.count >= 2 {
                 triggerSpotlightAppSearch(term: parsed.term)
             } else {
@@ -647,17 +677,18 @@ final class LauncherViewModel: ObservableObject {
 
     private func triggerSpotlightSearch(term: String, tokens: [String], limit: Int) {
         isSearchingFiles = true
+        let generation = searchGeneration
         let expectedQuery = query
         let expectedTab = activeTab
         fileSearch.search(term: term, limit: limit, debounceMs: 8) { [weak self] hits in
             Task { @MainActor in
                 guard let self else { return }
-                guard self.query == expectedQuery, self.activeTab == expectedTab else { return }
+                guard generation == self.searchGeneration, self.query == expectedQuery, self.activeTab == expectedTab else { return }
                 self.cachedFileHits = hits
                 self.lastFileQueryTerm = term
                 self.isSearchingFiles = false
                 let merged = self.mergeWithKnownFiles(hits, tokens: tokens)
-                self.results = self.rankFileHits(merged, term: term, tokens: tokens)
+                self.validate(self.rankFileHits(merged, term: term, tokens: tokens))
                 self.clampSelection()
             }
         }
@@ -666,12 +697,11 @@ final class LauncherViewModel: ObservableObject {
     /// Instant 0ms Alfred-style Knowledge lookup against previously opened file/folder paths in `FrecencyStore`.
     private func matchKnownFiles(tokens: [String]) -> [SpotlightFileHit] {
         guard !tokens.isEmpty else { return [] }
-        let fm = FileManager.default
         var hits: [SpotlightFileHit] = []
         for entry in frecency.knownFilePaths() {
             let path = entry.path
             if SpotlightQueryHelper.isExcludedSpotlightPath(path) { continue }
-            let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: path, isDirectory: false)
             let name = url.lastPathComponent
             guard SpotlightQueryHelper.rankFileHitIfMatching(
                 name: name,
@@ -681,8 +711,6 @@ final class LauncherViewModel: ObservableObject {
             ) != nil else {
                 continue
             }
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
             let isApp = url.pathExtension.lowercased() == "app"
             let parent = LauncherPathUtilities.abbreviatePath(url.deletingLastPathComponent().path)
             hits.append(
@@ -691,9 +719,9 @@ final class LauncherViewModel: ObservableObject {
                     name: name,
                     path: path,
                     parentDisplayPath: parent,
-                    isDirectory: isDir.boolValue && !isApp,
+                    isDirectory: false,
                     isApplication: isApp,
-                    lastUsedDate: entry.lastUsed
+                    lastUsedDate: entry.lastUsed, origin: "起動履歴"
                 )
             )
         }
@@ -712,14 +740,15 @@ final class LauncherViewModel: ObservableObject {
     }
 
     private func triggerSpotlightAppSearch(term: String) {
+        let generation = searchGeneration
         let expectedQuery = query
         let expectedTab = activeTab
         fileSearch.searchApplications(term: term, debounceMs: 20) { [weak self] didDiscoverNew in
             guard didDiscoverNew else { return }
             Task { @MainActor in
                 guard let self else { return }
-                guard self.query == expectedQuery, self.activeTab == expectedTab, self.effectiveMode == .all else { return }
-                self.results = self.matchAppsAndCommands(term: term)
+                guard generation == self.searchGeneration, self.query == expectedQuery, self.activeTab == expectedTab, self.effectiveMode == .all else { return }
+                self.validate(self.matchAppsAndCommands(term: term))
                 self.clampSelection()
             }
         }
@@ -751,8 +780,7 @@ final class LauncherViewModel: ObservableObject {
             return lhs.hit.name.localizedCaseInsensitiveCompare(rhs.hit.name) == .orderedAscending
         }
 
-        return LauncherPathUtilities.visibleResults(scored, limit: maxVisibleResults) { $0.hit.path }
-            .map { .file($0.hit) }
+        return scored.map { .file($0.hit) }
     }
 
     private func matchAppsAndCommands(term: String) -> [LauncherResultKind] {
@@ -809,8 +837,95 @@ final class LauncherViewModel: ObservableObject {
             return lhs.item.title.localizedCaseInsensitiveCompare(rhs.item.title) == .orderedAscending
         }
 
-        return LauncherPathUtilities.visibleResults(scored, limit: maxVisibleResults) { $0.item.filePath }
-            .map(\.item)
+        return scored.map(\.item)
+    }
+
+    private var pendingReturn: Bool?
+    private var validating = false
+    private var searchGeneration = 0
+    private var validation: Task<Void, Never>?
+    private var activation: Task<Void, Never>?
+    private var watchers: [DispatchSourceFileSystemObject] = []
+    private var validationID = 0
+
+    private func cancelValidation() {
+        pendingReturn = nil
+        validating = false
+        searchGeneration &+= 1
+        activation?.cancel()
+        validation?.cancel()
+        validation = nil
+        watchers.forEach { $0.cancel() }
+        watchers.removeAll()
+        results = []
+    }
+
+    private func invalidate(_ path: String) {
+        fileSearch.invalidate(path: path)
+        lastFileQueryTerm = ""
+        cachedFileHits = []
+        recomputeResults()
+    }
+
+    /// 表示中の項目のみ監視する。Spotlight の途中結果や閉じたパネルには戻さない。
+    func validate(_ ranked: [LauncherResultKind]) {
+        validation?.cancel()
+        validating = true
+        validationID &+= 1
+        let id = validationID
+        let limit = maxVisibleResults
+        validation = Task.detached(priority: .userInitiated) { [weak self] in
+            var visible: [LauncherResultKind] = []
+            var sources: [DispatchSourceFileSystemObject] = []
+            for var item in ranked {
+                if Task.isCancelled || visible.count >= limit { break }
+                if let path = item.filePath {
+                    guard !SpotlightQueryHelper.isExcludedSpotlightPath(path) else { continue }
+                    if item.isApplication && !LauncherAppDiscovery.isLaunchable(path) { continue }
+                    let fd = open(path, O_EVTONLY)
+                    var directory: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: path, isDirectory: &directory) else {
+                        if fd >= 0 { close(fd) }
+                        continue
+                    }
+                    if case .file(var hit) = item {
+                        hit.isDirectory = directory.boolValue && !hit.isApplication
+                        item = .file(hit)
+                    }
+                    if fd >= 0 {
+                        let source = DispatchSource.makeFileSystemObjectSource(
+                            fileDescriptor: fd, eventMask: [.delete, .rename, .revoke], queue: .main)
+                        source.setCancelHandler { close(fd) }
+                        source.setEventHandler { [weak self] in
+                            MainActor.assumeIsolated {
+                                guard let self, self.validationID == id, self.validation != nil else { return }
+                                self.invalidate(path)
+                            }
+                        }
+                        source.resume()
+                        sources.append(source)
+                    }
+                }
+                visible.append(item)
+            }
+            await self?.publish(visible, watchers: sources, id: id)
+        }
+    }
+
+    private func publish(_ items: [LauncherResultKind], watchers sources: [DispatchSourceFileSystemObject], id: Int) {
+        guard !Task.isCancelled, validationID == id else {
+            sources.forEach { $0.cancel() }
+            return
+        }
+        watchers.forEach { $0.cancel() }
+        watchers = sources
+        results = items
+        validating = false
+        clampSelection()
+        if let alternate = pendingReturn {
+            pendingReturn = nil
+            activateSelected(alternate: alternate)
+        }
     }
 
     private func clampSelection() {

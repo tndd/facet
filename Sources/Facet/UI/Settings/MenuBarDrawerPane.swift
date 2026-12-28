@@ -42,16 +42,13 @@ struct MenuBarDrawerPane: View {
                             .monospacedDigit()
                         if let msg = drawer.statusMessage {
                             Text(msg)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .settingsCaption()
                         } else if state.isStaging {
                             Text("ステージングプレビューでは一覧表示のみ確認できます（本番の収納状態は保護されます）")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .settingsCaption()
                         } else {
                             Text("ノッチ領域を活用して不要なメニューバーアイコンを隠します")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .settingsCaption()
                         }
                     }
                     Spacer()
@@ -72,7 +69,7 @@ struct MenuBarDrawerPane: View {
                     .controlSize(.small)
                     .disabled(drawer.hiddenIDs.isEmpty || drawer.isBusy || state.isStaging)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, SettingsStyle.rowInset)
             } header: {
                 Text("アイコンの収納")
             }

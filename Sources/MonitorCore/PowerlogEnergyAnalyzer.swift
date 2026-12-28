@@ -202,7 +202,12 @@ extension PowerlogReader {
                 startPercent: startPct,
                 endPercent: endPct,
                 totalEnergyJoules: stretchEnergy,
-                topCulprits: stretchCulprits
+                topCulprits: stretchCulprits,
+                sustainedDrop: DrainEvidence.sustained(sortedBattery.compactMap { sample in
+                    guard let startSample, let endSample, sample.ts >= startSample.ts,
+                          sample.ts <= endSample.ts, !sample.charging else { return nil }
+                    return (sample.ts, Double(sample.level))
+                })
             ))
             totalIdleSeconds += (effectiveEnd - rawS)
             totalIdleEnergy += stretchEnergy
@@ -226,6 +231,20 @@ extension PowerlogReader {
         )
     }
 
+    public static func fixedBatteryReport(
+        selected: IdleDrainReport, now: Double, initialBacklight: Bool?, events: [BacklightEvent],
+        points: [(ts: Double, level: Int, charging: Bool)], rows: [CoalitionIntervalRow],
+        limit: Int, resolve: (String) -> (name: String, path: String?)
+    ) -> IdleDrainReport {
+        if selected.windowHours == 24 { return selected }
+        let intervals = initialBacklight != nil || !events.isEmpty ? buildBacklightIntervals(
+            events: events, windowStart: now - 86400, windowEnd: now,
+            initialActive: initialBacklight ?? false, wantActive: false) : []
+        return analyzeIdleStretches(
+            screenOffIntervals: intervals, batteryPoints: points, coalitionRows: rows,
+            windowHours: 24, limit: limit, resolveKey: resolve)
+    }
+
     internal static func readEnergyAndIdleFromDB(
         db: SQLiteSnapshotReader,
         offset: Double,
@@ -236,7 +255,7 @@ extension PowerlogReader {
         backlightEvents: [BacklightEvent],
         allBatteryRows: [RawBatteryUIRow],
         resolveBundle: (String) -> (name: String, path: String?)
-    ) -> (EnergyBreakdownResult, IdleDrainReport, [AppPowerRateItem]) {
+    ) -> (EnergyBreakdownResult, IdleDrainReport, [AppPowerRateItem], IdleDrainReport) {
         let nowTs = now.timeIntervalSince1970
         let windowStart = nowTs - hours * 3600.0
         let hasBacklight = (initialBacklight != nil) || !backlightEvents.isEmpty
@@ -280,12 +299,14 @@ extension PowerlogReader {
             intervals.reduce(0.0) { $0 + ($1.1 - $1.0) }
         }
 
-        let coalitionRows = readCoalitionRows(
+        let sharedStart = min(windowStart, nowTs - 86400)
+        let allRows = readCoalitionRows(
             db: db,
             offset: offset,
-            windowStart: windowStart,
+            windowStart: sharedStart,
             windowEnd: nowTs
         )
+        let coalitionRows = hours >= 24 ? allRows : allRows.filter { $0.end >= windowStart }
 
         let powerRates = computeForegroundPowerRates(
             foregroundIntervalsByBundle: fgIntervalsByBundle,
@@ -296,7 +317,7 @@ extension PowerlogReader {
         )
 
         // Reuse the already-queried BatteryUI rows instead of issuing a second SQLite query
-        let batteryWindowStart = windowStart - 3600.0
+        let batteryWindowStart = sharedStart - 3600.0
         let batteryPoints: [(ts: Double, level: Int, charging: Bool)] = allBatteryRows.compactMap { row in
             guard row.ts >= batteryWindowStart else { return nil }
             return (ts: row.ts, level: Int(row.levelPercent.rounded()), charging: row.charging)
@@ -310,6 +331,10 @@ extension PowerlogReader {
             limit: limit,
             resolveKey: resolveBundle
         )
+
+        let batteryIdleReport = fixedBatteryReport(selected: idleReport, now: nowTs,
+            initialBacklight: initialBacklight, events: backlightEvents, points: batteryPoints,
+            rows: allRows, limit: limit, resolve: resolveBundle)
 
         var idleByBundle: [String: (energy: Double, cpu: Double, wakeups: Double)] = [:]
         for culprit in idleReport.culprits {
@@ -342,7 +367,7 @@ extension PowerlogReader {
 
         let totalJ = sortedApps.reduce(0.0) { $0 + $1.value.energy }
         guard totalJ > 0 else {
-            return (EnergyBreakdownResult(items: [], totalJoules: 0, windowHours: hours), idleReport, powerRates)
+            return (EnergyBreakdownResult(items: [], totalJoules: 0, windowHours: hours), idleReport, powerRates, batteryIdleReport)
         }
 
         var items: [AppEnergyItem] = []
@@ -381,7 +406,7 @@ extension PowerlogReader {
             ))
         }
 
-        return (EnergyBreakdownResult(items: items, totalJoules: totalJ, windowHours: hours), idleReport, powerRates)
+        return (EnergyBreakdownResult(items: items, totalJoules: totalJ, windowHours: hours), idleReport, powerRates, batteryIdleReport)
     }
 
     private static func buildCulpritItems(

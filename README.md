@@ -105,6 +105,17 @@ Facet はそれらを **外部 Swift パッケージ依存ゼロ・画面収録�
 # 単体テスト実行
 swift run FacetTests
 
+# 関連分野だけ反復する場合（input / power / launcher / terminal を複数指定可能）
+swift run FacetTests input launcher
+
+# CI と同じ全件実行。検証用のメモやアプリは一時フォルダに作成
+swift build --disable-index-store -Xswiftc -gnone
+.build/debug/FacetTests
+.build/debug/Facet --regression-tests
+
+# トラックパッド実機で筆圧の監視登録と停止・再開を確認
+.build/debug/Facet --check-trackpad
+
 # リリースビルド（build/Facet.app を生成）
 ./scripts/build.sh
 
@@ -115,6 +126,10 @@ swift run FacetTests
 `build.sh` は `git` のコミット数と短縮ハッシュを `CFBundleVersion` に自動刻印し、ローカル固定証明書（`MenuDrawer Local Signing`）があればそれで署名します（見つからない場合はアドホック署名）。
 
 ---
+
+筆圧の確認では接続台数と監視の登録状態を表示します。実際の入力は「キー・ジェスチャー」の表示で指の本数と押し込み段階を確認し、別のアプリを操作中にも割り当てた動作が一度だけ実行されるか確認してください。
+
+ランチャーのアプリ・ファイル候補にポインタを置くと、検索元とパスを確認できます。調査時に個人名やファイル名を共有する必要はありません。
 
 ## 構成
 

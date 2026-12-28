@@ -2,30 +2,21 @@ import AppKit
 import CMultitouch
 import FacetCore
 
-/// 3-Finger Force Touch detector:
-/// 1. Tracks exact touching finger count from MultitouchSupport.framework with a 200ms finger-jitter grace window
-///    (so minor finger lift/shift during a hard 3-finger press never breaks detection).
-/// 2. Listens to hardware Force Touch `NSEvent.EventType.pressure` (both via CGEventTap type=34 and AppKit monitors).
-/// 3. Fires IMMEDIATELY the instant `stage >= 2` (physical 2nd haptic Force Click) is reached!
-///    Also supports Stage 1 high-pressure fallback when an app doesn't promote 3-finger presses to Stage 2
-///    (e.g. if user presses hard into Stage 1 with `pressure >= 0.92` for ≥ 120ms while 3 fingers are down, or Stage 1 mode).
-/// 4. NEVER triggers on light touch (`stage == 0`).
+/// macOS 15 の実機では NSEvent の pressure (34) は Quartz の gesture (29) で届く。
+/// キーボード監視とは別に、フォースタッチ有効時だけ受動的に購読する。
 final class ForceTouchMonitor {
     private let lock = NSLock()
     private var config: ForceTouchConfig
     private var onTrigger: (CuratedAction) -> Void
 
-    private var activeFingers: Int = 0
-    private var lastTargetFingerCountTime: TimeInterval = -100
-    private var currentStage: Int = 0
-    private var currentPressure: Double = 0.0
-    private var stage1HighPressureSince: TimeInterval?
-    private var armed = true
-    private var lastTriggerTime: TimeInterval = -100
-
+    private var detector = ForcePress()
+    private var running = false
+    private var asleep = false
+    private var pressureTap: CFMachPort?
+    private var pressureSource: CFRunLoopSource?
+    static let gestureType: UInt32 = 29
     private var globalPressureMonitor: Any?
     private var localPressureMonitor: Any?
-    private var tapDeliversPressure: Bool = false
     private(set) var attachedDeviceCount: Int32 = 0
 
     /// Live telemetry callback for Settings UI: (activeFingers, stage, pressure)
@@ -51,22 +42,6 @@ final class ForceTouchMonitor {
         lock.unlock()
     }
 
-    /// When InputEngine's CGEventTap is active, pressure events already arrive directly via CGEventType 34.
-    /// Avoid installing duplicate NSEvent global/local pressure monitors to save wakeups & prevent double delivery.
-    func setTapDeliversPressure(_ deliveredByTap: Bool) {
-        tapDeliversPressure = deliveredByTap
-        if deliveredByTap {
-            removePressureMonitors()
-        } else {
-            lock.lock()
-            let enabled = config.enabled
-            lock.unlock()
-            if enabled && attachedDeviceCount > 0 {
-                installPressureMonitorsIfNeeded()
-            }
-        }
-    }
-
     init(config: ForceTouchConfig, onTrigger: @escaping (CuratedAction) -> Void) {
         self.config = config
         self.onTrigger = onTrigger
@@ -90,7 +65,8 @@ final class ForceTouchMonitor {
 
     func start() {
         lock.lock()
-        let enabled = config.enabled
+        let enabled = config.enabled && !asleep && !running
+        if enabled { running = true }
         lock.unlock()
         guard enabled else { return }
 
@@ -101,14 +77,51 @@ final class ForceTouchMonitor {
             monitor.handleTouchFrame(frame)
         }, ptr)
 
-        if !tapDeliversPressure {
-            installPressureMonitorsIfNeeded()
-        } else {
-            removePressureMonitors()
-        }
+        installPressureMonitorsIfNeeded()
+    }
+
+    #if DEBUG
+    var pressureSubscriptionsActive: Bool {
+        if let pressureTap { return CGEvent.tapIsEnabled(tap: pressureTap) }
+        return globalPressureMonitor != nil && localPressureMonitor != nil
+    }
+    #endif
+
+    var usesGestureTap: Bool { pressureTap != nil }
+
+    /// スクロールなども同じ番号なので、候補外では AppKit への変換を省く。
+    private var needsPressure: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveTelemetryActive || detector.activeFingers >= max(1, config.fingerCount - 1)
     }
 
     private func installPressureMonitorsIfNeeded() {
+        guard pressureTap == nil else { return }
+        let callback: CGEventTapCallBack = { _, type, event, context in
+            guard let context else { return Unmanaged.passUnretained(event) }
+            let monitor = Unmanaged<ForceTouchMonitor>.fromOpaque(context).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = monitor.pressureTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            } else if type.rawValue == ForceTouchMonitor.gestureType, monitor.needsPressure,
+                      let pressure = NSEvent(cgEvent: event), pressure.type == .pressure {
+                monitor.handlePressureEvent(stage: pressure.stage, pressure: Double(pressure.pressure))
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            eventsOfInterest: CGEventMask(1) << Self.gestureType,
+            callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) {
+            pressureTap = tap
+            pressureSource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            return
+        }
+
+        // 入力監視権限がない場合にも自アプリ内での入力を維持する。
         if globalPressureMonitor == nil {
             globalPressureMonitor = NSEvent.addGlobalMonitorForEvents(matching: .pressure) { [weak self] event in
                 _ = self?.handlePressureEvent(stage: event.stage, pressure: Double(event.pressure))
@@ -123,6 +136,14 @@ final class ForceTouchMonitor {
     }
 
     private func removePressureMonitors() {
+        if let tap = pressureTap {
+            CFMachPortInvalidate(tap)
+            pressureTap = nil
+        }
+        if let source = pressureSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            pressureSource = nil
+        }
         if let globalPressureMonitor {
             NSEvent.removeMonitor(globalPressureMonitor)
             self.globalPressureMonitor = nil
@@ -135,23 +156,21 @@ final class ForceTouchMonitor {
 
     /// Pauses hardware multitouch callbacks while the display or system is asleep.
     func pauseForSleep() {
-        facet_multitouch_stop()
-        lock.lock()
-        activeFingers = 0
-        currentStage = 0
-        currentPressure = 0.0
-        stage1HighPressureSince = nil
-        armed = true
-        lock.unlock()
+        asleep = true
+        stop()
     }
 
-    /// Resumes hardware multitouch callbacks after waking from display/system sleep.
     func resumeFromSleep() {
+        asleep = false
         start()
     }
 
     func stop() {
         facet_multitouch_stop()
+        lock.lock()
+        running = false
+        detector = ForcePress()
+        lock.unlock()
         attachedDeviceCount = 0
         removePressureMonitors()
     }
@@ -160,19 +179,10 @@ final class ForceTouchMonitor {
         let fingers = Int(frame.activeFingers)
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
-        let changed = (fingers != activeFingers)
-        activeFingers = fingers
-        if fingers == config.fingerCount {
-            lastTargetFingerCountTime = now
-        }
-        if fingers == 0 {
-            currentStage = 0
-            currentPressure = 0.0
-            stage1HighPressureSince = nil
-            armed = true
-        }
-        let stage = currentStage
-        let pressure = currentPressure
+        let changed = fingers != detector.activeFingers
+        detector.touch(fingers, config: config, now: now)
+        let stage = detector.currentStage
+        let pressure = detector.currentPressure
         let cb = (changed && liveTelemetryActive) ? liveTelemetryCallback : nil
         lock.unlock()
 
@@ -185,54 +195,10 @@ final class ForceTouchMonitor {
     func handlePressureEvent(stage: Int, pressure: Double) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
-        let cfg = config
-        currentStage = stage
-        currentPressure = pressure
-        let fingers = activeFingers
-        let recentMatch = (fingers == cfg.fingerCount) || (fingers >= max(2, cfg.fingerCount - 1) && (now - lastTargetFingerCountTime) <= 0.22)
+        guard running else { lock.unlock(); return false }
+        let fingers = detector.activeFingers
         let cb = liveTelemetryActive ? liveTelemetryCallback : nil
-
-        if stage == 0 {
-            armed = true
-            stage1HighPressureSince = nil
-            lock.unlock()
-            if let cb {
-                DispatchQueue.main.async { cb(fingers, 0, 0.0) }
-            }
-            return false
-        }
-
-        // Track sustained max-pressure in Stage 1 (covers apps/surfaces where macOS doesn't promote 3-finger click to Stage 2!)
-        var sustainedStage1DeepPress = false
-        if stage == 1 && pressure >= 0.90 && recentMatch {
-            if let since = stage1HighPressureSince {
-                if now - since >= 0.14 { sustainedStage1DeepPress = true }
-            } else {
-                stage1HighPressureSince = now
-            }
-        } else {
-            stage1HighPressureSince = nil
-        }
-
-        let requiredStage = max(1, min(2, cfg.requiredStage))
-        let threshold = max(0.0, min(0.85, cfg.pressureThreshold))
-        let triggered: Bool
-        if requiredStage == 2 {
-            // Fire IMMEDIATELY on Stage 2 transition (pressure resets to 0.0 at Stage 2 entry!)
-            // OR if macOS caps a 3-finger hard press at Stage 1 with sustained pressure >= 0.90!
-            triggered = (stage >= 2 && pressure >= threshold) || sustainedStage1DeepPress
-        } else {
-            triggered = (stage >= 1 && pressure >= max(0.15, threshold))
-        }
-
-        let cooldown = Double(max(300, cfg.cooldownMs)) / 1000.0
-        var actionToFire: CuratedAction?
-        if cfg.enabled, recentMatch, triggered, armed, now - lastTriggerTime >= cooldown {
-            armed = false
-            lastTriggerTime = now
-            stage1HighPressureSince = nil
-            actionToFire = cfg.action
-        }
+        let actionToFire = detector.press(stage: stage, pressure: pressure, config: config, now: now)
         lock.unlock()
 
         if let cb {

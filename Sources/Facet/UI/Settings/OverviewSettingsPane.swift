@@ -76,8 +76,7 @@ struct OverviewSettingsPane: View {
                             }
                         }
                         Text(antiSleepSubtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
 
                     Spacer()
@@ -89,7 +88,7 @@ struct OverviewSettingsPane: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, SettingsStyle.rowInset)
 
                 Toggle("起動時に自動でオンにする", isOn: $state.config.antiSleepOnLaunch)
             } header: {
@@ -110,8 +109,7 @@ struct OverviewSettingsPane: View {
                         Text("外付けマウスの縦スクロールを反転")
                             .font(.system(size: 13))
                         Text("トラックパッドのナチュラルな方向は維持します")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Toggle("", isOn: $state.config.scroll.reverseMouseVertical)
@@ -127,8 +125,7 @@ struct OverviewSettingsPane: View {
                         Text("3本指フォースタッチ")
                             .font(.system(size: 13))
                         Text(state.config.forceTouch.action.displayName)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Toggle("", isOn: $state.config.forceTouch.enabled)
@@ -180,7 +177,7 @@ struct OverviewSettingsPane: View {
                     }
                     Spacer()
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, SettingsStyle.rowInset)
             } header: {
                 Text("起動と稼働状態")
             } footer: {
@@ -205,20 +202,18 @@ struct OverviewSettingsPane: View {
                             }
                         }
                         Text("バージョン \(appVersion) · macOS の入力・ウィンドウ・メニューバーをひとつに。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, SettingsStyle.rowInset)
 
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("初期設定に戻す")
                             .font(.system(size: 13))
                         Text("キー割当やスクロール設定を既定値にリセットします")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Button("リセット…") {
@@ -232,8 +227,7 @@ struct OverviewSettingsPane: View {
                         Text(state.isStaging ? "ステージングプレビューを終了" : "Facet を終了")
                             .font(.system(size: 13))
                         Text(state.isStaging ? "本番の Facet には影響しません" : "収納中のメニューバーアイコンをすべて元の位置に戻して終了します")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .settingsCaption()
                     }
                     Spacer()
                     Button("終了", role: .destructive) {

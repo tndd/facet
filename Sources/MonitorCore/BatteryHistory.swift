@@ -202,6 +202,7 @@ public final class BatteryHistory {
         // Counting only sleep-tagged samples discards exactly that drop. Sleep samples
         // separated by long gaps stay in the same run for the same reason — no awake
         // or charging sample intervened.
+        var bestStart = now
         var bestDuration: TimeInterval = 0
         var bestDrainPct: Int = 0
         var bestDrainRaw: Double?
@@ -228,6 +229,7 @@ public final class BatteryHistory {
                 let drainRaw = (start.level - endSample.level) * 100.0
                 if bestDrainRaw == nil || drainRaw > bestDrainRaw! || (drainRaw == bestDrainRaw! && dur > bestDuration) {
                     bestDrainRaw = drainRaw
+                    bestStart = start.date
                     bestDuration = dur
                     bestDrainPct = max(0, Int(drainRaw.rounded()))
                 }
@@ -286,16 +288,20 @@ public final class BatteryHistory {
             commitRun(end: nil)
         }
 
-        if bestDrainRaw != nil {
+        if let bestDrainRaw {
             let hours = bestDuration / 3600.0
-            let rate = Double(bestDrainPct) / hours
+            let rate = max(0, bestDrainRaw) / hours
             let rating: String
             if rate <= 0.5 {
                 rating = "良好"
             } else if rate <= 1.2 {
                 rating = "標準"
             } else {
-                rating = "やや高め"
+                let points = recent.filter { $0.date >= bestStart && $0.date <= bestStart.addingTimeInterval(bestDuration) }
+                    .map { (time: $0.date.timeIntervalSince1970, level: $0.level * 100) }
+                let fractional = points.allSatisfy { abs($0.level.rounded() - $0.level) > 0.001 }
+                rating = DrainEvidence.elevated(hours: hours, drop: bestDrainRaw,
+                    sustained: DrainEvidence.sustained(points), resolution: fractional ? 0.1 : 1) ? "やや高め" : "判定保留"
             }
             return BatterySummary(
                 lastChargedDate: lastChargedDate,

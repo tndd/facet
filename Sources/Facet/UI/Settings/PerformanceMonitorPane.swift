@@ -15,14 +15,13 @@ struct PerformanceMonitorPane: View {
                     gpuHistory: telemetry.gpuHistory,
                     powerHistory: telemetry.powerHistory
                 )
-                .padding(.vertical, 2)
+                .padding(.vertical, SettingsStyle.rowInset)
             } header: {
                 HStack(spacing: 8) {
                     Text("パフォーマンス")
                     Spacer()
                     Text(performanceHeadline)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .settingsCaption()
                     Button {
                         state.refreshHeavyDashboardData(forcePowerlog: true)
                     } label: {

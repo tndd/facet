@@ -313,6 +313,7 @@ public struct IdleStretch: Identifiable, Equatable, Sendable {
     public let endPercent: Int?
     public let totalEnergyJoules: Double
     public let topCulprits: [IdleCulpritItem]
+    public let sustainedDrop: Bool
 
     public init(
         start: Date,
@@ -320,7 +321,8 @@ public struct IdleStretch: Identifiable, Equatable, Sendable {
         startPercent: Int?,
         endPercent: Int?,
         totalEnergyJoules: Double,
-        topCulprits: [IdleCulpritItem]
+        topCulprits: [IdleCulpritItem],
+        sustainedDrop: Bool = false
     ) {
         self.id = "\(Int(start.timeIntervalSince1970))-\(Int(end.timeIntervalSince1970))"
         self.start = start
@@ -329,6 +331,7 @@ public struct IdleStretch: Identifiable, Equatable, Sendable {
         self.endPercent = endPercent
         self.totalEnergyJoules = totalEnergyJoules
         self.topCulprits = topCulprits
+        self.sustainedDrop = sustainedDrop
     }
 
     public var durationHours: Double {
@@ -349,11 +352,13 @@ public struct IdleStretch: Identifiable, Equatable, Sendable {
         durationHours > 0 ? totalEnergyJoules / durationHours : 0
     }
 
-    /// Flags stretches with elevated battery drop (> 1.2%/hr) or abnormal background energy draw.
+    public var uncertainDrop: Bool {
+        guard let rate = drainPerHour, let drop = drainPercent else { return true }
+        return rate > 1.2 && !DrainEvidence.elevated(hours: durationHours, drop: Double(drop), sustained: sustainedDrop)
+    }
+
     public var isAnomalous: Bool {
-        if let rate = drainPerHour, let drain = drainPercent, drain >= 2, rate > 1.2 {
-            return true
-        }
+        if let rate = drainPerHour, rate > 1.2, !uncertainDrop { return true }
         return totalEnergyJoules >= 80.0 || (durationHours >= 0.5 && energyPerHour >= 35.0)
     }
 }
@@ -522,4 +527,22 @@ public struct Snapshot: Sendable {
     public var battery: BatteryReading?
     public var date = Date()
     public init() {}
+}
+
+public enum DrainEvidence {
+    /// 短い区間では単発の残量補正と継続的な低下を区別する。
+    public static func sustained(_ points: [(time: Double, level: Double)]) -> Bool {
+        guard let first = points.first, let last = points.last else { return false }
+        let drop = first.level - last.level
+        guard drop > 0 else { return false }
+        return points.contains {
+            $0.time - first.time >= 300 && last.time - $0.time >= 300 &&
+                first.level - $0.level >= drop * 0.2 && $0.level - last.level >= drop * 0.2
+        }
+    }
+
+    public static func elevated(hours: Double, drop: Double, sustained: Bool, resolution: Double = 1) -> Bool {
+        guard hours >= 0.5, hours >= 2 || sustained else { return false }
+        return drop - resolution > 1.2 * hours
+    }
 }

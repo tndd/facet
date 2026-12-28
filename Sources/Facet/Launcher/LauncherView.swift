@@ -318,6 +318,7 @@ struct LauncherView: View {
                             accent: headerAccent,
                             scale: s
                         )
+                        .help(item.diagnostic)
                         .id(item.id)
                         .contentShape(Rectangle())
                         .onTapGesture {

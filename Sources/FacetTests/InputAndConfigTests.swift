@@ -3,6 +3,44 @@ import CoreGraphics
 import FacetCore
 
 func runInputAndConfigTests() throws {
+    do {
+        var detector = ForcePress()
+        let config = ForceTouchConfig()
+        func press(_ time: Double, _ stage: Int = 2, _ pressure: Double = 0) -> CuratedAction? {
+            detector.press(stage: stage, pressure: pressure, config: config, now: time)
+        }
+        detector.touch(2, config: config, now: 0)
+        check(press(0) == nil, "2本指では発火しない")
+        detector.touch(3, config: config, now: 1)
+        check(press(1) == .startScreenSaver, "第2段階の開始時に発火")
+        check(press(3) == nil, "長押し中は再発火しない")
+        _ = press(4, 0)
+        check(press(5, 1, 0.95) == nil && press(5.15, 1, 0.95) == .startScreenSaver, "強い第1段階の持続")
+        detector.touch(0, config: config, now: 6)
+        detector.touch(3, config: config, now: 6)
+        check(press(6) == nil && press(7) != nil, "押し直しのクールダウン")
+        detector.touch(3, config: config, now: 9)
+        detector.touch(0, config: config, now: 9.01)
+        detector.touch(2, config: config, now: 9.02)
+        check(press(9.03) == nil, "完全に離した後の二本指を前の三本指と混同しない")
+        detector.touch(3, config: config, now: 10)
+        detector.touch(2, config: config, now: 10.05)
+        check(press(10.06) != nil, "押し込み時に一瞬だけ指が浮いても検出")
+    }
+    do {
+        var policy = ServicePolicy()
+        check(policy.handle(.screenOff) == .pause && policy.handle(.sleeping) == .unchanged, "消灯後に重複停止しない")
+        check(policy.handle(.awake) == .unchanged && policy.cadence(live: true, expanded: true, battery: true) == nil, "画面が消えたままの復帰では計測しない")
+        check(policy.handle(.screenOn) == .resume && policy.handle(.screenOn) == .unchanged, "一度だけ再開")
+        check(policy.handle(.sleeping) == .pause && policy.handle(.screenOn) == .unchanged && policy.handle(.awake) == .resume, "通知順序の逆転")
+        check(policy.cadence(live: false, expanded: false, battery: false)?.seconds == 300, "待機中は5分間隔")
+        let before = AppConfig()
+        var config = before
+        config.launcher.maxVisibleResults += 1
+        let diff = ConfigChanges(before, config)
+        check(diff.launcher && !diff.input && !diff.forceTouch, "表示件数変更では入力監視を再構築しない")
+    }
+
     // 1. EikanaStateMachine tests
     do {
         let sm = EikanaStateMachine()

@@ -49,6 +49,7 @@ public enum PowerlogReader {
         public let battery: BatteryBackfillResult?
         public let energy: EnergyBreakdownResult
         public let idleReport: IdleDrainReport
+        public let batteryIdleReport: IdleDrainReport
         public let powerRates: [AppPowerRateItem]
         public let slopeStats: BatteryDrainSlopeStats?
 
@@ -56,12 +57,14 @@ public enum PowerlogReader {
             battery: BatteryBackfillResult?,
             energy: EnergyBreakdownResult,
             idleReport: IdleDrainReport,
+            batteryIdleReport: IdleDrainReport? = nil,
             powerRates: [AppPowerRateItem] = [],
             slopeStats: BatteryDrainSlopeStats? = nil
         ) {
             self.battery = battery
             self.energy = energy
             self.idleReport = idleReport
+            self.batteryIdleReport = batteryIdleReport ?? (idleReport.windowHours == 24 ? idleReport : IdleDrainReport(windowHours: 24))
             self.powerRates = powerRates
             self.slopeStats = slopeStats
         }
@@ -150,8 +153,8 @@ public enum PowerlogReader {
         // Issue ONE BatteryUI table scan covering the max needed window (30d when backfill+slope is requested,
         // otherwise energyHours + 1h), eliminating 3 redundant SQLite table scans per refresh!
         let maxBatteryLookbackSeconds: Double = includeBatteryBackfill
-            ? max(30.0 * 86_400.0, (energyHours + 1.0) * 3600.0)
-            : (energyHours + 1.0) * 3600.0
+            ? max(30.0 * 86_400.0, (max(24, energyHours) + 1.0) * 3600.0)
+            : (max(24, energyHours) + 1.0) * 3600.0
         let allBatteryRows = readBatteryUIRows(
             db: db,
             offset: offset,
@@ -175,7 +178,7 @@ public enum PowerlogReader {
             battery = nil
         }
 
-        let (energy, idleReport, powerRates) = readEnergyAndIdleFromDB(
+        let (energy, idleReport, powerRates, batteryIdleReport) = readEnergyAndIdleFromDB(
             db: db,
             offset: offset,
             hours: energyHours,
@@ -199,6 +202,7 @@ public enum PowerlogReader {
             battery: battery,
             energy: energy,
             idleReport: idleReport,
+            batteryIdleReport: batteryIdleReport,
             powerRates: powerRates,
             slopeStats: slopeStats
         )

@@ -10,6 +10,27 @@ public enum LauncherAppDiscovery {
         "/System/Library/CoreServices/Applications"
     ]
 
+    /// アップデートや削除でディレクトリだけ残ったバンドルを候補にしない。
+    public static func isLaunchable(_ path: String) -> Bool {
+        guard let executable = Bundle(path: path)?.executableURL else { return false }
+        return FileManager.default.isExecutableFile(atPath: executable.path)
+    }
+
+    public static func watchDirectories(in roots: [String]) -> Set<String> {
+        var paths = Set(roots)
+        for root in roots {
+            let children = try? FileManager.default.contentsOfDirectory(
+                at: URL(fileURLWithPath: root, isDirectory: true),
+                includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            for child in children ?? [] where child.pathExtension.lowercased() != "app" {
+                if (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    paths.insert(child.path)
+                }
+            }
+        }
+        return paths
+    }
+
     public static func applications(in directories: [String] = roots) -> [URL] {
         let fm = FileManager.default
         var seen = Set<String>()

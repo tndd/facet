@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var settingsWindow: NSWindow?
     private var appearanceObservation: NSKeyValueObservation?
     private var localShortcutMonitor: Any?
+    private let noteWarning = LauncherToast()
     private var isTerminating = false
     private var lastExpandedKey: MenuBarRenderer.ExpandedRenderKey?
     private var lastSingleIconAntiSleep: Bool?
@@ -20,29 +21,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         setupMainMenuAndShortcuts()
 
         setupPopover()
+        state.noteStore.onSaveFailure = { [weak self] in
+            self?.noteWarning.show(message: "メモが未保存です。メモボードで再試行してください",
+                                   symbol: "exclamationmark.triangle", duration: 5)
+        }
         state.onConfigChanged = { [weak self] oldCfg, newCfg in
             guard let self else { return }
-            if !self.state.isStaging {
-                let inputChanged = oldCfg.windowControl != newCfg.windowControl
-                    || oldCfg.eikana != newCfg.eikana
-                    || oldCfg.scroll != newCfg.scroll
-                    || oldCfg.keyBindings != newCfg.keyBindings
-                    || oldCfg.remapTopRowWithoutFn != newCfg.remapTopRowWithoutFn
-                    || oldCfg.launcher.enabled != newCfg.launcher.enabled
-                    || oldCfg.launcher.hotkey != newCfg.launcher.hotkey
-                    || oldCfg.launcher.clipboardEnabled != newCfg.launcher.clipboardEnabled
-                    || oldCfg.launcher.clipboardHotkey != newCfg.launcher.clipboardHotkey
-                if inputChanged {
-                    self.state.inputEngine.update(config: newCfg)
-                }
+            let changes = ConfigChanges(oldCfg, newCfg)
+            if !self.state.isStaging && changes.input {
+                self.state.inputEngine.update(config: newCfg)
             }
-            if oldCfg.launcher != newCfg.launcher {
+            if changes.launcher {
                 self.state.updateLauncherConfig(newCfg.launcher, from: oldCfg.launcher)
             }
-            if oldCfg.forceTouch != newCfg.forceTouch {
+            if changes.forceTouch {
                 self.state.forceTouchMonitor.update(config: newCfg.forceTouch)
             }
-            if oldCfg.menuBarMode != newCfg.menuBarMode {
+            if changes.menuBar {
                 self.applyMenuBarMode()
                 self.state.updateSamplingCadence()
             }
@@ -91,6 +86,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
+        state.noteStore.flush()
+        if state.noteStore.saveFailed {
+            let alert = NSAlert()
+            alert.messageText = "未保存のメモがあります"
+            alert.informativeText = "メモボードで保存を再試行してください。"
+            alert.addButton(withTitle: "終了を取り消す")
+            alert.addButton(withTitle: "変更を破棄して終了")
+            if alert.runModal() == .alertFirstButtonReturn {
+                state.openNotesBoard()
+                return .terminateCancel
+            }
+        }
         isTerminating = true
         Task {
             await state.shutdownServices()

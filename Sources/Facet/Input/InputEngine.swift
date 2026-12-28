@@ -7,7 +7,6 @@ import FacetCore
 /// 2. ⌘英かな (Left/Right Command single tap -> EISUU/KANA via `EikanaStateMachine`)
 /// 3. Custom F-key & Launcher/Clipboard hotkeys (`HotkeyRouter`)
 /// 4. External Mouse Scroll & Horizontal Spaces (`ScrollEventHandler`)
-/// 5. Hardware Force Touch pressure events (CGEventType 34) forwarded to `ForceTouchMonitor`
 final class InputEngine {
     private let lock = NSLock()
     private var config: AppConfig
@@ -16,11 +15,11 @@ final class InputEngine {
     private let eikana = EikanaStateMachine()
     private let scrollHandler = ScrollEventHandler()
     let functionKeyMapper = FunctionKeyMapper()
-    weak var forceTouchMonitor: ForceTouchMonitor?
     var onLauncherHotKey: (() -> Void)?
     var onClipboardHotKey: (() -> Void)?
     var onPotentialCopy: (() -> Void)?
 
+    private var suspended = false
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var mouseMoveTap: CFMachPort?
@@ -107,9 +106,6 @@ final class InputEngine {
         mask |= (1 << CGEventType.rightMouseDown.rawValue)
         mask |= (1 << CGEventType.otherMouseDown.rawValue)
         mask |= (1 << CGEventType.scrollWheel.rawValue)
-        // NSEvent.EventType.pressure raw value = 34 (macOS Force Touch physical pressure)
-        mask |= (1 << 34)
-
         let context = Unmanaged.passUnretained(self).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else { return Unmanaged.passUnretained(event) }
@@ -174,6 +170,18 @@ final class InputEngine {
         return true
     }
 
+    func suspendTaps() {
+        suspended = true
+        setMouseMoveTapEnabled(false)
+        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
+        hoverDrag.reset()
+    }
+
+    func resumeTaps() {
+        suspended = false
+        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+
     func stop() {
         if let moveTap = mouseMoveTap {
             CGEvent.tapEnable(tap: moveTap, enable: false)
@@ -214,6 +222,7 @@ final class InputEngine {
     }
 
     private func handleMouseMovedEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if suspended { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let moveTap = mouseMoveTap, mouseMoveTapEnabled {
                 CGEvent.tapEnable(tap: moveTap, enable: true)
@@ -245,6 +254,7 @@ final class InputEngine {
     // MARK: - Unified Event Dispatch (Runs on Main RunLoop)
 
     private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if suspended { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
@@ -275,17 +285,6 @@ final class InputEngine {
             lock.unlock()
             DispatchQueue.main.async { capture(code) }
             return nil
-        }
-
-        // Physical Force Touch pressure event (CGEventType rawValue == 34)
-        if type.rawValue == 34 {
-            if let nsEvent = NSEvent(cgEvent: event), nsEvent.type == .pressure,
-               let monitor = forceTouchMonitor {
-                if monitor.handlePressureEvent(stage: nsEvent.stage, pressure: Double(nsEvent.pressure)) {
-                    return nil
-                }
-            }
-            return Unmanaged.passUnretained(event)
         }
 
         switch type {

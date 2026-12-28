@@ -119,7 +119,7 @@ final class NoteStore: ObservableObject {
 
     init(fileURL: URL) {
         let base = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        self.archive = NoteArchive(url: fileURL)
         self.storageDirectoryURL = base
         self.fileURL = fileURL
         load()
@@ -350,55 +350,113 @@ final class NoteStore: ObservableObject {
         scheduleSave()
     }
 
+    private let archive: NoteArchive
+    private var revision = 0
+    @Published private(set) var readBlocked = false
+    var onSaveFailure: (() -> Void)?
+    @Published private(set) var saveFailed = false {
+        didSet { if saveFailed && !oldValue { onSaveFailure?() } }
+    }
+    @Published private(set) var recovered = false
+
+    func retry() {
+        if readBlocked { load() } else { flush() }
+    }
+
     func flush() {
         saveWorkItem?.cancel()
         saveWorkItem = nil
+        guard !readBlocked else { return }
+        revision &+= 1
         let snapshot = document.snapshot
-        let targetURL = fileURL
-        ioQueue.sync {
-            Self.writeSnapshot(snapshot, to: targetURL)
-        }
+        saveFailed = !ioQueue.sync { archive.save(snapshot) }
+        if !saveFailed && ioQueue.sync(execute: { !archive.recovered }) { recovered = false }
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else {
-            document = NotesDocument()
-            notes = []
-            managedLabels = []
-            return
-        }
-        if let snapshot = try? NotesSnapshot.decodeFlexible(from: data) {
-            document = NotesDocument(snapshot: snapshot)
+        do {
+            document = try archive.load()
+            recovered = archive.recovered
             notes = document.notes
             managedLabels = document.managedLabels
-        } else {
-            let backupURL = storageDirectoryURL.appendingPathComponent("notes.corrupted-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.copyItem(at: fileURL, to: backupURL)
-            document = NotesDocument()
-            notes = []
-            managedLabels = []
+            readBlocked = false
+        } catch {
+            readBlocked = true
         }
     }
 
     private func scheduleSave() {
+        guard !readBlocked else { return }
+        revision &+= 1
+        let expected = revision
         saveWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let snapshot = self.document.snapshot
-            let targetURL = self.fileURL
+            let archive = self.archive
             self.ioQueue.async {
-                Self.writeSnapshot(snapshot, to: targetURL)
+                let success = archive.save(snapshot)
+                let recovered = archive.recovered
+                DispatchQueue.main.async {
+                    guard expected == self.revision else { return }
+                    self.saveFailed = !success
+                    self.recovered = recovered
+                }
             }
         }
         saveWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
+}
 
-    private nonisolated static func writeSnapshot(_ snapshot: NotesSnapshot, to url: URL) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(snapshot) else { return }
-        try? data.write(to: url, options: [.atomic])
+/// 読み込み後は直列の保存キューだけで操作する。原本が外部で変わった場合も保護する。
+private final class NoteArchive: @unchecked Sendable {
+    let url: URL
+    private var previous: URL { url.appendingPathExtension("previous") }
+    private var original: Data?
+    private var saved: NotesSnapshot?
+    private(set) var recovered = false
+
+    init(url: URL) { self.url = url }
+
+    func load() throws -> NotesDocument {
+        original = try AtomicJSONStore.read(url)
+        let document: NotesDocument
+        if let original {
+            do {
+                document = NotesDocument(snapshot: try NotesSnapshot.decodeFlexible(from: original))
+            } catch {
+                let backup = try Data(contentsOf: previous)
+                document = NotesDocument(snapshot: try NotesSnapshot.decodeFlexible(from: backup))
+                try original.write(to: url.appendingPathExtension("corrupt-" + UUID().uuidString), options: .atomic)
+                recovered = true
+            }
+        } else {
+            document = NotesDocument()
+        }
+        saved = document.snapshot
+        return document
+    }
+
+    func save(_ snapshot: NotesSnapshot) -> Bool {
+        guard saved != snapshot else { return true }
+        do {
+            guard try AtomicJSONStore.read(url) == original else { return false }
+            if let original, !recovered {
+                try original.write(to: previous, options: .atomic)
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(snapshot)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            original = data
+            saved = snapshot
+            recovered = false
+            return true
+        } catch {
+            return false
+        }
     }
 }

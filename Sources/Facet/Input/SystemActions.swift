@@ -131,7 +131,9 @@ final class SystemActions {
         DispatchQueue.main.async {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.openApplication(at: engineURL, configuration: config)
+            NSWorkspace.shared.openApplication(at: engineURL, configuration: config) { _, error in
+                if let error { NSLog("スクリーンセーバー起動失敗 (%ld)", (error as NSError).code) }
+            }
         }
     }
 
