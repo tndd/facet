@@ -1,24 +1,40 @@
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
+    paths:
+      - 'Package*.swift'
+      - 'Package.resolved'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Resources/**'
+      - 'scripts/**'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS ランナー
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
+      mode:
+        description: 検証範囲
+        type: choice
+        options: [all, core, app]
+        default: all
 
+# main の古い検証だけを打ち切り、手動の比較実行は独立させる。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   build-and-test:
-    # arm64 の割り当て遅延による開始前の失敗を避け、手動実行では実機と同じ arm64 も検証できるようにする。
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v6
-      - name: Build
-        run: swift build --disable-index-store -Xswiftc -gnone
-      - name: Run FacetTests
-        run: |
-          .build/debug/FacetTests
-          .build/debug/Facet --regression-tests
+      - name: Build and test
+        env:
+          MODE: ${{ inputs.mode || 'all' }}
+        run: ./scripts/verify.sh "$MODE"

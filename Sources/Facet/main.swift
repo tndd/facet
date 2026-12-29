@@ -22,7 +22,7 @@ if CommandLine.arguments.contains("--check-trackpad") {
     exit(0)
 }
 
-if CommandLine.arguments.contains("--regression-tests") {
+if CommandLine.arguments.dropFirst().first == "--regression-tests" {
     try MainActor.assumeIsolated { try runRegressionTests() }
     exit(0)
 }
