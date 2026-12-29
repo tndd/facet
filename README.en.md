@@ -101,9 +101,14 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
 
 ## Build, Test & Install
 
+Run the full suite locally before merging. GitHub Actions runs it on code and build changes to main. Manual runs let you select a group and a runner (arm64 by default, with Intel available if queues are long).
+
 ```sh
-# Run unit tests
-swift run FacetTests
+./scripts/verify.sh
+
+# Select one or more suites, or omit names to run the whole group
+./scripts/verify.sh core input launcher    # input / power / launcher / terminal
+./scripts/verify.sh app terminal notes     # input / terminal / launcher / notes
 
 # Release build (outputs build/Facet.app)
 ./scripts/build.sh

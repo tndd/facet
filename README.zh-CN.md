@@ -101,9 +101,14 @@ Facet 将它们整合进一个 **零外部 Swift 依赖、无需屏幕录制权�
 
 ## 构建、测试与安装
 
+合并前请在本地运行全部测试。GitHub Actions 在 main 的代码或构建相关文件变更时运行全部测试。手动运行时可选择测试范围和运行器（默认 arm64，排队时也可选择 Intel）。
+
 ```sh
-# 运行单元测试
-swift run FacetTests
+./scripts/verify.sh
+
+# 可指定一个或多个测试名称，省略名称则运行整组
+./scripts/verify.sh core input launcher    # input / power / launcher / terminal
+./scripts/verify.sh app terminal notes     # input / terminal / launcher / notes
 
 # 发布构建（生成 build/Facet.app）
 ./scripts/build.sh
