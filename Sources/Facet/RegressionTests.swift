@@ -5,24 +5,46 @@ import FacetCore
 /// 本番の設定・履歴を使わず、アプリ層の非同期処理を実際のファイルで検証する。
 @MainActor
 func runRegressionTests() throws {
+    let suites: [(String, @MainActor (URL) throws -> Void)] = [
+        ("input", { _ in testInput() }),
+        ("terminal", testTerminal),
+        ("launcher", testLauncher),
+        ("notes", testNotes)
+    ]
+    let selected = Set(CommandLine.arguments.dropFirst(2))
+    guard selected.isSubset(of: suites.map(\.0)) else {
+        fputs("Usage: Facet --regression-tests [\(suites.map(\.0).joined(separator: " "))]\n", stderr)
+        exit(2)
+    }
+    for (name, run) in suites where selected.isEmpty || selected.contains(name) {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let elapsed = try ContinuousClock().measure { try run(root) }
+        print("app/\(name): \(elapsed)")
+    }
+    print("アプリ層の回帰テスト成功")
+}
+
+@MainActor
+private func testInput() {
     precondition(ForceTouchMonitor.gestureType == 29 && ForceTouchMonitor.gestureType != NSEvent.EventType.pressure.rawValue)
     for symbol in ["+", "=", "＋", "＝"] { precondition(BoardZoom.step(symbol) == 5) }
     for symbol in ["-", "−", "－"] { precondition(BoardZoom.step(symbol) == -5) }
     precondition(BoardZoom.step("f") == nil && BoardZoom.percent(1.15) == 115)
-    let fm = FileManager.default
-    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try fm.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? fm.removeItem(at: root) }
-    func waitFor(_ predicate: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
-        while !predicate() && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        precondition(predicate())
-    }
-    let vm = LauncherViewModel(appIndex: AppIndexService(), fileSearch: SpotlightFileSearch(),
+}
+
+@MainActor
+private func makeLauncher(root: URL) -> LauncherViewModel {
+    LauncherViewModel(appIndex: AppIndexService(), fileSearch: SpotlightFileSearch(),
         clipboardMonitor: ClipboardMonitor(maxItems: 5, url: root.appendingPathComponent("clips")),
         frecency: FrecencyStore())
+}
+
+@MainActor
+private func testTerminal(root: URL) {
+    let vm = makeLauncher(root: root)
     // 実際のキーハンドラーを通してターミナルの空入力と実行中の操作を検証する。
     _ = NSApplication.shared
     let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
@@ -48,7 +70,20 @@ func runRegressionTests() throws {
     precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) != nil && vm.effectiveMode == .terminal)
     vm.returnToAllMode()
     panel.close()
+}
 
+@MainActor
+private func testLauncher(root: URL) throws {
+    _ = NSApplication.shared
+    let vm = makeLauncher(root: root)
+    let fm = FileManager.default
+    func waitFor(file: StaticString = #fileID, line: UInt = #line, _ predicate: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !predicate() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(predicate(), "条件の成立を待機中にタイムアウト", file: file, line: line)
+    }
     func candidate(_ url: URL) -> LauncherResultKind {
         .file(SpotlightFileHit(id: url.path, name: url.lastPathComponent, path: url.path,
             parentDisplayPath: "", isDirectory: false, isApplication: false, lastUsedDate: nil))
@@ -90,6 +125,11 @@ func runRegressionTests() throws {
     vm.cleanupOnClose()
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     precondition(!executed && vm.results.isEmpty)
+}
+
+@MainActor
+private func testNotes(root: URL) throws {
+    let fm = FileManager.default
     let url = root.appendingPathComponent("notes.json")
     let store = NoteStore(fileURL: url)
     store.flush()
@@ -119,6 +159,5 @@ func runRegressionTests() throws {
     recovered.flush()
     let unchanged = try Data(contentsOf: url)
     precondition(unchanged == Data("broken".utf8))
-    print("アプリ層の回帰テスト成功")
 }
 #endif
