@@ -92,10 +92,140 @@ final class TerminalSession: ObservableObject {
 
     let emulator = TerminalEmulator(cols: 96, rows: 28)
 
-    private var masterFD: Int32 = -1
+    /// Shared thread-safe holder for the active PTY master file descriptor so read/write queues,
+    /// resize ioctls, cancel handlers, and deinit never double-close or write to a closed/recycled FD.
+    private final class PTYFDHolder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fd: Int32
+
+        init(_ fd: Int32) {
+            self.fd = fd
+        }
+
+        func withFD<R>(_ body: (Int32) -> R) -> R {
+            lock.lock()
+            defer { lock.unlock() }
+            return body(fd)
+        }
+
+        func closeIfOpen() {
+            lock.lock()
+            let current = fd
+            fd = -1
+            lock.unlock()
+            if current >= 0 {
+                Darwin.close(current)
+            }
+        }
+    }
+
+    /// Backpressure gate between readQueue and @MainActor so fast PTY producers (`yes`, `cat huge.log`)
+    /// pause kernel reads instead of flooding MainActor memory and freezing UI input.
+    private final class ReadBackpressure: @unchecked Sendable {
+        private let lock = NSLock()
+        private let highWaterBytes = 512 * 1024
+        private let lowWaterBytes = 128 * 1024
+        private var pendingBytes = 0
+        private var suspended = false
+        private weak var source: DispatchSourceRead?
+
+        init(source: DispatchSourceRead) {
+            self.source = source
+        }
+
+        func recordEnqueued(_ bytes: Int) {
+            lock.lock()
+            pendingBytes += bytes
+            var shouldSuspend = false
+            if !suspended && pendingBytes >= highWaterBytes {
+                suspended = true
+                shouldSuspend = true
+            }
+            let src = source
+            lock.unlock()
+            if shouldSuspend {
+                src?.suspend()
+            }
+        }
+
+        func recordConsumed(_ bytes: Int) {
+            lock.lock()
+            pendingBytes = max(0, pendingBytes - bytes)
+            var shouldResume = false
+            if suspended && pendingBytes <= lowWaterBytes {
+                suspended = false
+                shouldResume = true
+            }
+            let src = source
+            lock.unlock()
+            if shouldResume {
+                src?.resume()
+            }
+        }
+
+        func releaseBeforeCancel() {
+            lock.lock()
+            let wasSuspended = suspended
+            suspended = false
+            pendingBytes = 0
+            let src = source
+            source = nil
+            lock.unlock()
+            // libdispatch requires a suspended source to be resumed before final deallocation.
+            if wasSuspended {
+                src?.resume()
+            }
+        }
+    }
+
+    private final class WriteBudget: @unchecked Sendable {
+        private let lock = NSLock()
+        private var queuedBytes = 0
+        private let maxBytes = 2 * 1024 * 1024
+
+        func tryReserve(_ bytes: Int) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard queuedBytes + bytes <= maxBytes else { return false }
+            queuedBytes += bytes
+            return true
+        }
+
+        func release(_ bytes: Int) {
+            lock.lock()
+            queuedBytes = max(0, queuedBytes - bytes)
+            lock.unlock()
+        }
+    }
+
+    private final class PathExecutablesCache: @unchecked Sendable {
+        static let shared = PathExecutablesCache()
+        private let lock = NSLock()
+        private var entries: [String: Set<String>] = [:]
+
+        func get(_ pathEnv: String) -> Set<String>? {
+            lock.lock()
+            defer { lock.unlock() }
+            return entries[pathEnv]
+        }
+
+        func set(_ pathEnv: String, executables: Set<String>) {
+            lock.lock()
+            if entries.count >= 8 {
+                entries.removeAll()
+            }
+            entries[pathEnv] = executables
+            lock.unlock()
+        }
+    }
+
+    private var fdHolder: PTYFDHolder?
+    private var readBackpressure: ReadBackpressure?
     private var childPID: pid_t = -1
     private var readSource: DispatchSourceRead?
     private let readQueue = DispatchQueue(label: "facet.terminal.pty.read", qos: .userInteractive)
+    private let writeQueue = DispatchQueue(label: "facet.terminal.pty.write", qos: .userInteractive)
+    private let writeBudget = WriteBudget()
     private var tempConfigDir: URL?
     private var pendingCommand: String?
     private var activeBlockID: UUID?
@@ -103,6 +233,7 @@ final class TerminalSession: ObservableObject {
     private var sessionGeneration: UInt64 = 0
 
     private var pendingUIWorkItem: DispatchWorkItem?
+    private var pendingCommandScanWorkItem: DispatchWorkItem?
     private var needsBlockSync = false
     private var needsScreenSync = false
     private var cachedCommandNames: [String] = TerminalSession.shellBuiltins
@@ -124,12 +255,18 @@ final class TerminalSession: ObservableObject {
     }
 
     deinit {
-        let fd = masterFD
+        let holder = fdHolder
+        let bp = readBackpressure
+        let source = readSource
         let pid = childPID
         let dir = tempConfigDir
-        readSource?.cancel()
-        if fd >= 0 {
-            Darwin.close(fd)
+        pendingCommandScanWorkItem?.cancel()
+        bp?.releaseBeforeCancel()
+        if let source {
+            // Cancel handler owns closing holder; never double-close FD directly here.
+            source.cancel()
+        } else {
+            holder?.closeIfOpen()
         }
         if pid > 0 {
             _ = facet_pty_terminate_group(pid)
@@ -166,7 +303,7 @@ final class TerminalSession: ObservableObject {
         pendingCommand = nil
         activeBlockID = nil
         shellAliases = []
-        scheduleCommandNamesRefresh()
+        scheduleCommandNamesRefresh(delay: 0.12)
 
         let shellPath = Self.resolveShellPath()
         let isZsh = shellPath.hasSuffix("/zsh") || shellPath == "zsh"
@@ -239,29 +376,38 @@ final class TerminalSession: ObservableObject {
             return
         }
 
-        masterFD = spawnedFD
+        let holder = PTYFDHolder(spawnedFD)
+        fdHolder = holder
         childPID = spawnedPID
 
         let source = DispatchSource.makeReadSource(fileDescriptor: spawnedFD, queue: readQueue)
+        let backpressure = ReadBackpressure(source: source)
+        readBackpressure = backpressure
+        var readBuffer = [UInt8](repeating: 0, count: 16_384)
         source.setEventHandler { [weak self] in
-            var buffer = [UInt8](repeating: 0, count: 16_384)
             var chunks: [Data] = []
             var eof = false
 
-            while true {
-                let n = Darwin.read(spawnedFD, &buffer, buffer.count)
-                if n > 0 {
-                    chunks.append(Data(buffer[0..<n]))
-                    if chunks.count >= 16 { break }
-                } else if n == 0 {
+            holder.withFD { fd in
+                guard fd >= 0 else {
                     eof = true
-                    break
-                } else {
-                    if errno == EAGAIN || errno == EWOULDBLOCK {
+                    return
+                }
+                while true {
+                    let n = Darwin.read(fd, &readBuffer, readBuffer.count)
+                    if n > 0 {
+                        chunks.append(Data(readBuffer[0..<n]))
+                        if chunks.count >= 16 { break }
+                    } else if n == 0 {
+                        eof = true
+                        break
+                    } else {
+                        if errno == EAGAIN || errno == EINTR {
+                            break
+                        }
+                        eof = true
                         break
                     }
-                    eof = true
-                    break
                 }
             }
 
@@ -275,13 +421,17 @@ final class TerminalSession: ObservableObject {
                     for c in chunks { merged.append(c) }
                     combined = merged
                 }
+                let byteCount = combined.count
+                backpressure.recordEnqueued(byteCount)
                 Task { @MainActor [weak self] in
+                    defer { backpressure.recordConsumed(byteCount) }
                     guard let self, self.sessionGeneration == gen else { return }
                     self.consumePTYData(combined)
                 }
             }
 
             if eof {
+                backpressure.releaseBeforeCancel()
                 source.cancel()
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionGeneration == gen else { return }
@@ -290,7 +440,7 @@ final class TerminalSession: ObservableObject {
             }
         }
         source.setCancelHandler {
-            Darwin.close(spawnedFD)
+            holder.closeIfOpen()
         }
         readSource = source
         source.resume()
@@ -307,16 +457,20 @@ final class TerminalSession: ObservableObject {
         sessionGeneration &+= 1
         pendingUIWorkItem?.cancel()
         pendingUIWorkItem = nil
+        pendingCommandScanWorkItem?.cancel()
+        pendingCommandScanWorkItem = nil
         needsBlockSync = false
         needsScreenSync = false
 
+        readBackpressure?.releaseBeforeCancel()
+        readBackpressure = nil
         if let source = readSource {
             readSource = nil
-            masterFD = -1
+            fdHolder = nil
             source.cancel()
-        } else if masterFD >= 0 {
-            Darwin.close(masterFD)
-            masterFD = -1
+        } else if let holder = fdHolder {
+            fdHolder = nil
+            holder.closeIfOpen()
         }
 
         let pid = childPID
@@ -356,8 +510,10 @@ final class TerminalSession: ObservableObject {
         let clampedRows = max(6, min(160, rows))
         guard clampedCols != emulator.cols || clampedRows != emulator.rows else { return }
         emulator.resize(cols: clampedCols, rows: clampedRows)
-        if masterFD >= 0 {
-            _ = facet_pty_set_winsize(masterFD, UInt16(clampedCols), UInt16(clampedRows))
+        fdHolder?.withFD { fd in
+            if fd >= 0 {
+                _ = facet_pty_set_winsize(fd, UInt16(clampedCols), UInt16(clampedRows))
+            }
         }
         screenRevision &+= 1
     }
@@ -422,7 +578,7 @@ final class TerminalSession: ObservableObject {
     }
 
     func sendRawInput(_ text: String) {
-        guard masterFD >= 0, !text.isEmpty else { return }
+        guard fdHolder != nil, !text.isEmpty else { return }
         writeDataToPTY(Data(text.utf8))
     }
 
@@ -436,7 +592,7 @@ final class TerminalSession: ObservableObject {
     }
 
     func sendControl(_ byte: UInt8) {
-        guard masterFD >= 0 else { return }
+        guard fdHolder != nil else { return }
         writeDataToPTY(Data([byte]))
     }
 
@@ -588,38 +744,52 @@ final class TerminalSession: ObservableObject {
         return (tokenStart, commonInput, candidates)
     }
 
-    private func scheduleCommandNamesRefresh() {
+    private func scheduleCommandNamesRefresh(delay: TimeInterval = 0.06) {
+        pendingCommandScanWorkItem?.cancel()
         commandScanGeneration &+= 1
         let gen = commandScanGeneration
         let pathEnv = shellPathEnv
         let aliases = shellAliases
         let builtins = Self.shellBuiltins
 
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            var seen = Set<String>(builtins)
-            for aliasName in aliases where !aliasName.isEmpty {
-                seen.insert(aliasName)
-            }
-            let fm = FileManager.default
-            var visitedDirs = Set<String>()
-            for rawDir in pathEnv.split(separator: ":") {
-                let dir = String(rawDir)
-                guard !dir.isEmpty, visitedDirs.insert(dir).inserted else { continue }
-                guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-                for name in items where !name.hasPrefix(".") {
-                    if seen.contains(name) { continue }
-                    let fullPath = (dir as NSString).appendingPathComponent(name)
-                    if fm.isExecutableFile(atPath: fullPath) {
-                        seen.insert(name)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let pathBins: Set<String>
+                if let cachedPathBins = PathExecutablesCache.shared.get(pathEnv) {
+                    pathBins = cachedPathBins
+                } else {
+                    var found = Set<String>()
+                    let fm = FileManager.default
+                    var visitedDirs = Set<String>()
+                    for rawDir in pathEnv.split(separator: ":") {
+                        let dir = String(rawDir)
+                        guard !dir.isEmpty, visitedDirs.insert(dir).inserted else { continue }
+                        guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                        for name in items where !name.hasPrefix(".") {
+                            if found.contains(name) { continue }
+                            let fullPath = (dir as NSString).appendingPathComponent(name)
+                            if fm.isExecutableFile(atPath: fullPath) {
+                                found.insert(name)
+                            }
+                        }
                     }
+                    PathExecutablesCache.shared.set(pathEnv, executables: found)
+                    pathBins = found
+                }
+
+                var seen = pathBins
+                for b in builtins { seen.insert(b) }
+                for aliasName in aliases where !aliasName.isEmpty { seen.insert(aliasName) }
+                let sorted = seen.sorted()
+                Task { @MainActor [weak self] in
+                    guard let self, self.commandScanGeneration == gen else { return }
+                    self.cachedCommandNames = sorted
                 }
             }
-            let sorted = seen.sorted()
-            Task { @MainActor [weak self] in
-                guard let self, self.commandScanGeneration == gen else { return }
-                self.cachedCommandNames = sorted
-            }
         }
+        pendingCommandScanWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func refreshGitBranchAsync(for directory: String) {
@@ -639,18 +809,43 @@ final class TerminalSession: ObservableObject {
     // MARK: - Private PTY I/O & Event Dispatch
 
     private func writeDataToPTY(_ data: Data) {
-        let fd = masterFD
-        guard fd >= 0 else { return }
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var offset = 0
-            while offset < data.count {
-                let written = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
-                if written > 0 {
-                    offset += written
-                } else if errno == EAGAIN || errno == EINTR {
-                    usleep(1000)
-                } else {
+        guard let holder = fdHolder, !data.isEmpty else { return }
+        let byteCount = data.count
+        let budget = writeBudget
+        guard budget.tryReserve(byteCount) else { return }
+
+        writeQueue.async {
+            defer { budget.release(byteCount) }
+            // Write asynchronously off @MainActor using poll(POLLOUT) with a bounded deadline
+            // so stalled/non-reading child processes can never deadlock the main thread.
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                let deadline = Date().addingTimeInterval(2.0)
+                while offset < data.count {
+                    let step = holder.withFD { fd -> (written: Int, err: Int32, closed: Bool) in
+                        guard fd >= 0 else { return (0, 0, true) }
+                        let n = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
+                        return (n, errno, false)
+                    }
+                    if step.closed { break }
+                    if step.written > 0 {
+                        offset += step.written
+                        continue
+                    }
+                    if step.err == EINTR { continue }
+                    if step.err == EAGAIN || step.err == EWOULDBLOCK {
+                        let remainingMs = Int32(max(0, (deadline.timeIntervalSinceNow * 1000.0).rounded()))
+                        guard remainingMs > 0 else { break }
+                        let ready = holder.withFD { fd -> Bool in
+                            guard fd >= 0 else { return false }
+                            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                            let r = poll(&pfd, 1, min(remainingMs, 100))
+                            return r > 0 && (pfd.revents & Int16(POLLOUT)) != 0
+                        }
+                        if !ready && Date() >= deadline { break }
+                        continue
+                    }
                     break
                 }
             }
@@ -739,7 +934,7 @@ final class TerminalSession: ObservableObject {
 
     private func finishActiveBlock(exitCode: Int) {
         needsBlockSync = false
-        syncActiveBlockFromBuffer()
+        syncActiveBlockFromBuffer(includePlainText: true)
         if let activeID = activeBlockID,
            let idx = blocks.firstIndex(where: { $0.id == activeID }) {
             blocks[idx].isRunning = false
@@ -749,6 +944,8 @@ final class TerminalSession: ObservableObject {
         activeBlockID = nil
         emulator.activeBlockBuffer = nil
         isCommandRunning = false
+        // Refresh git branch in case the finished command was `git checkout` / `git switch` in-place.
+        refreshGitBranchAsync(for: currentCwd)
         flushUINow()
     }
 
@@ -787,7 +984,7 @@ final class TerminalSession: ObservableObject {
         }
     }
 
-    private func syncActiveBlockFromBuffer() {
+    private func syncActiveBlockFromBuffer(includePlainText: Bool = false) {
         guard let activeID = activeBlockID,
               let buffer = emulator.activeBlockBuffer,
               let idx = blocks.firstIndex(where: { $0.id == activeID }) else {
@@ -795,7 +992,9 @@ final class TerminalSession: ObservableObject {
         }
         let rendered = buffer.renderedLines()
         blocks[idx].renderedLines = rendered
-        blocks[idx].plainText = TerminalBlockBuffer.plainText(from: rendered)
+        if includePlainText {
+            blocks[idx].plainText = TerminalBlockBuffer.plainText(from: rendered)
+        }
         blocks[idx].truncatedLineCount = buffer.truncatedLineCount
         blocks[idx].outputRevision &+= 1
     }

@@ -211,6 +211,11 @@ struct NotesBoardView: View {
             }
         }
         .onDisappear { commandBus.onEscape = nil }
+        .onChange(of: store.notes) { _, _ in
+            if let session = editing.session, store.note(id: session.noteID) == nil {
+                editing.close()
+            }
+        }
         .onChange(of: scope) { _, newScope in
             if case .color = newScope {
                 selectedColorFilter = nil

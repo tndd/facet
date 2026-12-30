@@ -36,24 +36,25 @@ final class SpotlightFileSearch {
         let timestamp: TimeInterval
     }
 
-    private let queue = DispatchQueue(label: "facet.launcher.spotlight", qos: .userInteractive, attributes: .concurrent)
+    private let queue = DispatchQueue(label: "facet.launcher.spotlight", qos: .userInitiated, attributes: .concurrent)
+    /// Bounds concurrent synchronous MDQuery executions to avoid flooding mds_stores and thread pools.
+    private let mdQuerySemaphore = DispatchSemaphore(value: 3)
     private let lock = NSLock()
 
     // Files mode state
-    private var activeQueries: [UInt64: [MDQuery]] = [:]
     private var pendingWork: DispatchWorkItem?
     private var generation: UInt64 = 0
-    private var cachedScopes: [String]?
+    private var cachedScopes: (fetchedAt: TimeInterval, scopes: [String])?
     private var recentCache: [String: CacheEntry] = [:]
 
     // All mode Spotlight `.app` discovery state (Alfred-style session cache)
-    private var activeAppQueries: [UInt64: MDQuery] = [:]
     private var appPendingWork: DispatchWorkItem?
     private var appGeneration: UInt64 = 0
-    private var discoveredAppsByPath: [String: IndexedApp] = [:]
+    private var discoveredAppsByPath: [String: (app: IndexedApp, lastSeen: TimeInterval)] = [:]
     private var recentAppQueryCache: [String: AppQueryCacheEntry] = [:]
 
     private static let cacheTTL: TimeInterval = 30.0
+    private static let scopesTTL: TimeInterval = 180.0
     private static let maxCacheEntries = 24
     private static let maxDiscoveredApps = 128
     private static let priorityLaneMaxRawCount = 150
@@ -84,12 +85,7 @@ final class SpotlightFileSearch {
         generation &+= 1
         pendingWork?.cancel()
         pendingWork = nil
-        let running = activeQueries.values.flatMap { $0 }
-        activeQueries.removeAll()
         lock.unlock()
-        for q in running {
-            MDQueryStop(q)
-        }
     }
 
     func cancelAppSearch() {
@@ -97,12 +93,7 @@ final class SpotlightFileSearch {
         appGeneration &+= 1
         appPendingWork?.cancel()
         appPendingWork = nil
-        let running = Array(activeAppQueries.values)
-        activeAppQueries.removeAll()
         lock.unlock()
-        for q in running {
-            MDQueryStop(q)
-        }
     }
 
     func invalidate(path: String) {
@@ -136,7 +127,7 @@ final class SpotlightFileSearch {
     func cachedDiscoveredApps() -> [IndexedApp] {
         lock.lock()
         defer { lock.unlock() }
-        return Array(discoveredAppsByPath.values)
+        return discoveredAppsByPath.values.map(\.app)
     }
 
     /// Searches home-scoped Spotlight files using the 2-lane streaming strategy (priority exact/folder + broad word-prefix).
@@ -144,7 +135,7 @@ final class SpotlightFileSearch {
     func search(
         term rawTerm: String,
         limit: Int = 40,
-        debounceMs: Int = 8,
+        debounceMs: Int = 65,
         completion: @escaping @Sendable ([SpotlightFileHit]) -> Void
     ) {
         let trimmed = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -219,10 +210,11 @@ final class SpotlightFileSearch {
     }
 
     private func resolveSearchScopes() -> [String] {
+        let nowUptime = ProcessInfo.processInfo.systemUptime
         lock.lock()
-        if let existing = cachedScopes {
+        if let existing = cachedScopes, (nowUptime - existing.fetchedAt) <= Self.scopesTTL {
             lock.unlock()
-            return existing
+            return existing.scopes
         }
         lock.unlock()
 
@@ -242,7 +234,7 @@ final class SpotlightFileSearch {
         }
         let resolved = scopes.isEmpty ? [home] : scopes
         lock.lock()
-        cachedScopes = resolved
+        cachedScopes = (nowUptime, resolved)
         lock.unlock()
         return resolved
     }
@@ -320,59 +312,61 @@ final class SpotlightFileSearch {
             stateLock.unlock()
         }
 
-        group.wait()
-        guard isCurrent(expectedGeneration) else { return }
+        // Use group.notify instead of blocking a worker thread in group.wait()!
+        group.notify(queue: queue) { [weak self] in
+            guard let self, self.isCurrent(expectedGeneration) else { return }
 
-        stateLock.lock()
-        let pHits = priorityHits
-        let bHits = broadHits
-        let alreadyStreamed = streamedPaths
-        stateLock.unlock()
+            stateLock.lock()
+            let pHits = priorityHits
+            let bHits = broadHits
+            let alreadyStreamed = streamedPaths
+            stateLock.unlock()
 
-        let primaryRanked = mergeAndRankFileHits(
-            [pHits, bHits],
-            tokens: tokens,
-            now: now,
-            limit: limit
-        )
-        let cleanPrimaryCount = primaryRanked.reduce(0) {
-            $0 + (SpotlightQueryHelper.noisePenalty(forPath: $1.path) == 0 ? 1 : 0)
-        }
-
-        if !primaryRanked.isEmpty {
-            if cleanPrimaryCount >= 4 {
-                storeCache(key: cacheKey, hits: primaryRanked)
+            let primaryRanked = self.mergeAndRankFileHits(
+                [pHits, bHits],
+                tokens: tokens,
+                now: now,
+                limit: limit
+            )
+            let cleanPrimaryCount = primaryRanked.reduce(0) {
+                $0 + (SpotlightQueryHelper.noisePenalty(forPath: $1.path) == 0 ? 1 : 0)
             }
-            if primaryRanked.map(\.path) != alreadyStreamed {
-                DispatchQueue.main.async { completion(primaryRanked) }
+
+            if !primaryRanked.isEmpty {
+                if cleanPrimaryCount >= 4 {
+                    self.storeCache(key: cacheKey, hits: primaryRanked)
+                }
+                if primaryRanked.map(\.path) != alreadyStreamed {
+                    DispatchQueue.main.async { completion(primaryRanked) }
+                }
+            } else if alreadyStreamed.isEmpty && leafToken.count < 2 {
+                DispatchQueue.main.async { completion([]) }
+                return
             }
-        } else if alreadyStreamed.isEmpty && leafToken.count < 2 {
-            DispatchQueue.main.async { completion([]) }
-            return
-        }
 
-        // Run slower mid-word `*leaf*` fallback only when fewer than 4 clean hits were found and leaf >= 2 chars.
-        guard cleanPrimaryCount < 4, leafToken.count >= 2 else { return }
+            // Run slower mid-word `*leaf*` fallback only when fewer than 4 clean hits were found and leaf >= 2 chars.
+            guard cleanPrimaryCount < 4, leafToken.count >= 2 else { return }
 
-        let fallbackPredicate = "(kMDItemFSName == '*\(escapedLeaf)*'cd || kMDItemDisplayName == '*\(escapedLeaf)*'cd)"
-        let fallbackHits = runFileMDQuery(
-            predicate: fallbackPredicate,
-            scopes: scopes,
-            maxRawCount: Self.fallbackLaneMaxRawCount,
-            expectedGeneration: expectedGeneration
-        )
+            let fallbackPredicate = "(kMDItemFSName == '*\(escapedLeaf)*'cd || kMDItemDisplayName == '*\(escapedLeaf)*'cd)"
+            let fallbackHits = self.runFileMDQuery(
+                predicate: fallbackPredicate,
+                scopes: scopes,
+                maxRawCount: Self.fallbackLaneMaxRawCount,
+                expectedGeneration: expectedGeneration
+            )
 
-        guard isCurrent(expectedGeneration) else { return }
+            guard self.isCurrent(expectedGeneration) else { return }
 
-        let finalRanked = mergeAndRankFileHits(
-            [primaryRanked, fallbackHits],
-            tokens: tokens,
-            now: now,
-            limit: limit
-        )
-        storeCache(key: cacheKey, hits: finalRanked)
-        if finalRanked.map(\.path) != primaryRanked.map(\.path) || primaryRanked.isEmpty {
-            DispatchQueue.main.async { completion(finalRanked) }
+            let finalRanked = self.mergeAndRankFileHits(
+                [primaryRanked, fallbackHits],
+                tokens: tokens,
+                now: now,
+                limit: limit
+            )
+            self.storeCache(key: cacheKey, hits: finalRanked)
+            if finalRanked.map(\.path) != primaryRanked.map(\.path) || primaryRanked.isEmpty {
+                DispatchQueue.main.async { completion(finalRanked) }
+            }
         }
     }
 
@@ -418,6 +412,9 @@ final class SpotlightFileSearch {
         expectedGeneration: UInt64
     ) -> [SpotlightFileHit] {
         guard isCurrent(expectedGeneration) else { return [] }
+        mdQuerySemaphore.wait()
+        defer { mdQuerySemaphore.signal() }
+        guard isCurrent(expectedGeneration) else { return [] }
 
         guard let query = MDQueryCreate(
             kCFAllocatorDefault,
@@ -428,32 +425,13 @@ final class SpotlightFileSearch {
             return []
         }
 
-        lock.lock()
-        if generation != expectedGeneration {
-            lock.unlock()
-            return []
-        }
-        activeQueries[expectedGeneration, default: []].append(query)
-        lock.unlock()
-
         MDQuerySetSearchScope(query, scopes as CFArray, 0)
         MDQuerySetMaxCount(query, maxRawCount)
 
+        // Never call MDQueryStop across threads on a synchronously executing MDQuery;
+        // check generation before and after execution instead.
         let ok = MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue))
-
-        lock.lock()
-        if var list = activeQueries[expectedGeneration] {
-            list.removeAll { $0 === query }
-            if list.isEmpty {
-                activeQueries.removeValue(forKey: expectedGeneration)
-            } else {
-                activeQueries[expectedGeneration] = list
-            }
-        }
-        let stillCurrent = (generation == expectedGeneration)
-        lock.unlock()
-
-        guard ok, stillCurrent else { return [] }
+        guard ok, isCurrent(expectedGeneration) else { return [] }
 
         let total = MDQueryGetResultCount(query)
         var hits: [SpotlightFileHit] = []
@@ -500,6 +478,9 @@ final class SpotlightFileSearch {
         completion: @escaping @Sendable (Bool) -> Void
     ) {
         guard isCurrentAppSearch(expectedGeneration) else { return }
+        mdQuerySemaphore.wait()
+        defer { mdQuerySemaphore.signal() }
+        guard isCurrentAppSearch(expectedGeneration) else { return }
 
         let scopes = resolveSearchScopes()
         let escaped = SpotlightQueryHelper.escapeQueryLiteral(term)
@@ -514,27 +495,11 @@ final class SpotlightFileSearch {
             return
         }
 
-        lock.lock()
-        if appGeneration != expectedGeneration {
-            lock.unlock()
-            return
-        }
-        activeAppQueries[expectedGeneration] = query
-        lock.unlock()
-
         MDQuerySetSearchScope(query, scopes as CFArray, 0)
         MDQuerySetMaxCount(query, Self.appLaneMaxRawCount)
 
         let ok = MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue))
-
-        lock.lock()
-        if activeAppQueries[expectedGeneration] === query {
-            activeAppQueries.removeValue(forKey: expectedGeneration)
-        }
-        let stillCurrent = (appGeneration == expectedGeneration)
-        lock.unlock()
-
-        guard ok, stillCurrent else { return }
+        guard ok, isCurrentAppSearch(expectedGeneration) else { return }
 
         let total = MDQueryGetResultCount(query)
         let fm = FileManager.default
@@ -578,11 +543,15 @@ final class SpotlightFileSearch {
             if discoveredAppsByPath[app.path] == nil {
                 didChange = true
             }
-            discoveredAppsByPath[app.path] = app
+            discoveredAppsByPath[app.path] = (app, nowUptime)
         }
         if discoveredAppsByPath.count > Self.maxDiscoveredApps {
             let overflow = discoveredAppsByPath.count - Self.maxDiscoveredApps
-            for key in discoveredAppsByPath.keys.prefix(overflow) {
+            let oldestKeys = discoveredAppsByPath
+                .sorted { $0.value.lastSeen < $1.value.lastSeen }
+                .prefix(overflow)
+                .map(\.key)
+            for key in oldestKeys {
                 discoveredAppsByPath.removeValue(forKey: key)
             }
         }

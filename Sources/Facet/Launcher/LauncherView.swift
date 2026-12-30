@@ -361,11 +361,11 @@ struct LauncherView: View {
                                     )
                                     .id(item.id)
                                     .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        vm.selectedIndex = idx
-                                    }
                                     .onTapGesture(count: 2) {
                                         vm.activate(index: idx)
+                                    }
+                                    .onTapGesture {
+                                        vm.selectedIndex = idx
                                     }
                                 }
                             }

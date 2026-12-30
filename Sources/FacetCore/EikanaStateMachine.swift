@@ -60,6 +60,11 @@ public final class EikanaStateMachine {
         }
 
         if commandFlagPresent {
+            // If already cancelled while Command stays held (e.g. both Cmd keys pressed and one released),
+            // do not re-arm a new candidate until all Command keys are released.
+            if cancelled {
+                return nil
+            }
             // If another Command was already held down, cancel (both Cmd keys pressed together)
             if activeCandidate != nil && activeCandidate != side {
                 cancelCurrentTap()
@@ -67,7 +72,6 @@ public final class EikanaStateMachine {
             }
             activeCandidate = side
             pressedAt = now
-            cancelled = false
             return nil
         } else {
             // Command released

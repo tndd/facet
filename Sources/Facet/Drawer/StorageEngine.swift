@@ -36,6 +36,7 @@ struct RestorePosition {
     var count: Int { selected.count }
     var selectedIDs: Set<CGWindowID> { Set(selected.keys) }
     var isCollapsed: Bool { boundary.map { $0.length > 100 } ?? false }
+    var hasStoredOrSavedItems: Bool { !selected.isEmpty || !savedKeys.isEmpty || boundary != nil }
 
     private var savedKeys: Set<String> {
         get { Set(defaults.stringArray(forKey: "facet.drawer.selectedIdentities") ?? []) }
@@ -43,13 +44,24 @@ struct RestorePosition {
     }
 
     func items() -> [MenuIcon] {
-        let live = StatusWindows.list(excludingPID: getpid())
-        return live.map { icon in
+        applySelectedMetadata(to: StatusWindows.list(excludingPID: getpid()))
+    }
+
+    func itemsAsync() async -> [MenuIcon] {
+        let myPID = getpid()
+        let live = await Task.detached(priority: .utility) {
+            StatusWindows.list(excludingPID: myPID)
+        }.value
+        return applySelectedMetadata(to: live)
+    }
+
+    private func applySelectedMetadata(to live: [MenuIcon]) -> [MenuIcon] {
+        live.map { icon in
             guard let saved = selected[icon.id] else { return icon }
             return MenuIcon(
                 id: icon.id, pid: icon.pid, bundleID: icon.bundleID,
                 name: saved.name, detail: saved.detail, frame: icon.frame,
-                stableKey: saved.stableKey, identifier: saved.identifier
+                stableKey: saved.stableKey, identifier: saved.identifier, appPath: icon.appPath ?? saved.appPath
             )
         }
     }
@@ -160,18 +172,19 @@ struct RestorePosition {
         for icon in unselected.reversed() { try await mover.move(icon, beside: id, left: false) }
         let width = min(10_000, max(500, (NSScreen.screens.map(\.frame.width).max() ?? 1470) * 2))
         boundary.length = width
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let screenBounds: [CGRect] = NSScreen.screens.map { screen in
+            CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)
+        }
         let deadline = Date().addingTimeInterval(1)
         while Date() < deadline {
             guard controlsAreVisible(controls.map(\.id)) else {
                 throw SwitchFailure(message: "操作ボタンがノッチや画面外に隠れるため、収納を解除しました")
             }
             if selected.keys.allSatisfy({ key in
-                guard let f = StatusWindows.frame(key) else { return false }
-                return !NSScreen.screens.contains { screen in
-                    let h = NSScreen.screens.first?.frame.height ?? 0
-                    let bounds = CGRect(x: screen.frame.minX, y: h - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)
-                    return f.intersects(bounds)
-                }
+                // A zero-width/unmapped status window (frame == nil) is already hidden off-screen.
+                guard let f = StatusWindows.frame(key) else { return true }
+                return !screenBounds.contains { f.intersects($0) }
             }) { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -183,17 +196,26 @@ struct RestorePosition {
         guard !isBusy else { throw SwitchFailure(message: "アイコンを処理中です") }
         isBusy = true
         defer { isBusy = false; onChange?() }
-        do { try await change(icon, hidden, persist: true) }
-        catch {
-            // Preserve persisted savedKeys on transient move failure (e.g., user moved mouse).
-            resetRuntimeStorage(clearSavedKeys: false)
+        do {
+            try await change(icon, hidden, persist: true, shouldCollapse: true)
+        } catch {
+            // Preserve existing stored icons on transient move failure (e.g., user moved mouse);
+            // only clean up boundary if nothing is stored, or re-collapse previously stored icons.
+            if selected.isEmpty {
+                removeBoundary()
+            } else if !isCollapsed {
+                try? await collapse()
+            }
             throw error
         }
     }
 
-    private func change(_ icon: MenuIcon, _ hidden: Bool, persist: Bool) async throws {
+    private func change(_ icon: MenuIcon, _ hidden: Bool, persist: Bool, shouldCollapse: Bool = true) async throws {
         if hidden == selectedIDs.contains(icon.id) { return }
         guard icon.protectedReason == nil else { throw SwitchFailure(message: icon.protectedReason!) }
+        if isCollapsed {
+            try await expand()
+        }
         let live = items()
         guard let current = live.first(where: { $0.id == icon.id && $0.pid == icon.pid }) else {
             throw SwitchFailure(message: "対象のアイコンが終了しました。一覧を更新してください。")
@@ -215,7 +237,9 @@ struct RestorePosition {
             insertionOrder.removeAll { $0 == icon.id }
             if persist, let key = current.stableKey { var keys = savedKeys; keys.remove(key); savedKeys = keys }
         }
-        try await collapse()
+        if shouldCollapse {
+            try await collapse()
+        }
     }
 
     func toggleTemporaryReveal() async throws {
@@ -233,7 +257,10 @@ struct RestorePosition {
         guard !isBusy else { return }
         isBusy = true
         defer { isBusy = false; onChange?() }
-        do { try await collapse() } catch { resetRuntimeStorage(clearSavedKeys: false); throw error }
+        do { try await collapse() } catch {
+            if selected.isEmpty { removeBoundary() }
+            throw error
+        }
     }
 
     func restoreAll(keepSelection: Bool) async throws {
@@ -242,10 +269,13 @@ struct RestorePosition {
         defer { isBusy = false; onChange?() }
         let saved = savedKeys
         do {
+            if isCollapsed {
+                try await expand()
+            }
             for id in insertionOrder.reversed() {
                 guard let icon = selected[id] else { continue }
                 if StatusWindows.frame(id) == nil { selected.removeValue(forKey: id); continue }
-                try await change(icon, false, persist: !keepSelection)
+                try await change(icon, false, persist: !keepSelection, shouldCollapse: false)
             }
         } catch { resetRuntimeStorage(clearSavedKeys: !keepSelection); throw error }
         removeBoundary()
@@ -257,16 +287,26 @@ struct RestorePosition {
 
     func reconcile() async throws {
         guard !isBusy else { return }
-        let live = items()
+        let keys = savedKeys
+        guard !selected.isEmpty || !keys.isEmpty || boundary != nil else { return }
+        let live = await itemsAsync()
         let available = Set(live.map(\.id))
         for id in Array(selected.keys) where !available.contains(id) {
             selected.removeValue(forKey: id)
             positions.removeValue(forKey: id)
             insertionOrder.removeAll { $0 == id }
         }
-        for icon in live where !selectedIDs.contains(icon.id) && icon.stableKey.map(savedKeys.contains) == true && icon.protectedReason == nil {
-            try await setHidden(icon, true)
+        let toHide = live.filter { !selectedIDs.contains($0.id) && $0.stableKey.map(keys.contains) == true && $0.protectedReason == nil }
+        if !toHide.isEmpty {
+            isBusy = true
+            defer { isBusy = false; onChange?() }
+            if isCollapsed { try await expand() }
+            for icon in toHide {
+                try await change(icon, true, persist: false, shouldCollapse: false)
+            }
+            if boundary != nil { try await collapse() }
+        } else if boundary != nil {
+            try await rehide()
         }
-        if boundary != nil { try await rehide() }
     }
 }

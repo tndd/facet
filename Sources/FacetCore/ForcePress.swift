@@ -4,20 +4,23 @@ import Foundation
 public struct ForcePress {
     public init() {}
     public private(set) var activeFingers: Int = 0
-    private var lastTargetFingerCountTime: TimeInterval = -100
+    private var lastTargetFingerCountTime: TimeInterval?
     public private(set) var currentStage: Int = 0
     public private(set) var currentPressure: Double = 0.0
     private var stage1HighPressureSince: TimeInterval?
     private var armed = true
-    private var lastTriggerTime: TimeInterval = -100
+    private var lastTriggerTime: TimeInterval?
 
     public mutating func touch(_ fingers: Int, config: ForceTouchConfig, now: Double) {
+        let previousFingers = activeFingers
         activeFingers = fingers
-        if fingers == config.fingerCount {
+        // Stamp on both entering and leaving target fingerCount so edge-only C callbacks
+        // still preserve the 0.22s grace window when a finger lifts slightly during a deep press.
+        if previousFingers == config.fingerCount || fingers == config.fingerCount {
             lastTargetFingerCountTime = now
         }
         if fingers == 0 {
-            lastTargetFingerCountTime = -100
+            lastTargetFingerCountTime = nil
             currentStage = 0
             currentPressure = 0.0
             stage1HighPressureSince = nil
@@ -25,11 +28,18 @@ public struct ForcePress {
         }
     }
 
+    /// True only when current finger count is at target or within the 0.22s grace window after leaving target.
+    public func isCandidate(config cfg: ForceTouchConfig, now: Double) -> Bool {
+        if activeFingers == cfg.fingerCount { return true }
+        guard activeFingers == max(2, cfg.fingerCount - 1),
+              let lastTarget = lastTargetFingerCountTime else { return false }
+        return (now - lastTarget) <= 0.22
+    }
+
     public mutating func press(stage: Int, pressure: Double, config cfg: ForceTouchConfig, now: Double) -> CuratedAction? {
         currentStage = stage
         currentPressure = pressure
-        let fingers = activeFingers
-        let recentMatch = (fingers == cfg.fingerCount) || (fingers == max(2, cfg.fingerCount - 1) && (now - lastTargetFingerCountTime) <= 0.22)
+        let recentMatch = isCandidate(config: cfg, now: now)
         if stage == 0 {
             armed = true
             stage1HighPressureSince = nil
@@ -60,7 +70,8 @@ public struct ForcePress {
         }
 
         let cooldown = Double(max(300, cfg.cooldownMs)) / 1000.0
-        if cfg.enabled, recentMatch, triggered, armed, now - lastTriggerTime >= cooldown {
+        let cooledDown = lastTriggerTime.map { now - $0 >= cooldown } ?? true
+        if cfg.enabled, recentMatch, triggered, armed, cooledDown {
             armed = false
             lastTriggerTime = now
             stage1HighPressureSince = nil

@@ -121,7 +121,40 @@ public enum PowerlogReader {
         }
     }
 
-    // MARK: - Unified Dashboard Snapshot (Single WAL Snapshot + Single BatteryUI Scan)
+    // MARK: - Unified Dashboard Snapshot (Single WAL Snapshot + File Stamp Cache + Single BatteryUI Scan)
+
+    private struct FileFingerprint: Equatable {
+        let dbInode: UInt64
+        let dbSize: UInt64
+        let dbMtime: TimeInterval
+        let walSize: UInt64
+        let walMtime: TimeInterval
+
+        static func capture(path: String) -> FileFingerprint? {
+            let fm = FileManager.default
+            guard let dbAttrs = try? fm.attributesOfItem(atPath: path) else { return nil }
+            let dbInode = (dbAttrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            let dbSize = (dbAttrs[.size] as? NSNumber)?.uint64Value ?? 0
+            let dbMtime = (dbAttrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let walAttrs = try? fm.attributesOfItem(atPath: path + "-wal")
+            let walSize = (walAttrs?[.size] as? NSNumber)?.uint64Value ?? 0
+            let walMtime = (walAttrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return FileFingerprint(dbInode: dbInode, dbSize: dbSize, dbMtime: dbMtime, walSize: walSize, walMtime: walMtime)
+        }
+    }
+
+    private struct SnapshotCacheEntry {
+        let fingerprint: FileFingerprint
+        let includeBatteryBackfill: Bool
+        let energyHours: Double
+        let limit: Int
+        let capturedAt: TimeInterval
+        let snapshot: DashboardSnapshot
+    }
+
+    private static let cacheLock = NSLock()
+    private static var lastSnapshotCache: SnapshotCacheEntry?
+    private static var cachedSlopeStats: (capturedAt: TimeInterval, fingerprint: FileFingerprint, stats: BatteryDrainSlopeStats)?
 
     public static func readDashboardSnapshot(
         includeBatteryBackfill: Bool = true,
@@ -130,6 +163,23 @@ public enum PowerlogReader {
         now: Date = Date(),
         resolveBundle: (String) -> (name: String, path: String?)
     ) -> DashboardSnapshot {
+        let nowTs = now.timeIntervalSince1970
+        let fp = FileFingerprint.capture(path: powerlogPath)
+        if let fp {
+            cacheLock.lock()
+            if let entry = lastSnapshotCache,
+               entry.fingerprint == fp,
+               entry.energyHours == energyHours,
+               entry.limit == limit,
+               (!includeBatteryBackfill || entry.includeBatteryBackfill),
+               abs(nowTs - entry.capturedAt) < 120.0 {
+                let cached = entry.snapshot
+                cacheLock.unlock()
+                return cached
+            }
+            cacheLock.unlock()
+        }
+
         guard let db = SQLiteSnapshotReader(path: powerlogPath, includeWAL: true) else {
             let fallbackBattery = includeBatteryBackfill ? readBatteryFromPmsetLog(now: now, hours: 36.0) : nil
             return DashboardSnapshot(
@@ -140,7 +190,6 @@ public enum PowerlogReader {
         }
 
         let offset = readTimeOffset(db: db)
-        let nowTs = now.timeIntervalSince1970
         let windowSpan = max(36.0, energyHours)
         let backlightWindowStart = nowTs - windowSpan * 3600.0
         let (initialBacklight, backlightEvents) = readBacklightEvents(
@@ -150,11 +199,25 @@ public enum PowerlogReader {
             windowEnd: nowTs
         )
 
-        // Issue ONE BatteryUI table scan covering the max needed window (30d when backfill+slope is requested,
-        // otherwise energyHours + 1h), eliminating 3 redundant SQLite table scans per refresh!
-        let maxBatteryLookbackSeconds: Double = includeBatteryBackfill
-            ? max(30.0 * 86_400.0, (max(24, energyHours) + 1.0) * 3600.0)
-            : (max(24, energyHours) + 1.0) * 3600.0
+        var reusedSlope: BatteryDrainSlopeStats?
+        if includeBatteryBackfill, let fp {
+            cacheLock.lock()
+            if let cached = cachedSlopeStats,
+               cached.fingerprint == fp || (nowTs - cached.capturedAt) < 600.0 {
+                reusedSlope = cached.stats
+            }
+            cacheLock.unlock()
+        }
+
+        // Only scan 30 days of BatteryUI when 30-day drain slope actually needs recomputation;
+        // otherwise scan the smaller 14d (last-charged) or energyHours window.
+        let maxBatteryLookbackSeconds: Double
+        if includeBatteryBackfill {
+            let baseLookback = reusedSlope == nil ? (30.0 * 86_400.0) : (14.0 * 86_400.0)
+            maxBatteryLookbackSeconds = max(baseLookback, (max(24, energyHours) + 1.0) * 3600.0)
+        } else {
+            maxBatteryLookbackSeconds = (max(24, energyHours) + 1.0) * 3600.0
+        }
         let allBatteryRows = readBatteryUIRows(
             db: db,
             offset: offset,
@@ -192,13 +255,23 @@ public enum PowerlogReader {
 
         let slopeStats: BatteryDrainSlopeStats?
         if includeBatteryBackfill {
-            let slopePoints = allBatteryRows.map { (ts: $0.ts, level: $0.levelPercent, charging: $0.charging) }
-            slopeStats = computeDrainSlopeStats(points: slopePoints, now: now)
+            if let reusedSlope {
+                slopeStats = reusedSlope
+            } else {
+                let slopePoints = allBatteryRows.map { (ts: $0.ts, level: $0.levelPercent, charging: $0.charging) }
+                let computed = computeDrainSlopeStats(points: slopePoints, now: now)
+                slopeStats = computed
+                if let fp {
+                    cacheLock.lock()
+                    cachedSlopeStats = (nowTs, fp, computed)
+                    cacheLock.unlock()
+                }
+            }
         } else {
             slopeStats = nil
         }
 
-        return DashboardSnapshot(
+        let result = DashboardSnapshot(
             battery: battery,
             energy: energy,
             idleReport: idleReport,
@@ -206,6 +279,19 @@ public enum PowerlogReader {
             powerRates: powerRates,
             slopeStats: slopeStats
         )
+        if let fp {
+            cacheLock.lock()
+            lastSnapshotCache = SnapshotCacheEntry(
+                fingerprint: fp,
+                includeBatteryBackfill: includeBatteryBackfill,
+                energyHours: energyHours,
+                limit: limit,
+                capturedAt: nowTs,
+                snapshot: result
+            )
+            cacheLock.unlock()
+        }
+        return result
     }
 
     // MARK: - Standalone Battery Backfill (Preserved for Tests)
@@ -293,6 +379,7 @@ public enum PowerlogReader {
 
         var samples: [BatterySample] = []
         samples.reserveCapacity(rawRows.count)
+        var offCursor = 0
         for i in 0..<rawRows.count {
             let row = rawRows[i]
             let prevGap = i > 0 ? (row.ts - rawRows[i - 1].ts) : 0
@@ -303,7 +390,12 @@ public enum PowerlogReader {
             if row.charging {
                 isSleep = false
             } else if hasBacklight {
-                isSleep = screenOffIntervals.contains { row.ts >= $0.0 && row.ts <= $0.1 }
+                while offCursor < screenOffIntervals.count && screenOffIntervals[offCursor].1 <= row.ts {
+                    offCursor += 1
+                }
+                isSleep = offCursor < screenOffIntervals.count
+                    && row.ts >= screenOffIntervals[offCursor].0
+                    && row.ts < screenOffIntervals[offCursor].1
             } else if hasAggregateScreenOn && hourKey < currentHourKey {
                 let minsOn = aggregateScreenOnByHour[hourKey] ?? 0
                 isSleep = (minsOn < 1.0)

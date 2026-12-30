@@ -15,12 +15,49 @@ final class SystemActions {
     private typealias SLSSetAppearanceFn = @convention(c) (Bool) -> Void
     private typealias SACLockScreenFn = @convention(c) () -> Void
 
-    private let spaceSwitchQueue = DispatchQueue(label: "facet.actions.spaceSwitch", qos: .userInteractive)
+    private typealias KbdGetBrightnessFn = @convention(c) (AnyObject, Selector, UInt64) -> Float
+    private typealias KbdSetBrightnessFn = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
 
-    // Thread-safe static dlopen handles (initialized once via dispatch_once semantics)
+    private let spaceSwitchQueue = DispatchQueue(label: "facet.actions.spaceSwitch", qos: .userInteractive)
+    private let kbdBacklightQueue = DispatchQueue(label: "facet.actions.kbdBacklight", qos: .userInteractive)
+
+    // Thread-safe static dlopen handles & resolved symbols (initialized once via dispatch_once semantics)
     private static let skyLightHandle: UnsafeMutableRawPointer? = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
     private static let loginHandle: UnsafeMutableRawPointer? = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY)
     private static let coreBrightnessHandle: UnsafeMutableRawPointer? = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY)
+
+    private static let slsGetAppearance: SLSGetAppearanceFn? = {
+        guard let h = skyLightHandle, let sym = dlsym(h, "SLSGetAppearanceThemeLegacy") else { return nil }
+        return unsafeBitCast(sym, to: SLSGetAppearanceFn.self)
+    }()
+    private static let slsSetAppearance: SLSSetAppearanceFn? = {
+        guard let h = skyLightHandle, let sym = dlsym(h, "SLSSetAppearanceThemeLegacy") else { return nil }
+        return unsafeBitCast(sym, to: SLSSetAppearanceFn.self)
+    }()
+    private static let sacLockScreen: SACLockScreenFn? = {
+        guard let h = loginHandle, let sym = dlsym(h, "SACLockScreenImmediate") else { return nil }
+        return unsafeBitCast(sym, to: SACLockScreenFn.self)
+    }()
+
+    private struct CachedKbdBrightness {
+        let client: NSObject
+        let getSel: Selector
+        let setSel: Selector
+        let getFn: KbdGetBrightnessFn
+        let setFn: KbdSetBrightnessFn
+    }
+
+    private static let cachedKbdBrightness: CachedKbdBrightness? = {
+        guard coreBrightnessHandle != nil,
+              let cls = NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type else { return nil }
+        let client = cls.init()
+        let getSel = NSSelectorFromString("brightnessForKeyboard:")
+        let setSel = NSSelectorFromString("setBrightness:forKeyboard:")
+        guard client.responds(to: getSel), client.responds(to: setSel) else { return nil }
+        let getFn = unsafeBitCast(client.method(for: getSel), to: KbdGetBrightnessFn.self)
+        let setFn = unsafeBitCast(client.method(for: setSel), to: KbdSetBrightnessFn.self)
+        return CachedKbdBrightness(client: client, getSel: getSel, setSel: setSel, getFn: getFn, setFn: setFn)
+    }()
 
     func perform(_ action: CuratedAction) {
         switch action {
@@ -63,11 +100,7 @@ final class SystemActions {
 
     // MARK: - Appearance (Light / Dark Mode)
     private func toggleSystemAppearance() {
-        if let handle = Self.skyLightHandle,
-           let getSym = dlsym(handle, "SLSGetAppearanceThemeLegacy"),
-           let setSym = dlsym(handle, "SLSSetAppearanceThemeLegacy") {
-            let getTheme = unsafeBitCast(getSym, to: SLSGetAppearanceFn.self)
-            let setTheme = unsafeBitCast(setSym, to: SLSSetAppearanceFn.self)
+        if let getTheme = Self.slsGetAppearance, let setTheme = Self.slsSetAppearance {
             let currentlyDark = getTheme()
             setTheme(!currentlyDark)
             if getTheme() != currentlyDark {
@@ -84,25 +117,21 @@ final class SystemActions {
 
     // MARK: - Keyboard Backlight
     private func adjustKeyboardBacklight(delta: Float, fallbackKeyType: Int) {
-        // Prefer CoreBrightness KeyboardBrightnessClient on Apple Silicon macOS 14/15
-        if Self.coreBrightnessHandle != nil,
-           let cls = NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type {
-            let client = cls.init()
-            let getSel = NSSelectorFromString("brightnessForKeyboard:")
-            let setSel = NSSelectorFromString("setBrightness:forKeyboard:")
-            if client.responds(to: getSel), client.responds(to: setSel) {
-                typealias GetFn = @convention(c) (AnyObject, Selector, UInt64) -> Float
-                typealias SetFn = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
-                let getImp = client.method(for: getSel)
-                let setImp = client.method(for: setSel)
-                let getBrightness = unsafeBitCast(getImp, to: GetFn.self)
-                let setBrightness = unsafeBitCast(setImp, to: SetFn.self)
-                let current = getBrightness(client, getSel, 1)
-                let target = max(0.0, min(1.0, current + delta))
-                if setBrightness(client, setSel, target, 1) {
-                    return
+        // Reuse a single CoreBrightness XPC client off the main thread so 30Hz key repeat never churns XPC connections.
+        if let kbd = Self.cachedKbdBrightness {
+            kbdBacklightQueue.async { [weak self] in
+                let current = kbd.getFn(kbd.client, kbd.getSel, 1)
+                if current >= 0 {
+                    let target = max(0.0, min(1.0, current + delta))
+                    if kbd.setFn(kbd.client, kbd.setSel, target, 1) {
+                        return
+                    }
+                }
+                DispatchQueue.main.async {
+                    self?.postSystemDefinedKey(fallbackKeyType)
                 }
             }
+            return
         }
         postSystemDefinedKey(fallbackKeyType)
     }
@@ -138,8 +167,7 @@ final class SystemActions {
     }
 
     private func lockScreen() {
-        if let handle = Self.loginHandle, let sym = dlsym(handle, "SACLockScreenImmediate") {
-            let fn = unsafeBitCast(sym, to: SACLockScreenFn.self)
+        if let fn = Self.sacLockScreen {
             fn()
             return
         }

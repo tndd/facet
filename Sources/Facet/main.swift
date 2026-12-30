@@ -1,4 +1,8 @@
 import AppKit
+import Darwin
+
+// Ignore SIGPIPE process-wide so writing to a closed helper/PTY pipe returns EPIPE instead of killing the app.
+signal(SIGPIPE, SIG_IGN)
 
 // Must run before NSApplication starts so `--restore-on-exit` watchdog works cleanly.
 if RecoveryMonitor.runIfRequested() {

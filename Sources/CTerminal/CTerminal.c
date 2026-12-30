@@ -44,8 +44,10 @@ int32_t facet_pty_spawn(
         signal(SIGTTOU, SIG_DFL);
 
         long maxFD = sysconf(_SC_OPEN_MAX);
-        if (maxFD < 0 || maxFD > 4096) {
+        if (maxFD < 0) {
             maxFD = 1024;
+        } else if (maxFD > 4096) {
+            maxFD = 4096;
         }
         for (int fd = 3; fd < (int)maxFD; fd++) {
             close(fd);
@@ -107,5 +109,8 @@ void facet_pty_force_kill_group(pid_t childPID) {
         return;
     }
     (void)kill(-childPID, SIGKILL);
-    (void)waitpid(childPID, &status, WNOHANG);
+    // Block on background utility queue until the kernel reaps childPID so no zombie leaks.
+    do {
+        r = waitpid(childPID, &status, 0);
+    } while (r < 0 && errno == EINTR);
 }

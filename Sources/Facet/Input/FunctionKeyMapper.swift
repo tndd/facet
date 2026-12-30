@@ -7,6 +7,8 @@ final class FunctionKeyMapper {
     private let lock = NSLock()
     private let applyQueue = DispatchQueue(label: "facet.input.hidutil", qos: .utility)
     private var lastAppliedJSON: String?
+    private var applyGeneration: UInt64 = 0
+    private var pendingPayload: (generation: UInt64, json: String, hwHandled: Set<UInt16>)?
 
     /// HID usage codes for Apple Silicon top-row media/special keys -> Standard Keyboard F-key HID usages
     private struct TopRowEntry {
@@ -41,7 +43,7 @@ final class FunctionKeyMapper {
         return _hardwareHandledKeyCodes
     }
 
-    func apply(config: AppConfig) {
+    func apply(config: AppConfig, force: Bool = false) {
         var mappings: [[String: UInt64]] = []
         var hwHandled: Set<UInt16> = []
 
@@ -73,34 +75,78 @@ final class FunctionKeyMapper {
         }
 
         let payload: [String: Any] = ["UserKeyMapping": mappings]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8) else { return }
 
         lock.lock()
-        _hardwareHandledKeyCodes = hwHandled
-        let changed = (json != lastAppliedJSON)
-        if changed {
-            lastAppliedJSON = json
+        // Never wipe existing user hidutil UserKeyMapping if Facet has never applied any mapping and wants none.
+        if lastAppliedJSON == nil && mappings.isEmpty {
+            _hardwareHandledKeyCodes = []
+            pendingPayload = nil
+            lock.unlock()
+            return
         }
+        let changed = force || (json != lastAppliedJSON)
+        guard changed else {
+            lock.unlock()
+            return
+        }
+        applyGeneration &+= 1
+        let gen = applyGeneration
+        pendingPayload = (gen, json, hwHandled)
         lock.unlock()
 
-        guard changed else { return }
+        applyQueue.async { [weak self] in
+            self?.drainPendingApply()
+        }
+    }
 
-        applyQueue.async {
-            _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", json], timeout: 4)
+    private func drainPendingApply() {
+        lock.lock()
+        guard let work = pendingPayload else {
+            lock.unlock()
+            return
+        }
+        pendingPayload = nil
+        lock.unlock()
+
+        let result = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", work.json], timeout: 3)
+
+        lock.lock()
+        if work.generation == applyGeneration {
+            if result.status == 0 {
+                lastAppliedJSON = work.json == "{\"UserKeyMapping\":[]}" ? nil : work.json
+                _hardwareHandledKeyCodes = work.hwHandled
+            } else {
+                // On failure, clear cache and do not suppress keys in CGEventTap.
+                lastAppliedJSON = nil
+                _hardwareHandledKeyCodes = []
+            }
+        }
+        let hasMore = pendingPayload != nil
+        lock.unlock()
+
+        if hasMore {
+            drainPendingApply()
         }
     }
 
     func resetSync() {
         lock.lock()
-        let hadApplied = lastAppliedJSON != nil
+        let hadApplied = lastAppliedJSON != nil || pendingPayload != nil
+        applyGeneration &+= 1
+        pendingPayload = nil
         lastAppliedJSON = nil
         _hardwareHandledKeyCodes = []
         lock.unlock()
 
         guard hadApplied else { return }
-        applyQueue.sync {
-            _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 3)
+        // Run with a bounded semaphore wait so shutdown never stalls the main thread for 7s.
+        let done = DispatchSemaphore(value: 0)
+        applyQueue.async {
+            _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 2)
+            done.signal()
         }
+        _ = done.wait(timeout: .now() + 2.2)
     }
 }

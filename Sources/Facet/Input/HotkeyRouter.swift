@@ -11,8 +11,8 @@ enum HotkeyRouter {
 
     private static let relevantModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
 
-    static func isPotentialCopy(event: CGEvent, config: AppConfig) -> Bool {
-        guard config.launcher.clipboardEnabled else { return false }
+    static func isPotentialCopy(event: CGEvent, launcher: LauncherConfig) -> Bool {
+        guard launcher.enabled && launcher.clipboardEnabled else { return false }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let mods = event.flags.intersection(relevantModifiers)
         return mods == .maskCommand && (code == 8 || code == 7) // Cmd+C / Cmd+X
@@ -20,24 +20,25 @@ enum HotkeyRouter {
 
     static func match(
         event: CGEvent,
-        config: AppConfig,
+        launcher: LauncherConfig,
+        keyBindings: [KeyBindingRule],
         hardwareHandledKeyCodes: Set<UInt16>
     ) -> Match? {
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let mods = event.flags.intersection(relevantModifiers)
 
-        if config.launcher.enabled {
-            if matchesLauncherHotkey(code: code, mods: mods, hotkey: config.launcher.hotkey) {
+        if launcher.enabled {
+            if matchesLauncherHotkey(code: code, mods: mods, hotkey: launcher.hotkey) {
                 return .launcher
             }
-            if config.launcher.clipboardEnabled,
-               matchesClipboardHotkey(code: code, mods: mods, hotkey: config.launcher.clipboardHotkey) {
+            if launcher.clipboardEnabled,
+               matchesClipboardHotkey(code: code, mods: mods, hotkey: launcher.clipboardHotkey) {
                 return .clipboard
             }
         }
 
         guard mods.isEmpty, !hardwareHandledKeyCodes.contains(code) else { return nil }
-        if let rule = config.keyBindings.first(where: { $0.enabled && $0.keyCode == code }) {
+        if let rule = keyBindings.first(where: { $0.enabled && $0.keyCode == code }) {
             return .rule(rule)
         }
         return nil

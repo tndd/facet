@@ -554,6 +554,9 @@ final class LauncherViewModel: ObservableObject {
         recomputeResults()
     }
 
+    private var bundleAppPathCache: [String: String] = [:]
+    private var bundleAppMissing: Set<String> = []
+
     func icon(for item: LauncherResultKind) -> NSImage? {
         switch item {
         case .app(let app):
@@ -561,10 +564,18 @@ final class LauncherViewModel: ObservableObject {
         case .file(let hit):
             return appIndex.icon(forPath: hit.path)
         case .clipboard(let entry):
-            if let bid = entry.sourceBundleID,
-               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+            guard let bid = entry.sourceBundleID else { return nil }
+            if let path = bundleAppPathCache[bid] {
+                return appIndex.icon(forPath: path)
+            }
+            if bundleAppMissing.contains(bid) {
+                return nil
+            }
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                bundleAppPathCache[bid] = url.path
                 return appIndex.icon(forPath: url.path)
             }
+            bundleAppMissing.insert(bid)
             return nil
         case .command:
             return nil
@@ -572,7 +583,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeResults() {
-        cancelValidation()
+        cancelValidation(clearResults: false)
         let parsed = ParsedLauncherQuery.parse(
             query,
             forcedMode: activeTab == .all ? nil : activeTab,
@@ -680,7 +691,7 @@ final class LauncherViewModel: ObservableObject {
         let generation = searchGeneration
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.search(term: term, limit: limit, debounceMs: 8) { [weak self] hits in
+        fileSearch.search(term: term, limit: limit, debounceMs: 65) { [weak self] hits in
             Task { @MainActor in
                 guard let self else { return }
                 guard generation == self.searchGeneration, self.query == expectedQuery, self.activeTab == expectedTab else { return }
@@ -743,7 +754,7 @@ final class LauncherViewModel: ObservableObject {
         let generation = searchGeneration
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.searchApplications(term: term, debounceMs: 20) { [weak self] didDiscoverNew in
+        fileSearch.searchApplications(term: term, debounceMs: 80) { [weak self] didDiscoverNew in
             guard didDiscoverNew else { return }
             Task { @MainActor in
                 guard let self else { return }
@@ -848,7 +859,13 @@ final class LauncherViewModel: ObservableObject {
     private var watchers: [DispatchSourceFileSystemObject] = []
     private var validationID = 0
 
-    private func cancelValidation() {
+    deinit {
+        validation?.cancel()
+        activation?.cancel()
+        watchers.forEach { $0.cancel() }
+    }
+
+    private func cancelValidation(clearResults: Bool = true) {
         pendingReturn = nil
         validating = false
         searchGeneration &+= 1
@@ -857,7 +874,9 @@ final class LauncherViewModel: ObservableObject {
         validation = nil
         watchers.forEach { $0.cancel() }
         watchers.removeAll()
-        results = []
+        if clearResults {
+            results = []
+        }
     }
 
     private func invalidate(_ path: String) {
@@ -876,49 +895,53 @@ final class LauncherViewModel: ObservableObject {
         let limit = maxVisibleResults
         validation = Task.detached(priority: .userInitiated) { [weak self] in
             var visible: [LauncherResultKind] = []
-            var sources: [DispatchSourceFileSystemObject] = []
+            var watchedPaths: [String] = []
             for var item in ranked {
                 if Task.isCancelled || visible.count >= limit { break }
                 if let path = item.filePath {
                     guard !SpotlightQueryHelper.isExcludedSpotlightPath(path) else { continue }
                     if item.isApplication && !LauncherAppDiscovery.isLaunchable(path) { continue }
-                    let fd = open(path, O_EVTONLY)
                     var directory: ObjCBool = false
                     guard FileManager.default.fileExists(atPath: path, isDirectory: &directory) else {
-                        if fd >= 0 { close(fd) }
                         continue
                     }
                     if case .file(var hit) = item {
                         hit.isDirectory = directory.boolValue && !hit.isApplication
                         item = .file(hit)
                     }
-                    if fd >= 0 {
-                        let source = DispatchSource.makeFileSystemObjectSource(
-                            fileDescriptor: fd, eventMask: [.delete, .rename, .revoke], queue: .main)
-                        source.setCancelHandler { close(fd) }
-                        source.setEventHandler { [weak self] in
-                            MainActor.assumeIsolated {
-                                guard let self, self.validationID == id, self.validation != nil else { return }
-                                self.invalidate(path)
-                            }
-                        }
-                        source.resume()
-                        sources.append(source)
-                    }
+                    watchedPaths.append(path)
                 }
                 visible.append(item)
             }
-            await self?.publish(visible, watchers: sources, id: id)
+            await self?.publish(visible, watchedPaths: watchedPaths, id: id)
         }
     }
 
-    private func publish(_ items: [LauncherResultKind], watchers sources: [DispatchSourceFileSystemObject], id: Int) {
-        guard !Task.isCancelled, validationID == id else {
-            sources.forEach { $0.cancel() }
-            return
-        }
+    private func publish(_ items: [LauncherResultKind], watchedPaths: [String], id: Int) {
+        guard !Task.isCancelled, validationID == id else { return }
         watchers.forEach { $0.cancel() }
-        watchers = sources
+        watchers.removeAll(keepingCapacity: true)
+
+        // Create and resume O_EVTONLY|O_CLOEXEC watchers on @MainActor only when publishing
+        // so cancelled tasks or deallocated view models can never leak open FDs or uncancelled sources.
+        var newWatchers: [DispatchSourceFileSystemObject] = []
+        newWatchers.reserveCapacity(watchedPaths.count)
+        for path in watchedPaths {
+            let fd = open(path, O_EVTONLY | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd, eventMask: [.delete, .rename, .revoke], queue: .main)
+            source.setCancelHandler { close(fd) }
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.validationID == id else { return }
+                    self.invalidate(path)
+                }
+            }
+            source.resume()
+            newWatchers.append(source)
+        }
+        watchers = newWatchers
         results = items
         validating = false
         clampSelection()

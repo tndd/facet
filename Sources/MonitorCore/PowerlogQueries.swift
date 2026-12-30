@@ -38,10 +38,10 @@ extension PowerlogReader {
             """,
             bindings: [.double(rawStart), .double(rawEnd)]
         ) { row in
-            let ts = min(windowEnd, row.double(0) + offset)
+            let ts = row.double(0) + offset
             let lvl = row.double(1)
             let chg = row.int(2) != 0
-            if ts > 0 && ts.isFinite && lvl.isFinite && (0...100).contains(lvl) {
+            if ts > 0 && ts.isFinite && ts <= windowEnd && lvl.isFinite && (0...100).contains(lvl) {
                 rows.append(RawBatteryUIRow(ts: ts, levelPercent: lvl, charging: chg))
             }
         }
@@ -78,8 +78,8 @@ extension PowerlogReader {
             """,
             bindings: [.double(rawStart), .double(rawEnd)]
         ) { row in
-            let ts = min(windowEnd, row.double(0) + offset)
-            if ts.isFinite && ts > 0 {
+            let ts = row.double(0) + offset
+            if ts.isFinite && ts > 0 && ts <= windowEnd {
                 events.append(BacklightEvent(timestamp: ts, active: row.int(1) != 0))
             }
         }
@@ -116,9 +116,11 @@ extension PowerlogReader {
             """,
             bindings: [.double(rawStart), .double(rawEnd)]
         ) { row in
-            guard let bid = row.string(1), !bid.isEmpty else { return }
-            let ts = min(windowEnd, row.double(0) + offset)
-            if ts.isFinite && ts > 0 {
+            // Preserve NULL/empty BundleID rows as "" so transitions to lockscreen/no-frontmost
+            // properly close the previous app's foreground interval.
+            let bid = row.string(1) ?? ""
+            let ts = row.double(0) + offset
+            if ts.isFinite && ts > 0 && ts <= windowEnd {
                 events.append(FrontmostEvent(timestamp: ts, bundleID: bid))
             }
         }
@@ -154,12 +156,13 @@ extension PowerlogReader {
         ) { row in
             let s = row.double(0) + offset
             let rawE = row.optionalDouble(1).map { $0 + offset } ?? s
-            let e = max(s, min(windowEnd, rawE))
+            // Keep true unclamped end timestamp so proration divides by the full interval duration.
+            let e = max(s, rawE)
             let j = row.double(4)
             let gpuJ = row.double(5)
             let cpuS = row.double(6)
             let wakeups = row.double(7)
-            guard s.isFinite, e.isFinite, j.isFinite, cpuS.isFinite else { return }
+            guard s.isFinite, e.isFinite, s <= windowEnd, j.isFinite, cpuS.isFinite else { return }
             rows.append(CoalitionIntervalRow(
                 start: s,
                 end: e,

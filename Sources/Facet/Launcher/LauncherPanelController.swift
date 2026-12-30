@@ -47,6 +47,10 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
     private var morphGeneration: UInt64 = 0
     private var morphTimer: Timer?
 
+    deinit {
+        morphTimer?.invalidate()
+    }
+
     var isVisible: Bool { panel?.isVisible == true }
 
     init(
@@ -386,9 +390,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let duration: CFTimeInterval = (newMode == .terminal) ? 0.36 : 0.26
         let startTime = CACurrentMediaTime()
 
-        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self, weak panel] _ in
-            Task { @MainActor [weak self, weak panel] in
+        let refreshRate = Double(max(60, min(120, panel.screen?.maximumFramesPerSecond ?? 60)))
+        let timer = Timer(timeInterval: 1.0 / refreshRate, repeats: true) { [weak self, weak panel] timer in
+            MainActor.assumeIsolated {
                 guard let self, let panel, panel.isVisible, self.morphGeneration == gen else {
+                    timer.invalidate()
                     self?.stopMorphAnimation()
                     return
                 }
@@ -406,6 +412,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                 self.viewModel.morphHeight = curH
 
                 if rawT >= 1.0 {
+                    timer.invalidate()
                     self.stopMorphAnimation()
                     if self.viewModel.effectiveMode == .terminal {
                         self.viewModel.morphWidth = endW

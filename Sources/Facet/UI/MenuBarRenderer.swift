@@ -52,6 +52,7 @@ enum MenuBarRenderer {
         let gpuPercent: Int?
         let memPercent: Int?
         let antiSleepActive: Bool
+        let isDarkMenuBar: Bool
     }
 
     private static let cachedTemplateIcon: NSImage = renderConsoleIcon(antiSleepActive: false)
@@ -121,42 +122,47 @@ enum MenuBarRenderer {
         min(100, max(0, Int((value * 20.0).rounded()) * 5))
     }
 
-    static func expandedRenderKey(snapshot: Snapshot, antiSleepActive: Bool) -> ExpandedRenderKey {
+    static func expandedRenderKey(snapshot: Snapshot, antiSleepActive: Bool, isDarkMenuBar: Bool) -> ExpandedRenderKey {
         let vals = percentages(snapshot)
         return ExpandedRenderKey(
             cpuPercent: vals[0].map(roundedPercentStep),
             gpuPercent: vals[1].map(roundedPercentStep),
             memPercent: vals[2].map(roundedPercentStep),
-            antiSleepActive: antiSleepActive
+            antiSleepActive: antiSleepActive,
+            isDarkMenuBar: isDarkMenuBar
         )
     }
 
-    static func expandedImage(snapshot: Snapshot, antiSleepActive: Bool) -> NSImage {
+    static func expandedImage(snapshot: Snapshot, antiSleepActive: Bool, isDarkMenuBar: Bool) -> NSImage {
         let values = percentages(snapshot)
         let image = NSImage(size: metricsSize, flipped: false) { _ in
-            // Always render crisp white foreground (matching Dark Mode) in Expanded Mode so it stays legible over dark wallpapers in Light Mode too
-            let baseForeground: NSColor = .white
+            // Follow the status button's effective appearance (macOS automatically reports dark
+            // over dark wallpapers even in Light Mode, and light over light wallpapers / Reduce Transparency).
+            let baseForeground: NSColor = isDarkMenuBar ? .white : .black
             let textColor: NSColor = antiSleepActive ? .facetAntiSleepActive : baseForeground
             let labelColor: NSColor = antiSleepActive
                 ? NSColor.facetAntiSleepActive.withAlphaComponent(0.92)
-                : baseForeground.withAlphaComponent(0.75)
+                : baseForeground.withAlphaComponent(isDarkMenuBar ? 0.75 : 0.65)
 
             for (index, entry) in zip(["CPU", "GPU", "RAM"], values).enumerated() {
                 let x = CGFloat(index) * pairWidth
                 let track = NSRect(x: x + 1, y: 3, width: 3, height: 16)
-                baseForeground.withAlphaComponent(0.18).setFill()
+                baseForeground.withAlphaComponent(isDarkMenuBar ? 0.18 : 0.14).setFill()
                 NSBezierPath(roundedRect: track, xRadius: 1.5, yRadius: 1.5).fill()
-                if let value = entry.1, value > 0 {
-                    [NSColor.facetCpuTint, .facetGpuTint, .facetMemoryTint][index].setFill()
-                    NSBezierPath(
-                        roundedRect: NSRect(
-                            x: track.minX,
-                            y: track.minY,
-                            width: track.width,
-                            height: max(1, track.height * min(1, max(0, value)))
-                        ),
-                        xRadius: 1.5, yRadius: 1.5
-                    ).fill()
+                if let rawVal = entry.1 {
+                    let stepped = Double(roundedPercentStep(rawVal)) / 100.0
+                    if stepped > 0 {
+                        [NSColor.facetCpuTint, .facetGpuTint, .facetMemoryTint][index].setFill()
+                        NSBezierPath(
+                            roundedRect: NSRect(
+                                x: track.minX,
+                                y: track.minY,
+                                width: track.width,
+                                height: max(1, track.height * min(1, max(0, stepped)))
+                            ),
+                            xRadius: 1.5, yRadius: 1.5
+                        ).fill()
+                    }
                 }
                 facetDrawText(entry.0, NSRect(x: x + 8, y: 13, width: 30, height: 9),
                               size: 6.5, color: labelColor, weight: .medium)

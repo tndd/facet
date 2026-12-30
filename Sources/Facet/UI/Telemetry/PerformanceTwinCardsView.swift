@@ -187,25 +187,29 @@ private struct HardwarePulseMeterRow: View {
             }
             .frame(height: 6)
 
-            HStack(spacing: 2.5) {
-                ForEach(0..<dotCount, id: \.self) { idx in
+            // Render the 18-bar pulse strip in a single lightweight Canvas instead of 18 individual
+            // RoundedRectangle views with offscreen `.shadow()` blur passes on every 2s tick.
+            Canvas { context, size in
+                let spacing: CGFloat = 2.5
+                let barW = max(1, (size.width - spacing * CGFloat(dotCount - 1)) / CGFloat(dotCount))
+                let barH = size.height
+                for idx in 0..<dotCount {
                     let v = padded[idx]
                     let norm = maxReference > 0 ? min(1.0, max(0.0, v / maxReference)) : 0
-                    let col = colorForValue(v)
-                    let isLast = idx == dotCount - 1
-                    let op = v <= 0.0001
-                        ? 0.07
-                        : min(1.0, 0.14 + pow(norm, 0.85) * (isLast ? 0.86 : 0.80))
-
-                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(v <= 0.0001 ? Color.primary.opacity(0.08) : col.opacity(op))
-                        .frame(height: 8.5)
-                        .shadow(
-                            color: norm > 0.42 ? col.opacity(0.45 * norm) : .clear,
-                            radius: norm > 0.42 ? 3.5 : 0
-                        )
+                    let x = CGFloat(idx) * (barW + spacing)
+                    let rect = CGRect(x: x, y: 0, width: barW, height: barH)
+                    let path = Path(roundedRect: rect, cornerRadius: 2.5)
+                    if v <= 0.0001 {
+                        context.fill(path, with: .color(Color.primary.opacity(0.08)))
+                    } else {
+                        let col = colorForValue(v)
+                        let isLast = idx == dotCount - 1
+                        let op = min(1.0, 0.14 + pow(norm, 0.85) * (isLast ? 0.86 : 0.80))
+                        context.fill(path, with: .color(col.opacity(op)))
+                    }
                 }
             }
+            .frame(height: 8.5)
         }
     }
 

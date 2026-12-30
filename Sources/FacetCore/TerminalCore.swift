@@ -1407,12 +1407,16 @@ public final class TerminalEmulator {
         let row = cursorRow
         let col = cursorCol
         let totalCols = cols
+        clearWideOverlap(row: row, col: col)
         mutateActiveGrid { g in
             for c in stride(from: totalCols - 1, through: col + n, by: -1) {
                 g[row][c] = g[row][c - n]
             }
             for c in col..<(col + n) {
                 g[row][c] = blank
+            }
+            if totalCols > 0 && g[row][totalCols - 1].width == 2 {
+                g[row][totalCols - 1] = blank
             }
         }
     }
@@ -1424,6 +1428,10 @@ public final class TerminalEmulator {
         let row = cursorRow
         let col = cursorCol
         let totalCols = cols
+        clearWideOverlap(row: row, col: col)
+        if col + n < totalCols {
+            clearWideOverlap(row: row, col: col + n)
+        }
         mutateActiveGrid { g in
             for c in col..<(totalCols - n) {
                 g[row][c] = g[row][c + n]
@@ -1439,6 +1447,8 @@ public final class TerminalEmulator {
         let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
         let row = cursorRow
         let col = cursorCol
+        clearWideOverlap(row: row, col: col)
+        if end < cols { clearWideOverlap(row: row, col: end) }
         mutateActiveGrid { g in
             for c in col..<end {
                 g[row][c] = blank
@@ -1452,6 +1462,8 @@ public final class TerminalEmulator {
         let row = cursorRow
         let col = cursorCol
         let totalCols = cols
+        if mode == 0 { clearWideOverlap(row: row, col: col) }
+        else if mode == 1 { clearWideOverlap(row: row, col: min(col, totalCols - 1)) }
         mutateActiveGrid { g in
             switch mode {
             case 0:
@@ -1474,6 +1486,8 @@ public final class TerminalEmulator {
         let col = cursorCol
         let totalCols = cols
         let totalRows = rows
+        if mode == 0 { clearWideOverlap(row: row, col: col) }
+        else if mode == 1 { clearWideOverlap(row: row, col: min(col, totalCols - 1)) }
         mutateActiveGrid { g in
             switch mode {
             case 0:

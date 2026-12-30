@@ -30,9 +30,9 @@ extension PowerlogReader {
         }
         if current.count >= 2 { sessions.append(current) }
 
-        func olsSlopePerHour(_ pts: [(ts: Double, level: Double)]) -> Double? {
-            guard pts.count >= 2 else { return nil }
-            let t0 = pts[0].ts
+        func olsSlopePerHour(_ pts: ArraySlice<(ts: Double, level: Double)>) -> Double? {
+            guard pts.count >= 2, let first = pts.first else { return nil }
+            let t0 = first.ts
             let n = Double(pts.count)
             var sumX = 0.0, sumY = 0.0
             for p in pts {
@@ -71,7 +71,7 @@ extension PowerlogReader {
                     j += 1
                 }
                 let subDurH = (session[j].ts - session[i].ts) / 3600.0
-                if subDurH >= 0.35, let rate = olsSlopePerHour(Array(session[i...j])) {
+                if subDurH >= 0.35, let rate = olsSlopePerHour(session[i...j]) {
                     if rate >= 2.0 && rate <= 60.0 {
                         windowRates.append(rate)
                     }
@@ -90,10 +90,11 @@ extension PowerlogReader {
 
             if last.ts >= cutoff24h {
                 let tailCut = last.ts - 3600.0
-                let tail = session.filter { $0.ts >= tailCut }
-                let evalPts = (tail.count >= 3 && (last.ts - tail[0].ts) >= 1080.0) ? tail : session
-                if let r = olsSlopePerHour(evalPts), r >= 0.5 && r <= 60.0 {
-                    latestRecent = (rate: r, start: evalPts[0].ts, end: last.ts)
+                let tailIdx = session.firstIndex { $0.ts >= tailCut } ?? session.startIndex
+                let tailSlice = session[tailIdx...]
+                let evalSlice = (tailSlice.count >= 3 && (last.ts - tailSlice.first!.ts) >= 1080.0) ? tailSlice : session[...]
+                if let r = olsSlopePerHour(evalSlice), r >= 0.5 && r <= 60.0 {
+                    latestRecent = (rate: r, start: evalSlice.first!.ts, end: last.ts)
                 }
             }
         }

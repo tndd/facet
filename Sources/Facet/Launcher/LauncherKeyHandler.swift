@@ -32,7 +32,10 @@ final class LauncherKeyHandler {
 
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible else { return event }
-            self.viewModel.isCommandHeld = event.modifierFlags.contains(.command)
+            let cmdHeld = event.modifierFlags.contains(.command)
+            if self.viewModel.isCommandHeld != cmdHeld {
+                self.viewModel.isCommandHeld = cmdHeld
+            }
             return event
         }
 

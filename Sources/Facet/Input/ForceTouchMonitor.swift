@@ -14,10 +14,14 @@ final class ForceTouchMonitor {
     private var asleep = false
     private var pressureTap: CFMachPort?
     private var pressureSource: CFRunLoopSource?
+    private var pressureTapEnabled = false
     static let gestureType: UInt32 = 29
     private var globalPressureMonitor: Any?
     private var localPressureMonitor: Any?
     private(set) var attachedDeviceCount: Int32 = 0
+    private var lastTelemetryTime: TimeInterval = 0
+    private var lastTelemetryStage: Int = -1
+    private var lastTelemetryPressure: Double = -1
 
     /// Live telemetry callback for Settings UI: (activeFingers, stage, pressure)
     private var liveTelemetryCallback: ((Int, Int, Double) -> Void)?
@@ -39,7 +43,9 @@ final class ForceTouchMonitor {
     func setLiveTelemetryActive(_ active: Bool) {
         lock.lock()
         liveTelemetryActive = active
+        let shouldEnable = active || detector.activeFingers >= config.fingerCount
         lock.unlock()
+        setPressureTapEnabled(shouldEnable)
     }
 
     init(config: ForceTouchConfig, onTrigger: @escaping (CuratedAction) -> Void) {
@@ -77,35 +83,74 @@ final class ForceTouchMonitor {
             monitor.handleTouchFrame(frame)
         }, ptr)
 
+        if attachedDeviceCount > 0 {
+            installPressureMonitorsIfNeeded()
+        }
+    }
+
+    /// Re-attempts upgrading fallback monitors to the Quartz gesture tap after permission is granted.
+    func refreshPermissionsIfNeeded() {
+        lock.lock()
+        let active = running && !asleep && config.enabled
+        let hasTap = pressureTap.map { CFMachPortIsValid($0) } ?? false
+        lock.unlock()
+        guard active, attachedDeviceCount > 0, !hasTap else { return }
         installPressureMonitorsIfNeeded()
     }
 
     #if DEBUG
     var pressureSubscriptionsActive: Bool {
-        if let pressureTap { return CGEvent.tapIsEnabled(tap: pressureTap) }
+        lock.lock()
+        defer { lock.unlock() }
+        if let pressureTap { return CFMachPortIsValid(pressureTap) }
         return globalPressureMonitor != nil && localPressureMonitor != nil
     }
     #endif
 
-    var usesGestureTap: Bool { pressureTap != nil }
-
-    /// スクロールなども同じ番号なので、候補外では AppKit への変換を省く。
-    private var needsPressure: Bool {
+    var usesGestureTap: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return liveTelemetryActive || detector.activeFingers >= max(1, config.fingerCount - 1)
+        return pressureTap != nil
+    }
+
+    /// スクロールなども同じ番号なので、候補外では AppKit への変換を省く。
+    private func needsPressure(now: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveTelemetryActive || detector.isCandidate(config: config, now: now)
+    }
+
+    private func setPressureTapEnabled(_ enable: Bool) {
+        lock.lock()
+        guard let tap = pressureTap, CFMachPortIsValid(tap), pressureTapEnabled != enable else {
+            lock.unlock()
+            return
+        }
+        pressureTapEnabled = enable
+        lock.unlock()
+        CGEvent.tapEnable(tap: tap, enable: enable)
     }
 
     private func installPressureMonitorsIfNeeded() {
-        guard pressureTap == nil else { return }
+        lock.lock()
+        if let tap = pressureTap, CFMachPortIsValid(tap) {
+            lock.unlock()
+            return
+        }
+        let initialEnable = liveTelemetryActive || detector.activeFingers >= config.fingerCount
+        lock.unlock()
+
         let callback: CGEventTapCallBack = { _, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }
             let monitor = Unmanaged<ForceTouchMonitor>.fromOpaque(context).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let tap = monitor.pressureTap { CGEvent.tapEnable(tap: tap, enable: true) }
-            } else if type.rawValue == ForceTouchMonitor.gestureType, monitor.needsPressure,
-                      let pressure = NSEvent(cgEvent: event), pressure.type == .pressure {
-                monitor.handlePressureEvent(stage: pressure.stage, pressure: Double(pressure.pressure))
+                monitor.reEnableTapIfExpected()
+            } else if type.rawValue == ForceTouchMonitor.gestureType {
+                let now = ProcessInfo.processInfo.systemUptime
+                if monitor.needsPressure(now: now),
+                   let pressure = NSEvent(cgEvent: event), pressure.type == .pressure {
+                    monitor.handlePressureEvent(stage: pressure.stage, pressure: Double(pressure.pressure), now: now)
+                }
             }
             return Unmanaged.passUnretained(event)
         }
@@ -114,10 +159,17 @@ final class ForceTouchMonitor {
             eventsOfInterest: CGEventMask(1) << Self.gestureType,
             callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()
         ), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) {
+            // Upgrade succeeded: remove any fallback monitors first.
+            removeFallbackMonitors()
+            lock.lock()
+            if let oldTap = pressureTap { CFMachPortInvalidate(oldTap) }
+            if let oldSource = pressureSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), oldSource, .commonModes) }
             pressureTap = tap
             pressureSource = source
+            pressureTapEnabled = initialEnable
+            lock.unlock()
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
+            CGEvent.tapEnable(tap: tap, enable: initialEnable)
             return
         }
 
@@ -135,15 +187,17 @@ final class ForceTouchMonitor {
         }
     }
 
-    private func removePressureMonitors() {
-        if let tap = pressureTap {
-            CFMachPortInvalidate(tap)
-            pressureTap = nil
+    private func reEnableTapIfExpected() {
+        lock.lock()
+        let tap = pressureTap
+        let expected = pressureTapEnabled
+        lock.unlock()
+        if let tap, expected {
+            CGEvent.tapEnable(tap: tap, enable: true)
         }
-        if let source = pressureSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            pressureSource = nil
-        }
+    }
+
+    private func removeFallbackMonitors() {
         if let globalPressureMonitor {
             NSEvent.removeMonitor(globalPressureMonitor)
             self.globalPressureMonitor = nil
@@ -154,14 +208,37 @@ final class ForceTouchMonitor {
         }
     }
 
+    private func removePressureMonitors() {
+        lock.lock()
+        let tap = pressureTap
+        let source = pressureSource
+        pressureTap = nil
+        pressureSource = nil
+        pressureTapEnabled = false
+        lock.unlock()
+
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        removeFallbackMonitors()
+    }
+
     /// Pauses hardware multitouch callbacks while the display or system is asleep.
     func pauseForSleep() {
+        lock.lock()
         asleep = true
+        lock.unlock()
         stop()
     }
 
     func resumeFromSleep() {
+        lock.lock()
         asleep = false
+        lock.unlock()
         start()
     }
 
@@ -170,6 +247,9 @@ final class ForceTouchMonitor {
         lock.lock()
         running = false
         detector = ForcePress()
+        lastTelemetryTime = 0
+        lastTelemetryStage = -1
+        lastTelemetryPressure = -1
         lock.unlock()
         attachedDeviceCount = 0
         removePressureMonitors()
@@ -184,7 +264,12 @@ final class ForceTouchMonitor {
         let stage = detector.currentStage
         let pressure = detector.currentPressure
         let cb = (changed && liveTelemetryActive) ? liveTelemetryCallback : nil
+        // Keep gesture tap dormant during normal 1-2 finger scrolling/pointing (zero WindowServer IPC!).
+        // Enable only while candidate fingers (or live telemetry) are active.
+        let wantTapEnabled = liveTelemetryActive || detector.isCandidate(config: config, now: now)
         lock.unlock()
+
+        setPressureTapEnabled(wantTapEnabled)
 
         if let cb {
             DispatchQueue.main.async { cb(fingers, stage, pressure) }
@@ -192,14 +277,29 @@ final class ForceTouchMonitor {
     }
 
     @discardableResult
-    func handlePressureEvent(stage: Int, pressure: Double) -> Bool {
-        let now = ProcessInfo.processInfo.systemUptime
+    func handlePressureEvent(stage: Int, pressure: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         lock.lock()
         guard running else { lock.unlock(); return false }
         let fingers = detector.activeFingers
-        let cb = liveTelemetryActive ? liveTelemetryCallback : nil
+        var cb: ((Int, Int, Double) -> Void)?
+        if liveTelemetryActive, let callback = liveTelemetryCallback {
+            // Throttle live UI telemetry to ~30Hz unless stage changed meaningfully.
+            let stageChanged = stage != lastTelemetryStage
+            let pressureChanged = abs(pressure - lastTelemetryPressure) >= 0.02
+            if stageChanged || (pressureChanged && (now - lastTelemetryTime) >= 0.033) {
+                lastTelemetryTime = now
+                lastTelemetryStage = stage
+                lastTelemetryPressure = pressure
+                cb = callback
+            }
+        }
         let actionToFire = detector.press(stage: stage, pressure: pressure, config: config, now: now)
+        let wantTapEnabled = liveTelemetryActive || detector.isCandidate(config: config, now: now)
         lock.unlock()
+
+        if !wantTapEnabled {
+            setPressureTapEnabled(false)
+        }
 
         if let cb {
             DispatchQueue.main.async { cb(fingers, stage, pressure) }

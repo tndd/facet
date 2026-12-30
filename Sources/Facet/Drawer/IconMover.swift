@@ -31,7 +31,7 @@ import ApplicationServices
             if userIsIdle() { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        guard Date() < deadline else { throw SwitchFailure(message: "マウスと修飾キーを離してから再試行してください") }
+        guard userIsIdle() else { throw SwitchFailure(message: "マウスと修飾キーを離してから再試行してください") }
         let initial = try await StatusWindows.waitForStableFrame(icon.id)
         let destination = try await StatusWindows.waitForStableFrame(targetID)
         if abs(left ? initial.maxX - destination.minX : initial.minX - destination.maxX) < 2 { return }
@@ -52,8 +52,10 @@ import ApplicationServices
             CGWarpMouseCursorPosition(cursor)
             CGDisplayShowCursor(CGMainDisplayID())
         }
+        var downSent = false
         do {
             try await transport.send(down, to: icon.pid)
+            downSent = true
             try await Task.sleep(nanoseconds: 50_000_000)
             try await transport.send(up, to: icon.pid)
             let until = Date().addingTimeInterval(1.5)
@@ -72,9 +74,11 @@ import ApplicationServices
             }
             throw SwitchFailure(message: "移動後のアイコンの並びを確認できませんでした")
         } catch {
-            fallback.post(tap: .cgSessionEventTap)
-            fallback.postToPid(icon.pid)
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            if downSent {
+                fallback.post(tap: .cgSessionEventTap)
+                fallback.postToPid(icon.pid)
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
             throw error
         }
     }
