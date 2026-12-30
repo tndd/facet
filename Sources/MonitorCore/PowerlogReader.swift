@@ -175,6 +175,16 @@ public enum PowerlogReader {
                abs(nowTs - entry.capturedAt) < 120.0 {
                 let cached = entry.snapshot
                 cacheLock.unlock()
+                if !includeBatteryBackfill && (cached.battery != nil || cached.slopeStats != nil) {
+                    return DashboardSnapshot(
+                        battery: nil,
+                        energy: cached.energy,
+                        idleReport: cached.idleReport,
+                        batteryIdleReport: cached.batteryIdleReport,
+                        powerRates: cached.powerRates,
+                        slopeStats: nil
+                    )
+                }
                 return cached
             }
             cacheLock.unlock()
@@ -202,8 +212,10 @@ public enum PowerlogReader {
         var reusedSlope: BatteryDrainSlopeStats?
         if includeBatteryBackfill, let fp {
             cacheLock.lock()
+            // Require matching file fingerprint AND bounded time delta so charging/wake updates
+            // immediately refresh live slope stats and backward clock steps never pin stale data.
             if let cached = cachedSlopeStats,
-               cached.fingerprint == fp || (nowTs - cached.capturedAt) < 600.0 {
+               cached.fingerprint == fp && abs(nowTs - cached.capturedAt) < 120.0 {
                 reusedSlope = cached.stats
             }
             cacheLock.unlock()

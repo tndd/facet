@@ -34,21 +34,37 @@ internal enum PmsetUtilities {
         }
         try? pipe.fileHandleForWriting.close()
 
+        let readHandle = pipe.fileHandleForReading
+        let readFD = readHandle.fileDescriptor
         let box = DataBox()
         DispatchQueue.global(qos: .utility).async {
-            box.set(pipe.fileHandleForReading.readDataToEndOfFile())
-            readDone.signal()
+            defer {
+                try? readHandle.close()
+                readDone.signal()
+            }
+            var collected = Data()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            while true {
+                let n = Darwin.read(readFD, &buffer, buffer.count)
+                if n > 0 {
+                    collected.append(contentsOf: buffer[0..<n])
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            box.set(collected)
         }
 
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             proc.terminate()
             if finished.wait(timeout: .now() + 1) == .timedOut { kill(proc.processIdentifier, SIGKILL) }
-            try? pipe.fileHandleForReading.close()
-            _ = readDone.wait(timeout: .now() + 0.5)
+            _ = readDone.wait(timeout: .now() + 1.0)
             return nil
         }
         if readDone.wait(timeout: .now() + 2) == .timedOut {
-            try? pipe.fileHandleForReading.close()
+            return nil
         }
         guard proc.terminationStatus == 0 else { return nil }
         return String(decoding: box.get(), as: UTF8.self)
@@ -71,13 +87,6 @@ internal enum PmsetUtilities {
         case "Wake" where line.contains("Wake from") || line.contains("Wake:"): return .wake
         default: return nil
         }
-    }
-
-    static func makeLogDateFormatter() -> DateFormatter {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
-        return df
     }
 
     /// Fast zero-allocation parser for `yyyy-MM-dd HH:mm:ss +ZZZZ` prefixes from `pmset -g log`.
@@ -114,7 +123,8 @@ internal enum PmsetUtilities {
         idx = utf8.index(after: idx)
         guard let tzH = readDigits(2), let tzM = readDigits(2) else { return nil }
         guard (1...12).contains(month), (1...31).contains(day),
-              (0...23).contains(hour), (0...59).contains(minute), (0...60).contains(second) else { return nil }
+              (0...23).contains(hour), (0...59).contains(minute), (0...60).contains(second),
+              (0...23).contains(tzH), (0...59).contains(tzM) else { return nil }
 
         var tmVal = tm()
         tmVal.tm_year = Int32(year - 1900)

@@ -205,7 +205,7 @@ public final class Sampler {
     }
 
     private struct SlowBatteryMeta {
-        var fetchedAt: Date
+        var fetchedAtUptime: TimeInterval
         var design: Int?
         var nominal: Int?
         var nominalWh: Double?
@@ -241,15 +241,15 @@ public final class Sampler {
             level = min(1, max(0, cur / maxCap))
         }
 
-        // Cache slow-changing battery health/lifetime metadata for 120s instead of copying the full
-        // nested BatteryData/LifetimeData dictionary on every 2-second live tick.
-        let now = Date()
+        // Cache slow-changing battery health/lifetime metadata for 120s using monotonic uptime
+        // instead of wall-clock Date so clock steps never stall refreshes.
+        let nowUptime = ProcessInfo.processInfo.systemUptime
         slowMetaLock.lock()
         let cached = cachedSlowMeta
         slowMetaLock.unlock()
 
         let meta: SlowBatteryMeta
-        if let cached, now.timeIntervalSince(cached.fetchedAt) < 120.0 {
+        if let cached, (nowUptime - cached.fetchedAtUptime) < 120.0 {
             meta = cached
         } else {
             let design = (readProperty(service, "DesignCapacity") as? NSNumber)?.intValue
@@ -285,7 +285,7 @@ public final class Sampler {
             }
 
             let fresh = SlowBatteryMeta(
-                fetchedAt: now,
+                fetchedAtUptime: nowUptime,
                 design: design,
                 nominal: nominal,
                 nominalWh: nominalWh,
@@ -321,12 +321,19 @@ public final class Sampler {
             }
         }
 
-        var timeRem: Int?
-        let remKey = isCharging ? "AvgTimeToFull" : "AvgTimeToEmpty"
-        if let mins = (readProperty(service, remKey) as? NSNumber)?.intValue
-            ?? (readProperty(service, "TimeRemaining") as? NSNumber)?.intValue,
-           mins > 0, mins < 3000 {
-            timeRem = mins
+        func validMinutes(_ key: String) -> Int? {
+            guard let v = (readProperty(service, key) as? NSNumber)?.intValue,
+                  v > 0, v < 3000 else { return nil }
+            return v
+        }
+        let timeRem: Int?
+        if isCharging {
+            timeRem = validMinutes("AvgTimeToFull") ?? validMinutes("TimeRemaining")
+        } else if !external {
+            timeRem = validMinutes("AvgTimeToEmpty") ?? validMinutes("TimeRemaining")
+        } else {
+            // Connected to AC and not actively charging (full or charge-limited): no ETA.
+            timeRem = nil
         }
 
         return SmartBatteryDetails(

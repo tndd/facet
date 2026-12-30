@@ -38,23 +38,39 @@ enum ShellCommand {
         // Close parent's copy of write end so EOF arrives immediately when the child exits.
         try? pipe.fileHandleForWriting.close()
 
-        // Drain pipe concurrently so outputs >64KB never deadlock the child process.
+        // Drain pipe concurrently using POSIX read() so outputs >64KB never deadlock the child
+        // and cancellation/EOF never triggers an uncaught NSFileHandleOperationException.
+        let readHandle = pipe.fileHandleForReading
+        let readFD = readHandle.fileDescriptor
         let box = DataBox()
         DispatchQueue.global(qos: .utility).async {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            box.set(data)
-            readDone.signal()
+            defer {
+                try? readHandle.close()
+                readDone.signal()
+            }
+            var collected = Data()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            while true {
+                let n = Darwin.read(readFD, &buffer, buffer.count)
+                if n > 0 {
+                    collected.append(contentsOf: buffer[0..<n])
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            box.set(collected)
         }
 
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
             if finished.wait(timeout: .now() + 1) == .timedOut { kill(process.processIdentifier, SIGKILL) }
-            try? pipe.fileHandleForReading.close()
-            _ = readDone.wait(timeout: .now() + 0.5)
+            _ = readDone.wait(timeout: .now() + 1.0)
             return CommandResult(status: -2, output: "")
         }
         if readDone.wait(timeout: .now() + 2) == .timedOut {
-            try? pipe.fileHandleForReading.close()
+            return CommandResult(status: -2, output: "")
         }
         return CommandResult(status: process.terminationStatus, output: String(decoding: box.get(), as: UTF8.self))
     }
@@ -63,10 +79,9 @@ enum ShellCommand {
 enum PowerHelper {
     static let ownPath = "/Library/PrivilegedHelperTools/anti-sleep-pmset"
     static let legacyPath = "/Library/PrivilegedHelperTools/capsomnia-pmset"
-    private static let cacheLock = NSLock()
     private static let probeLock = NSLock()
     private static var cachedPath: String?
-    private static var lastChecked: Date = .distantPast
+    private static var lastCheckedUptime: TimeInterval = -.infinity
     private static let cacheTTL: TimeInterval = 60.0
 
     static func isTrusted(_ path: String) -> Bool {
@@ -82,14 +97,10 @@ enum PowerHelper {
         probeLock.lock()
         defer { probeLock.unlock() }
 
-        cacheLock.lock()
-        let now = Date()
-        if !force && now.timeIntervalSince(lastChecked) < cacheTTL {
-            let result = cachedPath
-            cacheLock.unlock()
-            return result
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && (now - lastCheckedUptime) < cacheTTL {
+            return cachedPath
         }
-        cacheLock.unlock()
 
         var found: String?
         for path in [ownPath, legacyPath] where isTrusted(path) {
@@ -99,10 +110,8 @@ enum PowerHelper {
             }
         }
 
-        cacheLock.lock()
         cachedPath = found
-        lastChecked = Date()
-        cacheLock.unlock()
+        lastCheckedUptime = ProcessInfo.processInfo.systemUptime
         return found
     }
 
@@ -197,16 +206,17 @@ final class SystemPower: PowerBackend {
     }
 
     private static func pollReadable(fd: Int32, timeoutMs: Int32) -> Bool {
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        let deadline = ProcessInfo.processInfo.systemUptime + Double(max(0, timeoutMs)) / 1000.0
         while true {
-            let remaining = Int32(max(0, (deadline.timeIntervalSinceNow * 1000.0).rounded()))
+            let remainingDouble = max(0.0, (deadline - ProcessInfo.processInfo.systemUptime) * 1000.0).rounded()
+            let remaining = Int32(min(Double(Int32.max), remainingDouble))
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let r = poll(&descriptor, 1, remaining)
             if r > 0 {
                 return (descriptor.revents & Int16(POLLIN)) != 0
             }
             if r < 0 && errno == EINTR {
-                if Date() >= deadline { return false }
+                if ProcessInfo.processInfo.systemUptime >= deadline { return false }
                 continue
             }
             return false
@@ -214,11 +224,12 @@ final class SystemPower: PowerBackend {
     }
 
     private static func readExact(fd: Int32, count: Int, timeoutMs: Int32) -> Data? {
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        let deadline = ProcessInfo.processInfo.systemUptime + Double(max(0, timeoutMs)) / 1000.0
         var buffer = [UInt8](repeating: 0, count: count)
         var offset = 0
         while offset < count {
-            let remaining = Int32(max(0, (deadline.timeIntervalSinceNow * 1000.0).rounded()))
+            let remainingDouble = max(0.0, (deadline - ProcessInfo.processInfo.systemUptime) * 1000.0).rounded()
+            let remaining = Int32(min(Double(Int32.max), remainingDouble))
             guard pollReadable(fd: fd, timeoutMs: remaining) else { return nil }
             let n = buffer.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return -1 }
@@ -298,18 +309,32 @@ final class SystemPower: PowerBackend {
         return !proc.isRunning
     }
 
+    /// Closes the recovery pipe WITHOUT sending `"handled\n"`, so the child exits its read loop
+    /// and runs its fallback restoration loop to restore `original` SleepDisabled state.
+    private func dropRecoveryPipeForFallback() {
+        let input = recoveryInput
+        let output = recoveryOutput
+        recovery = nil
+        recoveryInput = nil
+        recoveryOutput = nil
+        recoveryExitSemaphore = nil
+        try? input?.fileHandleForWriting.close()
+        try? output?.fileHandleForReading.close()
+    }
+
     func setSleepDisabled(_ disabled: Bool) -> Bool {
         guard let recovery, recovery.isRunning, let recoveryInput, let recoveryOutput else { return false }
         do {
             try recoveryInput.fileHandleForWriting.write(contentsOf: Data((disabled ? "on\n" : "off\n").utf8))
         } catch {
-            _ = disarmRecovery()
+            dropRecoveryPipeForFallback()
             return false
         }
         let readFD = recoveryOutput.fileHandleForReading.fileDescriptor
         guard let answer = Self.readExact(fd: readFD, count: 1, timeoutMs: 20_000) else {
-            // Avoid leaving a stale unread reply byte that would desynchronize future requests.
-            _ = disarmRecovery()
+            // Avoid leaving a stale unread reply byte, while keeping the recovery fallback armed
+            // instead of sending `"handled"` and cancelling restoration.
+            dropRecoveryPipeForFallback()
             return false
         }
         return answer == Data("1".utf8)
@@ -328,8 +353,27 @@ final class SystemPower: PowerBackend {
 /// Eliminates high-frequency polling when Anti-Sleep protection is enabled.
 @MainActor
 final class ClamshellMonitor {
-    private var notifyPort: IONotificationPortRef?
-    private var notification: io_object_t = 0
+    private final class Registration {
+        var notifyPort: IONotificationPortRef?
+        var notification: io_object_t = 0
+
+        func invalidate() {
+            if notification != 0 {
+                IOObjectRelease(notification)
+                notification = 0
+            }
+            if let port = notifyPort {
+                IONotificationPortDestroy(port)
+                notifyPort = nil
+            }
+        }
+
+        deinit {
+            invalidate()
+        }
+    }
+
+    private var registration: Registration?
     private var lastClosed: Bool?
     private var onChange: ((Bool) -> Void)?
 
@@ -343,7 +387,9 @@ final class ClamshellMonitor {
         defer { IOObjectRelease(service) }
 
         guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
-        notifyPort = port
+        let reg = Registration()
+        reg.notifyPort = port
+        registration = reg
         IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
 
         let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -362,21 +408,15 @@ final class ClamshellMonitor {
                 monitor.onChange?(closed)
             }
         }
-        let kr = IOServiceAddInterestNotification(port, service, kIOGeneralInterest, callback, refcon, &notification)
+        let kr = IOServiceAddInterestNotification(port, service, kIOGeneralInterest, callback, refcon, &reg.notification)
         if kr != KERN_SUCCESS {
             stop()
         }
     }
 
     func stop() {
-        if notification != 0 {
-            IOObjectRelease(notification)
-            notification = 0
-        }
-        if let notifyPort {
-            IONotificationPortDestroy(notifyPort)
-            self.notifyPort = nil
-        }
+        registration?.invalidate()
+        registration = nil
         onChange = nil
         lastClosed = nil
     }

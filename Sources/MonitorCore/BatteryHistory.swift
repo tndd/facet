@@ -5,9 +5,11 @@ public final class BatteryHistory {
     public private(set) var error: String?
     private let url: URL
     private let ioQueue = DispatchQueue(label: "facet.monitor.batteryHistory.io", qos: .utility)
+    private let stateLock = NSLock()
     private let encoder = JSONEncoder()
     private var canWrite = true
     private var lastPersistedDate: Date = .distantPast
+    private var lastPersistedUptime: TimeInterval = -.infinity
     private var lastPersistedPercent: Int = -1
     private var lastPersistedCharging: Bool?
     private var dirty = false
@@ -40,13 +42,16 @@ public final class BatteryHistory {
         guard sample.level.isFinite, (0...1).contains(sample.level) else { return }
         if let last = samples.last {
             let delta = sample.date.timeIntervalSince(last.date)
-            if abs(delta) < 60 { return }
-            if delta < 0 {
-                // Backward clock step: insert in sorted order instead of permanently dropping live samples.
-                let idx = samples.firstIndex { $0.date > sample.date } ?? samples.endIndex
-                samples.insert(sample, at: idx)
-            } else {
+            if delta >= 0 {
+                if delta < 60 { return }
                 samples.append(sample)
+            } else {
+                // Backward clock step: check neighbor intervals around the insertion point
+                // so a temporary clock rollback never defeats the 60s throttle.
+                let idx = samples.firstIndex { $0.date > sample.date } ?? samples.endIndex
+                if idx > 0 && abs(sample.date.timeIntervalSince(samples[idx - 1].date)) < 60 { return }
+                if idx < samples.count && abs(samples[idx].date.timeIntervalSince(sample.date)) < 60 { return }
+                samples.insert(sample, at: idx)
             }
         } else {
             samples.append(sample)
@@ -54,23 +59,26 @@ public final class BatteryHistory {
         samples.removeAll { $0.date < sample.date.addingTimeInterval(-48 * 3600) }
 
         let pct = Int((sample.level * 100).rounded())
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        stateLock.lock()
         let stateChanged = (pct != lastPersistedPercent) || (sample.charging != lastPersistedCharging)
-        let overdue = sample.date.timeIntervalSince(lastPersistedDate) >= 600
+        let overdue = (nowUptime - lastPersistedUptime) >= 600
+            || abs(sample.date.timeIntervalSince(lastPersistedDate)) >= 600
+        stateLock.unlock()
+
         if stateChanged || overdue {
-            persistAsync(referenceDate: sample.date)
+            persistAsync(referenceDate: sample.date, referenceSample: sample)
         } else {
-            dirty = true
+            setDirty(true)
         }
     }
 
     /// Writes any buffered samples to disk synchronously (called on sleep and app shutdown).
     public func flush() {
-        guard dirty else {
-            // Drain any in-flight async writes before returning on shutdown/sleep.
-            ioQueue.sync {}
-            return
-        }
-        persistSync(referenceDate: Date())
+        // Drain any in-flight async writes first so failed writes restore `dirty = true`.
+        ioQueue.sync {}
+        guard isDirty() else { return }
+        persistSync(referenceDate: Date(), referenceSample: samples.last)
     }
 
     /// Merges historical macOS Powerlog / pmset samples with Facet's own recorded samples without duplicating close timestamps.
@@ -125,48 +133,72 @@ public final class BatteryHistory {
         samples = merged
         // Only write to disk when new/refined samples arrived, not just when old 48h samples aged out.
         if hasSubstantiveChange {
-            persistAsync(referenceDate: now)
+            persistAsync(referenceDate: now, referenceSample: samples.last)
         } else {
-            dirty = true
+            setDirty(true)
         }
     }
 
-    private func updatePersistedMarkers(referenceDate: Date) {
+    private func isDirty() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return dirty
+    }
+
+    private func setDirty(_ value: Bool) {
+        stateLock.lock()
+        dirty = value
+        stateLock.unlock()
+    }
+
+    private func updatePersistedMarkers(referenceDate: Date, referenceSample: BatterySample?) {
+        stateLock.lock()
         dirty = false
         lastPersistedDate = referenceDate
-        if let last = samples.last {
-            lastPersistedPercent = Int((last.level * 100).rounded())
-            lastPersistedCharging = last.charging
+        lastPersistedUptime = ProcessInfo.processInfo.systemUptime
+        if let ref = referenceSample ?? samples.last {
+            lastPersistedPercent = Int((ref.level * 100).rounded())
+            lastPersistedCharging = ref.charging
         }
+        stateLock.unlock()
     }
 
-    private func persistAsync(referenceDate: Date) {
+    private func persistAsync(referenceDate: Date, referenceSample: BatterySample?) {
         guard canWrite else { return }
         let snapshot = samples
         let targetURL = url
-        updatePersistedMarkers(referenceDate: referenceDate)
+        updatePersistedMarkers(referenceDate: referenceDate, referenceSample: referenceSample)
         ioQueue.async { [weak self] in
             guard let self else { return }
-            self.writeSnapshot(snapshot, to: targetURL)
+            if !self.writeSnapshot(snapshot, to: targetURL) {
+                self.setDirty(true)
+            }
         }
     }
 
-    private func persistSync(referenceDate: Date) {
+    private func persistSync(referenceDate: Date, referenceSample: BatterySample?) {
         guard canWrite else { return }
         let snapshot = samples
         let targetURL = url
-        updatePersistedMarkers(referenceDate: referenceDate)
+        updatePersistedMarkers(referenceDate: referenceDate, referenceSample: referenceSample)
+        var ok = false
         ioQueue.sync {
-            self.writeSnapshot(snapshot, to: targetURL)
+            ok = self.writeSnapshot(snapshot, to: targetURL)
+        }
+        if !ok {
+            setDirty(true)
         }
     }
 
-    private func writeSnapshot(_ snapshot: [BatterySample], to targetURL: URL) {
+    @discardableResult
+    private func writeSnapshot(_ snapshot: [BatterySample], to targetURL: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try encoder.encode(snapshot).write(to: targetURL, options: .atomic)
+            return true
         } catch {
             NSLog("バッテリー履歴を保存できません: %@", error.localizedDescription)
+            return false
         }
     }
 

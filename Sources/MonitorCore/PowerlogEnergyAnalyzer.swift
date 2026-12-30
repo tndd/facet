@@ -13,10 +13,12 @@ extension PowerlogReader {
         resolveBundle: (String) -> (name: String, path: String?)
     ) -> [AppPowerRateItem] {
         var fgSeconds: [String: Double] = [:]
+        var sortedFgIntervals: [String: [(Double, Double)]] = [:]
         for (bid, ivs) in foregroundIntervalsByBundle {
             let secs = ivs.reduce(0.0) { $0 + max(0, $1.1 - $1.0) }
             if secs >= minForegroundSeconds {
                 fgSeconds[bid] = secs
+                sortedFgIntervals[bid] = ivs.sorted { $0.0 < $1.0 }
             }
         }
         guard !fgSeconds.isEmpty else { return [] }
@@ -28,8 +30,9 @@ extension PowerlogReader {
         }
         var aggs: [String: FgAgg] = [:]
         var cursorByBundle: [String: Int] = [:]
+        let sortedCoalition = coalitionRows.sorted { $0.start < $1.start }
 
-        for row in coalitionRows {
+        for row in sortedCoalition {
             let bid: String
             if let direct = row.bundleID, !direct.isEmpty {
                 bid = direct
@@ -39,7 +42,7 @@ extension PowerlogReader {
                 continue
             }
             guard fgSeconds[bid] != nil,
-                  let ivs = foregroundIntervalsByBundle[bid] else { continue }
+                  let ivs = sortedFgIntervals[bid] else { continue }
             let dur = row.end - row.start
             guard dur > 0.001 else { continue }
 
@@ -154,6 +157,7 @@ extension PowerlogReader {
         let minStretchSeconds: Double = 1800.0 // 30 minutes
         let sortedBattery = batteryPoints.sorted { $0.ts < $1.ts }
         let sortedCoalition = coalitionRows.sorted { $0.start < $1.start }
+        let sortedScreenOff = screenOffIntervals.sorted { $0.0 < $1.0 }
 
         struct CulpritAgg {
             var bundleID: String?
@@ -169,7 +173,7 @@ extension PowerlogReader {
         var totalIdleEnergy: Double = 0
         var coalCursor = 0
 
-        for (rawS, rawE) in screenOffIntervals {
+        for (rawS, rawE) in sortedScreenOff {
             guard rawE - rawS >= minStretchSeconds else { continue }
 
             // Use the most recent known charging state at or before rawS (no tight 300s cap)
