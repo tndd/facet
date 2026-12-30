@@ -133,10 +133,13 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let win = notification.object as? NotesBoardWindow, win === window else { return }
-        // Detach SwiftUI hosting tree when closed so NoteStore edits in floating notes or launcher
-        // never re-run MasonryLayout / NotesBoardSidebar in the background.
-        store.flush()
+        // Detach SwiftUI hosting tree first so NoteComposerView / NoteEditorSheet onDisappear hooks
+        // commit any active draft and sync inline hashtags before flushing to disk.
         win.contentView = nil
+        commandBus.isComposerExpanded = false
+        commandBus.onEscape = nil
+        commandBus.onRequestCloseEditor = nil
+        store.flush()
     }
 
     private func attachContentView(to win: NotesBoardWindow) {

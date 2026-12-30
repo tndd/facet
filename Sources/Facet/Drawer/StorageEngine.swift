@@ -177,19 +177,25 @@ struct RestorePosition {
             CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)
         }
         let deadline = Date().addingTimeInterval(1)
-        while Date() < deadline {
-            guard controlsAreVisible(controls.map(\.id)) else {
-                throw SwitchFailure(message: "操作ボタンがノッチや画面外に隠れるため、収納を解除しました")
+        do {
+            while Date() < deadline {
+                guard controlsAreVisible(controls.map(\.id)) else {
+                    throw SwitchFailure(message: "操作ボタンがノッチや画面外に隠れるため、収納を解除しました")
+                }
+                if selected.keys.allSatisfy({ key in
+                    // A zero-width/unmapped status window (frame == nil) is already hidden off-screen.
+                    guard let f = StatusWindows.frame(key) else { return true }
+                    return !screenBounds.contains { f.intersects($0) }
+                }) { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
             }
-            if selected.keys.allSatisfy({ key in
-                // A zero-width/unmapped status window (frame == nil) is already hidden off-screen.
-                guard let f = StatusWindows.frame(key) else { return true }
-                return !screenBounds.contains { f.intersects($0) }
-            }) { return }
-            try await Task.sleep(nanoseconds: 20_000_000)
+            throw SwitchFailure(message: "選んだアイコンの画面外への収納を確認できませんでした。")
+        } catch {
+            // Always restore the divider to 8pt on any failure or cancellation so Facet's own controls
+            // never stay stuck behind the notch or off-screen at 10,000pt.
+            boundary.length = 8
+            throw error
         }
-        boundary.length = 8
-        throw SwitchFailure(message: "選んだアイコンの画面外への収納を確認できませんでした。")
     }
 
     func setHidden(_ icon: MenuIcon, _ hidden: Bool) async throws {
@@ -197,7 +203,7 @@ struct RestorePosition {
         isBusy = true
         defer { isBusy = false; onChange?() }
         do {
-            try await change(icon, hidden, persist: true, shouldCollapse: true)
+            try await change(icon, hidden, persist: true, shouldCollapse: false)
         } catch {
             // Preserve existing stored icons on transient move failure (e.g., user moved mouse);
             // only clean up boundary if nothing is stored, or re-collapse previously stored icons.
@@ -207,6 +213,11 @@ struct RestorePosition {
                 try? await collapse()
             }
             throw error
+        }
+        if selected.isEmpty {
+            removeBoundary()
+        } else {
+            try await collapse()
         }
     }
 
@@ -289,24 +300,56 @@ struct RestorePosition {
         guard !isBusy else { return }
         let keys = savedKeys
         guard !selected.isEmpty || !keys.isEmpty || boundary != nil else { return }
+        isBusy = true
+        defer { isBusy = false; onChange?() }
+
         let live = await itemsAsync()
+        guard !Task.isCancelled else { return }
+
         let available = Set(live.map(\.id))
-        for id in Array(selected.keys) where !available.contains(id) {
+        let currentlyCollapsed = isCollapsed
+        for (id, storedIcon) in Array(selected) where !available.contains(id) {
+            // While collapsed, an off-screen/zero-width status window may temporarily disappear from
+            // StatusWindows.list() (frame == nil) even though its owning app is still running.
+            if currentlyCollapsed && NSRunningApplication(processIdentifier: storedIcon.pid) != nil {
+                continue
+            }
             selected.removeValue(forKey: id)
             positions.removeValue(forKey: id)
             insertionOrder.removeAll { $0 == id }
         }
         let toHide = live.filter { !selectedIDs.contains($0.id) && $0.stableKey.map(keys.contains) == true && $0.protectedReason == nil }
         if !toHide.isEmpty {
-            isBusy = true
-            defer { isBusy = false; onChange?() }
-            if isCollapsed { try await expand() }
-            for icon in toHide {
-                try await change(icon, true, persist: false, shouldCollapse: false)
-            }
-            if boundary != nil { try await collapse() }
+            // Run the actual move + collapse sequence inside an unstructured @MainActor task so a
+            // debounced scheduleDrawerReconcile cancel cannot leave the drawer half-moved or expanded.
+            try await Task { @MainActor in
+                do {
+                    if self.isCollapsed { try await self.expand() }
+                    for icon in toHide {
+                        try await self.change(icon, true, persist: false, shouldCollapse: false)
+                    }
+                    if self.selected.isEmpty {
+                        self.removeBoundary()
+                    } else if self.boundary != nil {
+                        try await self.collapse()
+                    }
+                } catch {
+                    if self.selected.isEmpty {
+                        self.removeBoundary()
+                    } else if !self.isCollapsed {
+                        try? await self.collapse()
+                    }
+                    throw error
+                }
+            }.value
         } else if boundary != nil {
-            try await rehide()
+            if selected.isEmpty {
+                removeBoundary()
+            } else if !isCollapsed {
+                try await Task { @MainActor in
+                    try await self.collapse()
+                }.value
+            }
         }
     }
 }

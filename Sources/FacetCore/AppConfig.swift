@@ -491,18 +491,20 @@ public enum ConfigStore {
     private static let key = "facet.appConfig.v1"
     private static let corruptBackupKey = "facet.appConfig.v1.corruptBackup"
 
-    public static func load(from defaults: UserDefaults = .standard) -> AppConfig {
+    public static func load(from defaults: UserDefaults = .standard, recoverOnFailure: Bool = true) -> AppConfig {
         guard defaults.object(forKey: key) != nil else { return AppConfig() }
         do {
             guard let data = defaults.data(forKey: key) else { throw CocoaError(.fileReadCorruptFile) }
             return try JSONDecoder().decode(AppConfig.self, from: data)
         } catch {
-            // Preserve the undecodable payload in a backup key once so future saves are not permanently locked out.
-            if let raw = defaults.object(forKey: key) {
-                defaults.set(raw, forKey: corruptBackupKey)
+            if recoverOnFailure {
+                // Preserve the undecodable payload in a backup key once so future saves are not permanently locked out.
+                if let raw = defaults.object(forKey: key) {
+                    defaults.set(raw, forKey: corruptBackupKey)
+                }
+                defaults.removeObject(forKey: key)
+                NSLog("設定を読み込めません。既存データをバックアップへ退避しました")
             }
-            defaults.removeObject(forKey: key)
-            NSLog("設定を読み込めません。既存データをバックアップへ退避しました")
             return AppConfig()
         }
     }

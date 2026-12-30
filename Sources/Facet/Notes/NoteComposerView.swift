@@ -259,6 +259,11 @@ struct NoteComposerView: View {
         .onChange(of: isExpanded) { _, expanded in
             onExpandedChange?(expanded)
         }
+        .onDisappear {
+            if isExpanded {
+                collapseAndCommit()
+            }
+        }
     }
 
     private func seedDefaults(for targetScope: NotesBoardScope) {

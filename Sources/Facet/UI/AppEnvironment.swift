@@ -53,10 +53,10 @@ struct AppEnvironment {
     }
 
     func loadInitialConfig() -> AppConfig {
-        // On first staging launch, seed from production config (read-only) so the user previews their real bindings.
+        // On first staging launch, seed from production config (strictly read-only) so the user previews their real bindings.
         if isStaging, defaults.data(forKey: "facet.appConfig.v1") == nil,
            let prodSuite = UserDefaults(suiteName: "dev.tndd.Facet") {
-            return ConfigStore.load(from: prodSuite)
+            return ConfigStore.load(from: prodSuite, recoverOnFailure: false)
         }
         return ConfigStore.load(from: defaults)
     }

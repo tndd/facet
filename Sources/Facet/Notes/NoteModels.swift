@@ -145,7 +145,9 @@ final class NoteStore: ObservableObject {
 
         var lCounts: [String: Int] = [:]
         var cCounts: [NoteColor: Int] = [:]
-        for note in document.notes where !note.isArchived && !note.isTrashed {
+        // Match NotesDocument.noteCount(forLabel:/forColor:) and NoteQueryEngine:
+        // include archived notes in label & color sidebar counts (only exclude trashed notes).
+        for note in document.notes where !note.isTrashed {
             cCounts[note.color, default: 0] += 1
             var seenLower = Set<String>()
             for raw in note.labels {

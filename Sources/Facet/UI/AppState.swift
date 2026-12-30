@@ -252,6 +252,7 @@ final class AppState: ObservableObject {
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
             guard let self else { return }
+            self.launcherController.viewModel.clearAppIconLookupCache()
             if self.launcherStats.indexedAppCount != count {
                 self.launcherStats.indexedAppCount = count
             }
@@ -541,6 +542,8 @@ final class AppState: ObservableObject {
             if selectedTab == .performance || selectedTab == .battery {
                 sampleOnce()
                 refreshHeavyDashboardData(forcePowerlog: Date().timeIntervalSince(lastPowerlogFetch) > 45)
+            } else if selectedTab == .menuBar || selectedTab == .dashboard {
+                refreshDrawerList()
             }
         }
     }
@@ -647,6 +650,7 @@ final class AppState: ObservableObject {
             guard let self, let b = Sampler.battery() else { return }
             let now = Date()
             DispatchQueue.main.async {
+                self.telemetry.updateBatteryOnly(b, date: now, publishToSwiftUI: self.isSettingsWindowVisible)
                 self.batteryHistory.record(BatterySample(date: now, level: b.level, charging: b.charging, isSleep: false))
                 self.telemetry.refreshFilledBatteryBuckets(
                     from: self.batteryHistory.samples,
@@ -834,12 +838,22 @@ final class AppState: ObservableObject {
 
         let resolved: (name: String, path: String?)
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            let plistPath = url.appendingPathComponent("Contents/Info.plist").path
-            let plist = FileManager.default.contents(atPath: plistPath)
-                .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
-            let display = (plist?["CFBundleDisplayName"] as? String)
-                ?? (plist?["CFBundleName"] as? String)
-                ?? url.deletingPathExtension().lastPathComponent
+            // FileManager.displayName returns the localized Finder/macOS app name without leaking global CFBundle cache.
+            let localized = FileManager.default.displayName(atPath: url.path)
+            let strippedLocalized = localized.hasSuffix(".app")
+                ? String(localized.dropLast(4))
+                : localized
+            let display: String
+            if !strippedLocalized.isEmpty {
+                display = strippedLocalized
+            } else {
+                let plistPath = url.appendingPathComponent("Contents/Info.plist").path
+                let plist = FileManager.default.contents(atPath: plistPath)
+                    .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
+                let cfDisplay = (plist?["CFBundleDisplayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let cfName = (plist?["CFBundleName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                display = cfDisplay ?? cfName ?? url.deletingPathExtension().lastPathComponent
+            }
             resolved = (display, url.path)
         } else {
             // Friendly fallback names for common macOS system services & daemons
@@ -939,7 +953,7 @@ final class AppState: ObservableObject {
     func toggleDrawerIcon(_ icon: MenuIcon) {
         let hide = !storageEngine.selectedIDs.contains(icon.id)
         drawer.statusMessage = nil
-        drawer.isBusy = true
+        drawer.setBusy(true)
         Task {
             do {
                 try await storageEngine.setHidden(icon, hide)
@@ -953,7 +967,7 @@ final class AppState: ObservableObject {
 
     func restoreAllDrawerIcons() {
         drawer.statusMessage = nil
-        drawer.isBusy = true
+        drawer.setBusy(true)
         Task {
             do {
                 try await storageEngine.restoreAll(keepSelection: false)
