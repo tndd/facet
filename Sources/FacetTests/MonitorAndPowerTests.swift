@@ -301,6 +301,54 @@ func runMonitorAndPowerTests() {
         let failedOff = failSwitch.setEnabled(false)
         check(!failedOff.enabled && failedOff.restoreFailed && !failBackend.idle && failBackend.acquireCount == acquiresBeforeOff,
               "ProtectionSwitch OFF does not re-arm protection when stop() fails")
+
+        // Transient SleepDisabled restore failure must release idle assertion, keep recovery armed,
+        // preserve `original = false` across retry, and successfully restore on subsequent OFF.
+        final class TransientRestoreFailureBackend: PowerBackend {
+            var idle = false
+            var sleepDisabled = false
+            var recovery = false
+            var failRestoreOnce = true
+            func acquireIdleAssertion() -> Bool { idle = true; return true }
+            func releaseIdleAssertion() -> Bool { idle = false; return true }
+            func conflictingAppIsRunning() -> Bool { false }
+            func readSleepDisabled() -> Bool? { sleepDisabled }
+            func armRecovery(restoring original: Bool) -> Bool { recovery = true; return true }
+            func disarmRecovery() -> Bool { recovery = false; return true }
+            func setSleepDisabled(_ disabled: Bool) -> Bool {
+                if !disabled && failRestoreOnce {
+                    failRestoreOnce = false
+                    return false
+                }
+                sleepDisabled = disabled
+                return true
+            }
+            func lidIsClosed() -> Bool? { false }
+            func turnDisplaysOff() -> Bool { true }
+        }
+        let trBackend = TransientRestoreFailureBackend()
+        let trSwitch = ProtectionSwitch { ProtectionSession(backend: trBackend) }
+        _ = trSwitch.setEnabled(true)
+        let firstOff = trSwitch.setEnabled(false)
+        check(!firstOff.enabled && firstOff.restoreFailed && !trBackend.idle && trBackend.recovery && trBackend.sleepDisabled,
+              "Transient SleepDisabled restore failure releases idle assertion while keeping recovery armed")
+        // Retry ON -> OFF: must reuse preserved session (original == false), not learn SleepDisabled=1 as original.
+        _ = trSwitch.setEnabled(true)
+        let secondOff = trSwitch.setEnabled(false)
+        check(!secondOff.enabled && !secondOff.restoreFailed && !trBackend.sleepDisabled && !trBackend.idle && !trBackend.recovery,
+              "Retrying ON->OFF after restore failure restores original SleepDisabled=0 without permanent lock-in")
+
+        // Backward clock step in BatteryHistory must still throttle neighbor samples within 60s.
+        let tmpHist = FileManager.default.temporaryDirectory.appendingPathComponent("facet-bh-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpHist) }
+        let bh = BatteryHistory(url: tmpHist)
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        bh.record(BatterySample(date: baseDate, level: 0.80, charging: false, isSleep: false))
+        // Clock rolls back 10 minutes and samples arrive every 2 seconds
+        for i in 0..<10 {
+            bh.record(BatterySample(date: baseDate.addingTimeInterval(-600 + Double(i * 2)), level: 0.79, charging: false, isSleep: false))
+        }
+        check(bh.samples.count == 2, "BatteryHistory throttles 2s live samples around insertion point after backward clock step")
     }
 
     // 7. SleepDiagnostics parsers (pmset assertions & log)

@@ -49,6 +49,27 @@ func runLauncherAndNotesTests() throws {
         let found = LauncherAppDiscovery.applications(in: [apps.path, system.path])
         check(found.map(\.lastPathComponent).sorted() == ["Example.APP", "Safari.app"], "リンクと実体を重複させず、サブフォルダのアプリも検索する")
         check(LauncherAppDiscovery.roots.contains("/System/Cryptexes/App/System/Applications"), "Cryptex 内のシステムアプリを検索対象に含める")
+
+        // isLaunchable supports standard macOS bundles, omitted CFBundleExecutable, and Apple Silicon Wrapped iOS apps
+        let stdApp = root.appendingPathComponent("StdApp.app")
+        try fm.createDirectory(at: stdApp.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Data("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>StdBin</string></dict></plist>".utf8)
+            .write(to: stdApp.appendingPathComponent("Contents/Info.plist"))
+        let stdBin = stdApp.appendingPathComponent("Contents/MacOS/StdBin")
+        try Data("#!/bin/sh\n".utf8).write(to: stdBin)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stdBin.path)
+        check(LauncherAppDiscovery.isLaunchable(stdApp.path), "isLaunchable accepts standard macOS app bundle")
+
+        let iosApp = root.appendingPathComponent("WrappedIOS.app")
+        let innerApp = iosApp.appendingPathComponent("Wrapper/WrappedIOS.app")
+        try fm.createDirectory(at: innerApp, withIntermediateDirectories: true)
+        try Data("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>WrappedIOS</string></dict></plist>".utf8)
+            .write(to: innerApp.appendingPathComponent("Info.plist"))
+        let iosBin = innerApp.appendingPathComponent("WrappedIOS")
+        try Data("#!/bin/sh\n".utf8).write(to: iosBin)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: iosBin.path)
+        try fm.createSymbolicLink(at: iosApp.appendingPathComponent("WrappedBundle"), withDestinationURL: innerApp)
+        check(LauncherAppDiscovery.isLaunchable(iosApp.path), "isLaunchable accepts Apple Silicon Wrapped iOS app bundle")
         if fm.fileExists(atPath: "/Applications/Safari.app") {
             check(LauncherAppDiscovery.applications().filter { $0.lastPathComponent == "Safari.app" }.count == 1, "実機の Safari を一件だけ検出する")
         }
@@ -137,6 +158,10 @@ func runLauncherAndNotesTests() throws {
         check(cb.search(query: "safari").count == 1 && cb.search(query: "hello").count == 1, "Clipboard search matches text and source app")
         let multilineEntry = ClipboardEntry(text: "  line1\n\tline2\r\nline3  ")
         check(multilineEntry.singleLinePreview == "line1  line2 line3" && multilineEntry.lineCount == 3 && multilineEntry.characterCount == "  line1\n\tline2\r\nline3  ".count, "ClipboardEntry precomputes preview, lineCount, and characterCount")
+        let exact140WithTrailingNewline = ClipboardEntry(text: String(repeating: "a", count: 140) + "\n  ")
+        check(exact140WithTrailingNewline.singleLinePreview == String(repeating: "a", count: 140), "ClipboardEntry does not append ellipsis when only trailing whitespace follows 140 chars")
+        let over140 = ClipboardEntry(text: String(repeating: "a", count: 140) + "b")
+        check(over140.singleLinePreview == String(repeating: "a", count: 140) + "…", "ClipboardEntry appends ellipsis when non-whitespace exceeds 140 chars")
 
         let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
