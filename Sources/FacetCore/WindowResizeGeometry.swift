@@ -51,11 +51,14 @@ public enum WindowResizeGeometry {
         var width = initial.width
         var height = initial.height
 
+        let effectiveMinWidth = min(minSize.width, initial.width)
+        let effectiveMinHeight = min(minSize.height, initial.height)
+
         switch anchor.horizontal {
         case .right:
-            width = max(minSize.width, initial.width + delta.width)
+            width = max(effectiveMinWidth, initial.width + delta.width)
         case .left:
-            let proposedWidth = max(minSize.width, initial.width - delta.width)
+            let proposedWidth = max(effectiveMinWidth, initial.width - delta.width)
             minX = initial.maxX - proposedWidth
             width = proposedWidth
         case .none:
@@ -64,9 +67,9 @@ public enum WindowResizeGeometry {
 
         switch anchor.vertical {
         case .bottom:
-            height = max(minSize.height, initial.height + delta.height)
+            height = max(effectiveMinHeight, initial.height + delta.height)
         case .top:
-            let proposedHeight = max(minSize.height, initial.height - delta.height)
+            let proposedHeight = max(effectiveMinHeight, initial.height - delta.height)
             minY = initial.maxY - proposedHeight
             height = proposedHeight
         case .none:

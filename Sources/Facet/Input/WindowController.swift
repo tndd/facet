@@ -10,15 +10,37 @@ final class WindowController {
     }
 
     private struct DragSession {
+        let generation: UInt64
         let mode: Mode
         let window: AXUIElement
         let initialCursor: CGPoint
         let initialFrame: CGRect
         var lastApplyTime: TimeInterval
+        var lastAppliedOrigin: CGPoint
     }
 
+    private struct PendingApply {
+        let generation: UInt64
+        let window: AXUIElement
+        let origin: CGPoint?
+        let size: CGSize?
+        let anchorRightX: CGFloat?
+        let anchorBottomY: CGFloat?
+    }
+
+    private static let axTimeoutSeconds: Float = 0.08
     private var session: DragSession?
-    private let systemWide = AXUIElementCreateSystemWide()
+    private var sessionGeneration: UInt64 = 0
+    private let systemWide: AXUIElement = {
+        let el = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(el, WindowController.axTimeoutSeconds)
+        return el
+    }()
+    private let axApplyQueue = DispatchQueue(label: "facet.window.axApply", qos: .userInteractive)
+    private let applyLock = NSLock()
+    private var pendingApply: PendingApply?
+    private var applyScheduled = false
+
     var isActive: Bool { session != nil }
 
     func beginDrag(at cursor: CGPoint, isResize: Bool, excludedBundleIDs: [String]) -> Bool {
@@ -26,13 +48,17 @@ final class WindowController {
         guard let (window, frame, bundleID) = resolveWindow(at: cursor) else { return false }
         if let bundleID, excludedBundleIDs.contains(bundleID) { return false }
 
+        AXUIElementSetMessagingTimeout(window, Self.axTimeoutSeconds)
+        sessionGeneration &+= 1
         let mode: Mode = isResize ? .resize(ResizeAnchor.detect(cursor: cursor, in: frame)) : .move
         session = DragSession(
+            generation: sessionGeneration,
             mode: mode,
             window: window,
             initialCursor: cursor,
             initialFrame: frame,
-            lastApplyTime: 0
+            lastApplyTime: 0,
+            lastAppliedOrigin: frame.origin
         )
         return true
     }
@@ -42,36 +68,113 @@ final class WindowController {
         // Throttle AX updates to ~120Hz (8ms) so heavy apps never back up the CGEventTap queue
         guard now - s.lastApplyTime >= 0.008 else { return }
         s.lastApplyTime = now
-        session = s
 
         let dx = cursor.x - s.initialCursor.x
         let dy = cursor.y - s.initialCursor.y
 
         switch s.mode {
         case .move:
-            var targetPos = CGPoint(x: s.initialFrame.minX + dx, y: s.initialFrame.minY + dy)
-            if let axPos = AXValueCreate(.cgPoint, &targetPos) {
-                AXUIElementSetAttributeValue(s.window, kAXPositionAttribute as CFString, axPos)
-            }
+            let targetPos = CGPoint(x: s.initialFrame.minX + dx, y: s.initialFrame.minY + dy)
+            s.lastAppliedOrigin = targetPos
+            session = s
+            enqueueApply(PendingApply(
+                generation: s.generation,
+                window: s.window,
+                origin: targetPos,
+                size: nil,
+                anchorRightX: nil,
+                anchorBottomY: nil
+            ))
         case .resize(let anchor):
             let updated = WindowResizeGeometry.resizedFrame(
                 initial: s.initialFrame,
                 anchor: anchor,
                 delta: CGSize(width: dx, height: dy)
             )
-            var pos = updated.origin
-            var size = updated.size
-            if updated.origin != s.initialFrame.origin, let axPos = AXValueCreate(.cgPoint, &pos) {
-                AXUIElementSetAttributeValue(s.window, kAXPositionAttribute as CFString, axPos)
+            let movesOrigin = anchor.horizontal == .left || anchor.vertical == .top
+            let originToSet: CGPoint? = (movesOrigin || updated.origin != s.lastAppliedOrigin) ? updated.origin : nil
+            if let originToSet {
+                s.lastAppliedOrigin = originToSet
             }
-            if let axSize = AXValueCreate(.cgSize, &size) {
-                AXUIElementSetAttributeValue(s.window, kAXSizeAttribute as CFString, axSize)
-            }
+            session = s
+            enqueueApply(PendingApply(
+                generation: s.generation,
+                window: s.window,
+                origin: originToSet,
+                size: updated.size,
+                anchorRightX: anchor.horizontal == .left ? s.initialFrame.maxX : nil,
+                anchorBottomY: anchor.vertical == .top ? s.initialFrame.maxY : nil
+            ))
         }
     }
 
     func endDrag() {
+        sessionGeneration &+= 1
         session = nil
+        applyLock.lock()
+        pendingApply = nil
+        applyLock.unlock()
+    }
+
+    private func enqueueApply(_ item: PendingApply) {
+        applyLock.lock()
+        pendingApply = item
+        let shouldSchedule = !applyScheduled
+        if shouldSchedule { applyScheduled = true }
+        applyLock.unlock()
+
+        guard shouldSchedule else { return }
+        axApplyQueue.async { [weak self] in
+            self?.drainApplyQueue()
+        }
+    }
+
+    private func drainApplyQueue() {
+        while true {
+            applyLock.lock()
+            let next = pendingApply
+            pendingApply = nil
+            if next == nil {
+                applyScheduled = false
+                applyLock.unlock()
+                return
+            }
+            applyLock.unlock()
+
+            guard let work = next else { return }
+            if let size = work.size {
+                if work.anchorRightX != nil || work.anchorBottomY != nil {
+                    // Apply size first when anchoring right/bottom edges so app-enforced minimum sizes
+                    // do not slide the window across the screen.
+                    var s = size
+                    if let axSize = AXValueCreate(.cgSize, &s) {
+                        AXUIElementSetAttributeValue(work.window, kAXSizeAttribute as CFString, axSize)
+                    }
+                    var actualSize = size
+                    var sizeRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(work.window, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                       let sizeRef, CFGetTypeID(sizeRef) == AXValueGetTypeID() {
+                        _ = AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &actualSize)
+                    }
+                    var pos = work.origin ?? .zero
+                    if let rightX = work.anchorRightX { pos.x = rightX - actualSize.width }
+                    if let bottomY = work.anchorBottomY { pos.y = bottomY - actualSize.height }
+                    if let axPos = AXValueCreate(.cgPoint, &pos) {
+                        AXUIElementSetAttributeValue(work.window, kAXPositionAttribute as CFString, axPos)
+                    }
+                } else {
+                    if var pos = work.origin, let axPos = AXValueCreate(.cgPoint, &pos) {
+                        AXUIElementSetAttributeValue(work.window, kAXPositionAttribute as CFString, axPos)
+                    }
+                    var s = size
+                    if let axSize = AXValueCreate(.cgSize, &s) {
+                        AXUIElementSetAttributeValue(work.window, kAXSizeAttribute as CFString, axSize)
+                    }
+                }
+            } else if var pos = work.origin, let axPos = AXValueCreate(.cgPoint, &pos) {
+                AXUIElementSetAttributeValue(work.window, kAXPositionAttribute as CFString, axPos)
+            }
+        }
     }
 
     // MARK: - Window Resolution under Cursor
@@ -80,6 +183,7 @@ final class WindowController {
         var hit: AXUIElement?
         if AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success,
            let element = hit {
+            AXUIElementSetMessagingTimeout(element, Self.axTimeoutSeconds)
             var pid: pid_t = 0
             AXUIElementGetPid(element, &pid)
             let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
@@ -98,10 +202,12 @@ final class WindowController {
                   let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                   bounds.contains(point) else { continue }
             let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, Self.axTimeoutSeconds)
             var windowsRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &windowsRef) == .success,
                   let windows = windowsRef as? [AXUIElement] else { continue }
             for win in windows {
+                AXUIElementSetMessagingTimeout(win, Self.axTimeoutSeconds)
                 if let frame = windowFrame(win), abs(frame.minX - bounds.minX) < 4, abs(frame.minY - bounds.minY) < 4 {
                     let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
                     return (win, frame, bundleID)

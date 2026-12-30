@@ -10,15 +10,24 @@ final class ScrollEventHandler {
     func handle(
         event: CGEvent,
         config: ScrollConfig,
-        now: TimeInterval,
+        now: () -> TimeInterval,
         targetIsGecko: Bool,
         onSpaceTrigger: (CuratedAction) -> Void
     ) -> Unmanaged<CGEvent>? {
         let scrollPhase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
         let momentumPhase = event.getIntegerValueField(.scrollWheelEventMomentumPhase)
-        // Trackpad/Magic Mouse gesture scrolls carry non-zero scrollPhase or momentumPhase;
-        // external mice carry phase == 0 & momentum == 0.
-        let isTrackpad = (scrollPhase != 0 || momentumPhase != 0)
+        // Fast path: trackpad/Magic Mouse gesture scrolls pass through untouched with zero extra field reads.
+        if scrollPhase != 0 || momentumPhase != 0 {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let flags = event.flags
+        // Preserve native Cmd/Ctrl + wheel zoom interactions untouched.
+        if !flags.intersection([.maskCommand, .maskControl]).isEmpty {
+            return Unmanaged.passUnretained(event)
+        }
+        // Shift + vertical wheel is translated by macOS into horizontal scroll; never hijack it for Space switching.
+        let allowSpaceSwitch = flags.intersection([.maskShift, .maskAlternate, .maskCommand, .maskControl]).isEmpty
 
         let intY = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
         let fixedY = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
@@ -31,12 +40,13 @@ final class ScrollEventHandler {
         let deltaX = intX != 0 ? intX : (fixedX != 0 ? fixedX : pointX)
 
         let result = processor.process(
-            isContinuousTrackpad: isTrackpad,
+            isContinuousTrackpad: false,
             deltaY: deltaY,
             deltaX: deltaX,
-            now: now,
+            now: now(),
             config: config,
-            targetIsGecko: targetIsGecko
+            targetIsGecko: targetIsGecko,
+            allowHorizontalSpaceSwitch: allowSpaceSwitch
         )
 
         switch result.trigger {
@@ -47,13 +57,25 @@ final class ScrollEventHandler {
 
         if result.consumeEvent { return nil }
 
-        if !isTrackpad {
-            applyTransformedDeltas(result, to: event)
-        }
+        applyTransformedDeltas(
+            result,
+            rawInt: (intY, intX),
+            rawFixed: (fixedY, fixedX),
+            rawPoint: (pointY, pointX),
+            config: config,
+            to: event
+        )
         return Unmanaged.passUnretained(event)
     }
 
-    private func applyTransformedDeltas(_ result: ProcessedScroll, to event: CGEvent) {
+    private func applyTransformedDeltas(
+        _ result: ProcessedScroll,
+        rawInt: (Double, Double),
+        rawFixed: (Double, Double),
+        rawPoint: (Double, Double),
+        config: ScrollConfig,
+        to event: CGEvent
+    ) {
         switch result.unitMode {
         case .byLines:
             let linesY = Int64(result.verticalDelta.rounded())
@@ -61,10 +83,10 @@ final class ScrollEventHandler {
             event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 0)
             event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: linesY)
             event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: linesX)
-            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: Double(linesY) * 10.0)
-            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: Double(linesX) * 10.0)
-            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(linesY))
-            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(linesX))
+            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: result.verticalDelta * 10.0)
+            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: result.horizontalDelta * 10.0)
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: result.verticalDelta)
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: result.horizontalDelta)
 
         case .byPixels:
             let pxY = result.verticalDelta
@@ -78,14 +100,16 @@ final class ScrollEventHandler {
             event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: pxX / 10.0)
 
         case .multiplier:
-            let scaledY = Int64(result.verticalDelta.rounded())
-            let scaledX = Int64(result.horizontalDelta.rounded())
-            event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: scaledY)
-            event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: scaledX)
-            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: result.verticalDelta * 10.0)
-            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: result.horizontalDelta * 10.0)
-            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: result.verticalDelta)
-            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: result.horizontalDelta)
+            // Scale each delta representation independently so sub-line high-res pixel wheels never jump 10x.
+            let speed = max(0.2, min(6.0, config.mouseScrollSpeed))
+            let factorY = (config.reverseMouseVertical ? -1.0 : 1.0) * speed
+            let factorX = (config.reverseMouseHorizontal ? -1.0 : 1.0) * speed
+            event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: Int64((rawInt.0 * factorY).rounded()))
+            event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: Int64((rawInt.1 * factorX).rounded()))
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: rawFixed.0 * factorY)
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: rawFixed.1 * factorX)
+            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: rawPoint.0 * factorY)
+            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: rawPoint.1 * factorX)
         }
     }
 }

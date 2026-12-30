@@ -17,7 +17,7 @@ public struct ProcessedScroll: Equatable, Sendable {
 /// LinearMouse-style mouse scroll processor supporting By Lines (default), By Pixels, and Multiplier modes,
 /// plus debounced horizontal scroll -> Virtual Desktop (Spaces) switching.
 public final class ScrollProcessor {
-    private var lastHorizontalTriggerTime: TimeInterval = -100
+    private var lastHorizontalTriggerTime: TimeInterval?
 
     public init() {}
 
@@ -40,7 +40,8 @@ public final class ScrollProcessor {
         deltaX: Double,
         now: TimeInterval,
         config: ScrollConfig,
-        targetIsGecko: Bool = false
+        targetIsGecko: Bool = false,
+        allowHorizontalSpaceSwitch: Bool = true
     ) -> ProcessedScroll {
         if isContinuousTrackpad {
             return ProcessedScroll(
@@ -53,9 +54,10 @@ public final class ScrollProcessor {
         }
 
         // 1. Horizontal mouse scroll -> Virtual Desktop (Spaces) switching with debounce
-        if config.horizontalSpaceSwitchEnabled, abs(deltaX) > 0.001, abs(deltaX) >= abs(deltaY) {
+        if allowHorizontalSpaceSwitch, config.horizontalSpaceSwitchEnabled, abs(deltaX) > 0.001, abs(deltaX) >= abs(deltaY) {
             let cooldown = Double(max(80, config.horizontalSpaceCooldownMs)) / 1000.0
-            if now - lastHorizontalTriggerTime >= cooldown {
+            let ready = lastHorizontalTriggerTime.map { now - $0 >= cooldown } ?? true
+            if ready {
                 lastHorizontalTriggerTime = now
                 let goRight = config.horizontalSpaceInvert ? (deltaX > 0) : (deltaX < 0)
                 return ProcessedScroll(
