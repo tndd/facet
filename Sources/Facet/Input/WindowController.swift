@@ -49,10 +49,14 @@ final class WindowController {
         if let bundleID, excludedBundleIDs.contains(bundleID) { return false }
 
         AXUIElementSetMessagingTimeout(window, Self.axTimeoutSeconds)
+        applyLock.lock()
         sessionGeneration &+= 1
+        let gen = sessionGeneration
+        pendingApply = nil
+        applyLock.unlock()
         let mode: Mode = isResize ? .resize(ResizeAnchor.detect(cursor: cursor, in: frame)) : .move
         session = DragSession(
-            generation: sessionGeneration,
+            generation: gen,
             mode: mode,
             window: window,
             initialCursor: cursor,
@@ -109,15 +113,19 @@ final class WindowController {
     }
 
     func endDrag() {
-        sessionGeneration &+= 1
         session = nil
         applyLock.lock()
+        sessionGeneration &+= 1
         pendingApply = nil
         applyLock.unlock()
     }
 
     private func enqueueApply(_ item: PendingApply) {
         applyLock.lock()
+        guard item.generation == sessionGeneration else {
+            applyLock.unlock()
+            return
+        }
         pendingApply = item
         let shouldSchedule = !applyScheduled
         if shouldSchedule { applyScheduled = true }
@@ -129,10 +137,17 @@ final class WindowController {
         }
     }
 
+    private func isCurrentGeneration(_ gen: UInt64) -> Bool {
+        applyLock.lock()
+        defer { applyLock.unlock() }
+        return sessionGeneration == gen
+    }
+
     private func drainApplyQueue() {
         while true {
             applyLock.lock()
             let next = pendingApply
+            let currentGen = sessionGeneration
             pendingApply = nil
             if next == nil {
                 applyScheduled = false
@@ -141,7 +156,7 @@ final class WindowController {
             }
             applyLock.unlock()
 
-            guard let work = next else { return }
+            guard let work = next, work.generation == currentGen else { continue }
             if let size = work.size {
                 if work.anchorRightX != nil || work.anchorBottomY != nil {
                     // Apply size first when anchoring right/bottom edges so app-enforced minimum sizes
@@ -150,12 +165,14 @@ final class WindowController {
                     if let axSize = AXValueCreate(.cgSize, &s) {
                         AXUIElementSetAttributeValue(work.window, kAXSizeAttribute as CFString, axSize)
                     }
+                    guard isCurrentGeneration(work.generation) else { continue }
                     var actualSize = size
                     var sizeRef: CFTypeRef?
                     if AXUIElementCopyAttributeValue(work.window, kAXSizeAttribute as CFString, &sizeRef) == .success,
                        let sizeRef, CFGetTypeID(sizeRef) == AXValueGetTypeID() {
                         _ = AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &actualSize)
                     }
+                    guard isCurrentGeneration(work.generation) else { continue }
                     var pos = work.origin ?? .zero
                     if let rightX = work.anchorRightX { pos.x = rightX - actualSize.width }
                     if let bottomY = work.anchorBottomY { pos.y = bottomY - actualSize.height }
@@ -166,6 +183,7 @@ final class WindowController {
                     if var pos = work.origin, let axPos = AXValueCreate(.cgPoint, &pos) {
                         AXUIElementSetAttributeValue(work.window, kAXPositionAttribute as CFString, axPos)
                     }
+                    guard isCurrentGeneration(work.generation) else { continue }
                     var s = size
                     if let axSize = AXValueCreate(.cgSize, &s) {
                         AXUIElementSetAttributeValue(work.window, kAXSizeAttribute as CFString, axSize)

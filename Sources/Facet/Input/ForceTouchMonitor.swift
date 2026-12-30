@@ -147,9 +147,12 @@ final class ForceTouchMonitor {
                 monitor.reEnableTapIfExpected()
             } else if type.rawValue == ForceTouchMonitor.gestureType {
                 let now = ProcessInfo.processInfo.systemUptime
-                if monitor.needsPressure(now: now),
-                   let pressure = NSEvent(cgEvent: event), pressure.type == .pressure {
-                    monitor.handlePressureEvent(stage: pressure.stage, pressure: Double(pressure.pressure), now: now)
+                if monitor.needsPressure(now: now) {
+                    if let pressure = NSEvent(cgEvent: event), pressure.type == .pressure {
+                        monitor.handlePressureEvent(stage: pressure.stage, pressure: Double(pressure.pressure), now: now)
+                    }
+                } else {
+                    monitor.setPressureTapEnabled(false)
                 }
             }
             return Unmanaged.passUnretained(event)
