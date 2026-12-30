@@ -135,6 +135,8 @@ func runLauncherAndNotesTests() throws {
         check(cb.record(text: "hello world", sourceAppName: "Notes", now: t0.addingTimeInterval(3)), "Re-copying older item moves it back to top")
         check(cb.entries.count == 2 && cb.entries[0].text == "hello world" && cb.entries[0].sourceAppName == "Notes", "Clipboard deduplicates and refreshes metadata")
         check(cb.search(query: "safari").count == 1 && cb.search(query: "hello").count == 1, "Clipboard search matches text and source app")
+        let multilineEntry = ClipboardEntry(text: "  line1\n\tline2\r\nline3  ")
+        check(multilineEntry.singleLinePreview == "line1  line2 line3" && multilineEntry.lineCount == 3 && multilineEntry.characterCount == "  line1\n\tline2\r\nline3  ".count, "ClipboardEntry precomputes preview, lineCount, and characterCount")
 
         let legacyJSON = #"{"menuBarMode":"hidden","remapTopRowWithoutFn":true,"antiSleepOnLaunch":false}"#.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
@@ -176,7 +178,7 @@ func runLauncherAndNotesTests() throws {
 
         check(LauncherPathUtilities.abbreviatePath("/Users/alice/Documents", homeDirectory: "/Users/alice") == "~/Documents", "abbreviatePath collapses home directory prefix")
         check(LauncherPathUtilities.abbreviatePath("/Users/alice", homeDirectory: "/Users/alice") == "~", "abbreviatePath collapses exact home directory")
-        check(SpotlightQueryHelper.escapeQueryLiteral("foo*bar'baz\"") == #"foo\*bar\'baz\""#, "escapeQueryLiteral escapes Spotlight wildcards and quotes")
+        check(SpotlightQueryHelper.escapeQueryLiteral("foo*bar?baz'qux\"") == #"foo\*bar\?baz\'qux\""#, "escapeQueryLiteral escapes Spotlight wildcards (*, ?) and quotes")
         check(SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/repo/dev/arch/dist/Arch.app/Contents/MacOS/Arch"), "isExcludedSpotlightPath skips files inside .app bundles")
         check(SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/.Trash/old.txt"), "isExcludedSpotlightPath skips Trash entries")
         check(!SpotlightQueryHelper.isExcludedSpotlightPath("/Users/alice/repo/dev/arch/dist/Arch.app"), "isExcludedSpotlightPath keeps top-level .app bundles")

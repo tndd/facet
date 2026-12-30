@@ -184,6 +184,26 @@ func runMonitorAndPowerTests() {
         ) { ($0, nil) }
         check(shortIdle.stretches.isEmpty && !shortIdle.hasAnomaly, "Idle report ignores display-off stretches shorter than 30 minutes")
 
+        // AC-powered overnight sleep with sparse BatteryUI (>300s before screen-off) must NOT be flagged as battery drain
+        let acOvernight = PowerlogReader.analyzeIdleStretches(
+            screenOffIntervals: [(h0 + 3600, h0 + 14400)],
+            batteryPoints: [(h0, 100, true)],
+            coalitionRows: [
+                .init(start: h0 + 4000, end: h0 + 12000, bundleID: "com.apple.backupd", launchdName: nil, energyJoules: 200, gpuJoules: 0, cpuSeconds: 120, idleWakeups: 500)
+            ],
+            windowHours: 24.0
+        ) { ($0, nil) }
+        check(acOvernight.stretches.isEmpty && !acOvernight.hasAnomaly, "AC sleep with sparse BatteryUI is not misclassified as battery drain")
+
+        // Fractional sleep samples containing one exact whole integer still retain 0.1% resolution
+        let fractionalSummary = BatteryHistory.summarize([
+            BatterySample(date: now.addingTimeInterval(-3600), level: 0.804, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-2400), level: 0.800, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-1200), level: 0.793, charging: false, isSleep: true),
+            BatterySample(date: now.addingTimeInterval(-60),   level: 0.786, charging: false, isSleep: false)
+        ], now: now)
+        check(fractionalSummary.sleepRatingLabel == "やや高め", "Fractional precision detection uses contains (not allSatisfy)")
+
         let rateFg: [String: [(Double, Double)]] = [
             "dev.arch.browser": [(h0, h0 + 600)],
             "app.zen-browser.zen": [(h0 + 600, h0 + 1200)],
@@ -258,6 +278,29 @@ func runMonitorAndPowerTests() {
         check(sOn.confirmedFull && backend.sleepDisabled && backend.idle, "ProtectionSwitch ON activates idle & lid protection")
         let sOff = sw.setEnabled(false)
         check(!sOff.enabled && !backend.sleepDisabled && !backend.idle && !backend.recovery, "ProtectionSwitch OFF restores clean state")
+
+        // Failed stop must NOT re-enable protection via reconcile()
+        final class FailingDisarmBackend: PowerBackend {
+            var idle = false
+            var sleepDisabled = false
+            var acquireCount = 0
+            func acquireIdleAssertion() -> Bool { acquireCount += 1; idle = true; return true }
+            func releaseIdleAssertion() -> Bool { idle = false; return true }
+            func conflictingAppIsRunning() -> Bool { false }
+            func readSleepDisabled() -> Bool? { sleepDisabled }
+            func armRecovery(restoring original: Bool) -> Bool { true }
+            func disarmRecovery() -> Bool { false }
+            func setSleepDisabled(_ disabled: Bool) -> Bool { sleepDisabled = disabled; return true }
+            func lidIsClosed() -> Bool? { false }
+            func turnDisplaysOff() -> Bool { true }
+        }
+        let failBackend = FailingDisarmBackend()
+        let failSwitch = ProtectionSwitch { ProtectionSession(backend: failBackend) }
+        _ = failSwitch.setEnabled(true)
+        let acquiresBeforeOff = failBackend.acquireCount
+        let failedOff = failSwitch.setEnabled(false)
+        check(!failedOff.enabled && failedOff.restoreFailed && !failBackend.idle && failBackend.acquireCount == acquiresBeforeOff,
+              "ProtectionSwitch OFF does not re-arm protection when stop() fails")
     }
 
     // 7. SleepDiagnostics parsers (pmset assertions & log)
@@ -268,12 +311,15 @@ func runMonitorAndPowerTests() {
            PreventUserIdleSystemSleep     1
         Listed by owning process:
            pid 558(bluetoothd): [0x00073b7f0001a4a7] 00:00:09 PreventUserIdleSystemSleep named: "com.apple.BTStack"
+           pid 612(Google Chrome Helper (Renderer)): [0x00073b7f0001a501] 00:02:10 PreventUserIdleDisplaySleep named: "Playing video"
+           pid 612(Google Chrome Helper (Renderer)): [0x00073b7f0001a502] 00:01:05 PreventUserIdleDisplaySleep named: "Playing video"
            pid 509(powerd): [0x000732200001a2a3] 00:40:07 PreventUserIdleSystemSleep named: "Powerd - Prevent sleep while display is on"
            pid 566(WindowServer): [0x0006a8ea0009a677] 00:00:00 UserIsActive named: "com.apple.iohideventsystem.queue.tickle"
         No kernel assertions.
         """
         let preventers = SleepDiagnostics.parseAssertions(assertionsSample)
-        check(preventers.count == 2, "assertions parser keeps only sleep-preventing assertions")
+        check(preventers.count == 4, "assertions parser keeps sleep-preventing assertions including parenthesized process names")
+        check(preventers[1].processName == "Google Chrome Helper (Renderer)" && preventers[1].id != preventers[2].id, "parenthesized process names parse cleanly with unique assertion IDs")
         check(preventers.first?.processName == "bluetoothd" && preventers.first?.heldSeconds == 9, "assertions parser reads process & held duration")
         check(preventers.last?.reason == "Powerd - Prevent sleep while display is on", "assertions parser reads named reason")
         check(preventers.last?.isSystemDisplayAwakeNoise == true && preventers.first?.isSystemDisplayAwakeNoise == false, "powerd display-on assertion is classified as system noise while real preventers remain actionable")

@@ -26,6 +26,16 @@ func runInputAndConfigTests() throws {
         detector.touch(3, config: config, now: 10)
         detector.touch(2, config: config, now: 10.05)
         check(press(10.06) != nil, "押し込み時に一瞬だけ指が浮いても検出")
+
+        // Edge-only candidate gating: 2-finger scrolling must never qualify as Force Touch candidate
+        var cand = ForcePress()
+        cand.touch(2, config: config, now: 20.0)
+        check(!cand.isCandidate(config: config, now: 20.01), "通常の2本指スクロールは候補外")
+        cand.touch(3, config: config, now: 21.0)
+        check(cand.isCandidate(config: config, now: 21.5), "3本指保持中は候補内")
+        cand.touch(2, config: config, now: 22.0)
+        check(cand.isCandidate(config: config, now: 22.10), "3本指離脱直後(0.22s以内)はグレース候補内")
+        check(!cand.isCandidate(config: config, now: 22.30), "グレース期間経過後は候補外")
     }
     do {
         var policy = ServicePolicy()
@@ -59,6 +69,12 @@ func runInputAndConfigTests() throws {
 
         _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 5.0, maxTapDuration: 0.4, swapLeftRight: true)
         check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 5.05, maxTapDuration: 0.4, swapLeftRight: true) == .kana, "Swapped Left Cmd -> kana")
+
+        // Holding both Command keys then releasing one must not re-arm a tap candidate
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 6.0, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 6.02, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 6.05, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 6.08, maxTapDuration: 0.4) == nil, "Both Cmd keys pressed together never re-arm on partial release")
     }
 
     // 2. WindowResizeGeometry tests
@@ -73,6 +89,10 @@ func runInputAndConfigTests() throws {
 
         let clamped = WindowResizeGeometry.resizedFrame(initial: win, anchor: ResizeAnchor(horizontal: .left, vertical: .top), delta: CGSize(width: 900, height: 900))
         check(clamped.width == 180 && clamped.height == 120 && clamped.maxX == win.maxX && clamped.maxY == win.maxY, "Min size clamp keeps opposite edge fixed")
+
+        let tiny = CGRect(x: 50, y: 50, width: 100, height: 80)
+        let tinyResized = WindowResizeGeometry.resizedFrame(initial: tiny, anchor: ResizeAnchor(horizontal: .right, vertical: .bottom), delta: CGSize(width: 1, height: 1))
+        check(tinyResized.width == 101 && tinyResized.height == 81, "Sub-minimum window does not snap outward on 1pt drag")
     }
 
     // 3. ScrollProcessor tests (LinearMouse 3 modes + Horizontal Spaces)
@@ -109,6 +129,9 @@ func runInputAndConfigTests() throws {
         check(h2.consumeEvent && h2.trigger == .none, "Horizontal tilt debounced inside cooldown")
         let h3 = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: 1, now: 2.5, config: cfg)
         check(h3.consumeEvent && h3.trigger == .switchSpaceLeft, "Horizontal tilt fires again after cooldown")
+
+        let hModified = sp.process(isContinuousTrackpad: false, deltaY: 0, deltaX: -1, now: 3.5, config: cfg, allowHorizontalSpaceSwitch: false)
+        check(!hModified.consumeEvent && hModified.trigger == .none, "Modified horizontal scroll (Shift+wheel) bypasses Space switch")
     }
 
     // 4. AppConfig Codable & Defaults tests
@@ -118,5 +141,19 @@ func runInputAndConfigTests() throws {
         let encoded = try JSONEncoder().encode(def)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: encoded)
         check(decoded == def, "AppConfig round-trips cleanly via JSON")
+
+        // Corrupt config recovery: load backs up corrupt payload and unlocks future saves
+        let suiteName = "dev.tndd.Facet.test.config.\(UUID().uuidString)"
+        if let suite = UserDefaults(suiteName: suiteName) {
+            defer { suite.removePersistentDomain(forName: suiteName) }
+            suite.set(Data("corrupt-json".utf8), forKey: "facet.appConfig.v1")
+            let fallback = ConfigStore.load(from: suite)
+            check(fallback.menuBarMode == .singleIcon && fallback.keyBindings.count == 4, "Corrupt config falls back to defaults")
+            check(suite.data(forKey: "facet.appConfig.v1.corruptBackup") == Data("corrupt-json".utf8), "Corrupt config is backed up before clearing")
+            var updated = fallback
+            updated.menuBarMode = .expanded
+            check(ConfigStore.save(updated, to: suite), "ConfigStore saves cleanly after corrupt backup")
+            check(ConfigStore.load(from: suite).menuBarMode == .expanded, "Saved config persists after recovery")
+        }
     }
 }
