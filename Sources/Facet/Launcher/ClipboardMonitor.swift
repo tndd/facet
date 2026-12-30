@@ -25,11 +25,20 @@ final class ClipboardMonitor {
     private var hasTapCopyDetector: Bool = false
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var fallbackTimer: Timer?
+    private var currentTimerInterval: TimeInterval = 0
     private var appSwitchObserver: NSObjectProtocol?
-    private var lastFlushDate: Date = .distantPast
+    private var pendingFlushWorkItem: DispatchWorkItem?
 
     init(maxItems: Int, url: URL) {
         self.store = ClipboardHistoryStore(maxItems: maxItems, url: url)
+    }
+
+    deinit {
+        fallbackTimer?.invalidate()
+        pendingFlushWorkItem?.cancel()
+        if let obs = appSwitchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
     }
 
     func start(enabled: Bool, maxItems: Int) {
@@ -59,8 +68,9 @@ final class ClipboardMonitor {
     func setAsleep(_ sleeping: Bool) {
         asleep = sleeping
         if sleeping {
+            pendingFlushWorkItem?.cancel()
+            pendingFlushWorkItem = nil
             store.flush()
-            lastFlushDate = Date()
         }
         updateTimer()
     }
@@ -68,6 +78,9 @@ final class ClipboardMonitor {
     func stop() {
         fallbackTimer?.invalidate()
         fallbackTimer = nil
+        currentTimerInterval = 0
+        pendingFlushWorkItem?.cancel()
+        pendingFlushWorkItem = nil
         if let obs = appSwitchObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             appSwitchObserver = nil
@@ -82,6 +95,17 @@ final class ClipboardMonitor {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
             self?.checkNow()
         }
+    }
+
+    private func scheduleAsyncFlush() {
+        pendingFlushWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingFlushWorkItem = nil
+            self.store.flushAsync()
+        }
+        pendingFlushWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: work)
     }
 
     /// Reads `NSPasteboard.general.changeCount` (an O(1) integer check) and captures text only if changed.
@@ -103,11 +127,8 @@ final class ClipboardMonitor {
 
         if store.record(text: text, sourceAppName: appName, sourceBundleID: bundleID) {
             onChanged?()
-            // Throttle disk writes to at most once every 45s while awake
-            if Date().timeIntervalSince(lastFlushDate) >= 45.0 {
-                store.flush()
-                lastFlushDate = Date()
-            }
+            // Trailing debounced off-main-thread write ensures copies are reliably persisted without main-thread hitches.
+            scheduleAsyncFlush()
         }
     }
 
@@ -155,7 +176,7 @@ final class ClipboardMonitor {
 
     func remove(id: UUID) {
         store.remove(id: id)
-        store.flush()
+        scheduleAsyncFlush()
         onChanged?()
     }
 
@@ -180,20 +201,45 @@ final class ClipboardMonitor {
         }
     }
 
-    private func updateTimer() {
+    private func desiredPollingInterval() -> TimeInterval {
+        let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+        if idleSeconds >= 60.0 {
+            return 30.0
+        }
+        return hasTapCopyDetector ? 6.0 : 2.5
+    }
+
+    private func onFallbackTimerTick(_ timer: Timer) {
+        guard enabled && !asleep else {
+            timer.invalidate()
+            return
+        }
+        checkNow()
+        let desired = desiredPollingInterval()
+        if abs(desired - currentTimerInterval) > 0.5 {
+            updateTimer(interval: desired)
+        }
+    }
+
+    private func updateTimer(interval explicitInterval: TimeInterval? = nil) {
         fallbackTimer?.invalidate()
         fallbackTimer = nil
+        currentTimerInterval = 0
         guard enabled && !asleep else { return }
 
-        // When CGEventTap catches Cmd+C/X immediately and app-switches check O(1) changeCount,
-        // a relaxed 5s coalesced fallback cuts idle wakeups by >60%.
-        let interval: TimeInterval = hasTapCopyDetector ? 5.0 : 2.5
-        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        // Back off to 30s when HID input has been idle >=60s so reading/video/lock screen incurs minimal wakeups.
+        let interval = explicitInterval ?? desiredPollingInterval()
+        currentTimerInterval = interval
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                self?.checkNow()
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                self.onFallbackTimerTick(timer)
             }
         }
-        timer.tolerance = hasTapCopyDetector ? 2.0 : 0.8
+        timer.tolerance = interval >= 20.0 ? 8.0 : (hasTapCopyDetector ? 2.5 : 0.8)
         fallbackTimer = timer
     }
 }

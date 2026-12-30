@@ -472,6 +472,13 @@ public struct ClipboardEntry: Codable, Equatable, Identifiable, Sendable {
     public let copiedAt: Date
     public let sourceAppName: String?
     public let sourceBundleID: String?
+    public let singleLinePreview: String
+    public let lineCount: Int
+    public let characterCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, copiedAt, sourceAppName, sourceBundleID
+    }
 
     public init(
         id: UUID = UUID(),
@@ -485,27 +492,68 @@ public struct ClipboardEntry: Codable, Equatable, Identifiable, Sendable {
         self.copiedAt = copiedAt
         self.sourceAppName = sourceAppName
         self.sourceBundleID = sourceBundleID
+        let stats = Self.computeMetadata(for: text)
+        self.singleLinePreview = stats.preview
+        self.lineCount = stats.lines
+        self.characterCount = stats.chars
     }
 
-    public var singleLinePreview: String {
-        let collapsed = text
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\t", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if collapsed.count <= 140 {
-            return collapsed
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(UUID.self, forKey: .id)
+        let text = try c.decode(String.self, forKey: .text)
+        let copiedAt = try c.decode(Date.self, forKey: .copiedAt)
+        let sourceAppName = try c.decodeIfPresent(String.self, forKey: .sourceAppName)
+        let sourceBundleID = try c.decodeIfPresent(String.self, forKey: .sourceBundleID)
+        self.init(id: id, text: text, copiedAt: copiedAt, sourceAppName: sourceAppName, sourceBundleID: sourceBundleID)
+    }
+
+    public static func == (lhs: ClipboardEntry, rhs: ClipboardEntry) -> Bool {
+        lhs.id == rhs.id
+            && lhs.text == rhs.text
+            && lhs.copiedAt == rhs.copiedAt
+            && lhs.sourceAppName == rhs.sourceAppName
+            && lhs.sourceBundleID == rhs.sourceBundleID
+    }
+
+    private static func computeMetadata(for text: String) -> (preview: String, lines: Int, chars: Int) {
+        // Single-pass scan for preview (capped at 140 chars), lineCount, and characterCount
+        // instead of 3x full-string replacingOccurrences on up to 256 KB on every SwiftUI row render.
+        var preview = ""
+        preview.reserveCapacity(144)
+        var previewCount = 0
+        var truncated = false
+        var started = false
+        var lines = 1
+        var chars = 0
+
+        for ch in text {
+            chars += 1
+            if ch == "\n" || ch == "\r\n" {
+                lines += 1
+            }
+            if !truncated {
+                let isBreakOrTab = (ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "\t")
+                if !started {
+                    if isBreakOrTab || ch.isWhitespace { continue }
+                    started = true
+                }
+                if previewCount < 140 {
+                    preview.append(isBreakOrTab ? " " : ch)
+                    previewCount += 1
+                } else {
+                    truncated = true
+                }
+            }
         }
-        return String(collapsed.prefix(140)) + "…"
+        while let last = preview.last, last.isWhitespace {
+            preview.removeLast()
+        }
+        if truncated {
+            preview.append("…")
+        }
+        return (preview, lines, chars)
     }
-
-    public var lineCount: Int {
-        var count = 1
-        for ch in text where ch == "\n" { count += 1 }
-        return count
-    }
-
-    public var characterCount: Int { text.count }
 }
 
 public final class ClipboardHistoryStore {
@@ -520,6 +568,7 @@ public final class ClipboardHistoryStore {
     }
 
     private let fileURL: URL?
+    private let ioQueue = DispatchQueue(label: "facet.launcher.clipboard.io", qos: .utility)
     private var dirty = false
     public private(set) var persistenceFailed = false
     private var readBlocked = false
@@ -540,7 +589,7 @@ public final class ClipboardHistoryStore {
         now: Date = Date()
     ) -> Bool {
         guard text.utf8.count <= Self.maxStoredBytes else { return false }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard text.contains(where: { !$0.isWhitespace }) else { return false }
 
         if let first = entries.first, first.text == text {
             return false
@@ -560,10 +609,9 @@ public final class ClipboardHistoryStore {
     public func search(query: String) -> [ClipboardEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return entries }
-        let lower = q.lowercased()
         return entries.filter { entry in
-            entry.text.lowercased().contains(lower)
-                || (entry.sourceAppName?.lowercased().contains(lower) ?? false)
+            entry.text.range(of: q, options: .caseInsensitive) != nil
+                || (entry.sourceAppName?.range(of: q, options: .caseInsensitive) != nil)
         }
     }
 
@@ -575,23 +623,48 @@ public final class ClipboardHistoryStore {
     }
 
     public func clear() {
-        guard !entries.isEmpty else { return }
+        let hadBlocked = readBlocked
+        guard !entries.isEmpty || hadBlocked else { return }
         entries.removeAll()
+        readBlocked = false
         dirty = true
         flush()
     }
 
-    public func flush() {
-        guard dirty, let fileURL else { return }
-        guard !readBlocked else { return }
-        do {
-            try AtomicJSONStore.write(entries, to: fileURL)
-            dirty = false
-            persistenceFailed = false
-        } catch {
-            persistenceFailed = true
-            NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
+    /// Asynchronous off-main-thread flush for periodic/debounced saves so up to 50 MB JSON never stalls UI.
+    public func flushAsync() {
+        guard dirty, let fileURL, !readBlocked else { return }
+        let snapshot = entries
+        dirty = false
+        ioQueue.async {
+            do {
+                try AtomicJSONStore.write(snapshot, to: fileURL)
+            } catch {
+                NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
+            }
         }
+    }
+
+    public func flush() {
+        guard dirty, let fileURL else {
+            ioQueue.sync {}
+            return
+        }
+        guard !readBlocked else { return }
+        let snapshot = entries
+        var failed = false
+        ioQueue.sync {
+            do {
+                try AtomicJSONStore.write(snapshot, to: fileURL)
+            } catch {
+                failed = true
+                NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
+            }
+        }
+        if !failed {
+            dirty = false
+        }
+        persistenceFailed = failed
     }
 
     private func trimIfNeeded() {
@@ -658,7 +731,7 @@ public enum SpotlightQueryHelper {
         out.reserveCapacity(s.count)
         for ch in s {
             switch ch {
-            case "\\", "'", "\"", "*":
+            case "\\", "'", "\"", "*", "?":
                 out.append("\\")
                 out.append(ch)
             default:

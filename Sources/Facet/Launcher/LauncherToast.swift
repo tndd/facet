@@ -7,10 +7,13 @@ import SwiftUI
 final class LauncherToast {
     private var panel: NSPanel?
     private var hideWorkItem: DispatchWorkItem?
+    private var showGeneration: UInt64 = 0
 
     func show(message: String, symbol: String = "checkmark.circle.fill", duration: TimeInterval = 1.4) {
         hideWorkItem?.cancel()
         hideWorkItem = nil
+        showGeneration &+= 1
+        let gen = showGeneration
 
         let toastPanel = ensurePanel(message: message, symbol: symbol)
         position(toastPanel)
@@ -23,12 +26,13 @@ final class LauncherToast {
         }
 
         let work = DispatchWorkItem { [weak self, weak toastPanel] in
-            guard let self, let toastPanel else { return }
+            guard let self, let toastPanel, self.showGeneration == gen else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.22
                 toastPanel.animator().alphaValue = 0
-            }, completionHandler: { [weak toastPanel] in
+            }, completionHandler: { [weak self, weak toastPanel] in
                 Task { @MainActor in
+                    guard let self, self.showGeneration == gen else { return }
                     toastPanel?.orderOut(nil)
                 }
             })

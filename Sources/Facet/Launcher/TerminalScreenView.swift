@@ -170,10 +170,21 @@ enum TerminalColorPalette {
         return attrs
     }
 
+    private static var fontSetCache: [Int: FontSet] = [:]
+
+    private static func cachedFontSet(size: CGFloat) -> FontSet {
+        let key = Int((size * 4).rounded())
+        if let cached = fontSetCache[key] { return cached }
+        let built = FontSet(size: size)
+        if fontSetCache.count >= 16 { fontSetCache.removeAll() }
+        fontSetCache[key] = built
+        return built
+    }
+
     /// Builds an `NSAttributedString` directly for `NSTextView`, caching per-`TerminalStyle` attribute dictionaries
     /// and batching edits inside `beginEditing()`/`endEditing()` to avoid O(S^2) SwiftUI `Text(AttributedString)` stalls.
     static func nsAttributedString(for lines: [[TerminalStyledSpan]], fontSize: CGFloat, isDark: Bool) -> NSAttributedString {
-        let fonts = FontSet(size: fontSize)
+        let fonts = cachedFontSet(size: fontSize)
         let mutable = NSMutableAttributedString()
         var styleCache: [TerminalStyle: [NSAttributedString.Key: Any]] = [:]
         styleCache.reserveCapacity(16)
@@ -457,7 +468,12 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
         guard cols != lastReportedCols || rows != lastReportedRows else { return }
         lastReportedCols = cols
         lastReportedRows = rows
-        session?.resize(cols: cols, rows: rows)
+        // Dispatch asynchronously so resizing during AppKit layout never publishes @Published screenRevision mid-view-update.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.session?.resize(cols: cols, rows: rows)
+            self.needsDisplay = true
+        }
     }
 
     // MARK: - Drawing
@@ -465,14 +481,18 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
     override var isOpaque: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Clear cleanly with `.copy` so previous frames leave zero ghosting over the glass backdrop
+        // Clear dirty region cleanly with `.copy` so previous frames leave zero ghosting over the glass backdrop
         NSColor.clear.setFill()
-        bounds.fill(using: .copy)
+        dirtyRect.fill(using: .copy)
 
         guard let session else { return }
         let snap = session.emulator.snapshot()
 
-        for r in 0..<snap.rows {
+        let firstRow = max(0, Int(floor((dirtyRect.minY - paddingY) / cellHeight)))
+        let lastRow = min(snap.rows - 1, Int(ceil((dirtyRect.maxY - paddingY) / cellHeight)))
+        guard firstRow <= lastRow else { return }
+
+        for r in firstRow...lastRow {
             let rowCells = snap.grid[r]
             let y = paddingY + CGFloat(r) * cellHeight
 
@@ -591,6 +611,9 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
         if let cached = cachedTextAttributes[style] {
             return cached
         }
+        if cachedTextAttributes.count >= 512 {
+            cachedTextAttributes.removeAll(keepingCapacity: true)
+        }
         let built = TerminalColorPalette.attributes(for: style, fonts: fontSet, isDark: isDark, includeBackground: false)
         cachedTextAttributes[style] = built
         return built
@@ -605,6 +628,9 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
 
     override func scrollWheel(with event: NSEvent) {
         guard let session else { return }
+        if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended {
+            pendingScrollDelta = 0
+        }
         let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14
         pendingScrollDelta += delta
         let stepThreshold: CGFloat = 18

@@ -42,11 +42,20 @@ final class AppIndexService {
     private let scanQueue = DispatchQueue(label: "facet.launcher.appindex", qos: .utility)
     private var watchers: [DispatchSourceFileSystemObject] = []
     private var rescanWorkItem: DispatchWorkItem?
+    private static let cachedSystemSettingsPanes: [IndexedApp] = scanSystemSettingsPanes()
     private let iconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 64
         return cache
     }()
+
+    deinit {
+        rescanWorkItem?.cancel()
+        for source in watchers {
+            source.cancel()
+        }
+        watchers.removeAll()
+    }
 
     var onIndexUpdated: ((Int) -> Void)?
 
@@ -86,18 +95,21 @@ final class AppIndexService {
         iconCache.removeAllObjects()
     }
 
-    /// Lazily fetches and caches a 32x32 icon for the given filesystem path.
-    /// Call only for visible rows (top ~8 results) so memory stays minimal.
+    /// Lazily fetches and caches a rasterized 32x32pt thumbnail icon so 512/1024px `.icns`
+    /// representations are not retained indefinitely in memory.
     func icon(forPath path: String) -> NSImage {
         let key = path as NSString
         if let cached = iconCache.object(forKey: key) {
             return cached
         }
-        let img = NSWorkspace.shared.icon(forFile: path)
-        let sized = img.copy() as? NSImage ?? img
-        sized.size = NSSize(width: 32, height: 32)
-        iconCache.setObject(sized, forKey: key)
-        return sized
+        let raw = NSWorkspace.shared.icon(forFile: path)
+        let targetSize = NSSize(width: 32, height: 32)
+        let thumb = NSImage(size: targetSize, flipped: false) { rect in
+            raw.draw(in: rect)
+            return true
+        }
+        iconCache.setObject(thumb, forKey: key)
+        return thumb
     }
 
     // MARK: - kqueue Directory Watchers (0% idle CPU)
@@ -108,7 +120,7 @@ final class AppIndexService {
         let watchedDirs = LauncherAppDiscovery.watchDirectories(in: roots)
 
         for dir in watchedDirs {
-            let fd = open(dir, O_EVTONLY)
+            let fd = open(dir, O_EVTONLY | O_CLOEXEC)
             guard fd >= 0 else { continue }
             let source = DispatchSource.makeFileSystemObjectSource(
                 fileDescriptor: fd,
@@ -190,7 +202,7 @@ final class AppIndexService {
         }
 
         if includeSystemSettings {
-            results.append(contentsOf: Self.scanSystemSettingsPanes())
+            results.append(contentsOf: Self.cachedSystemSettingsPanes)
         }
 
         results.sort { $0.localizedName.localizedCaseInsensitiveCompare($1.localizedName) == .orderedAscending }

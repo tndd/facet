@@ -11,14 +11,25 @@ public enum LauncherAppDiscovery {
     ]
 
     /// アップデートや削除でディレクトリだけ残ったバンドルを候補にしない。
+    /// Avoids `Bundle(path:)` to prevent process-global CFBundle leaks and stale executable caches.
     public static func isLaunchable(_ path: String) -> Bool {
-        guard let executable = Bundle(path: path)?.executableURL else { return false }
-        return FileManager.default.isExecutableFile(atPath: executable.path)
+        let plistPath = (path as NSString).appendingPathComponent("Contents/Info.plist")
+        guard let data = FileManager.default.contents(atPath: plistPath),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let execName = plist["CFBundleExecutable"] as? String,
+              !execName.isEmpty else {
+            return false
+        }
+        let execPath = ((path as NSString).appendingPathComponent("Contents/MacOS") as NSString).appendingPathComponent(execName)
+        return FileManager.default.isExecutableFile(atPath: execPath)
     }
 
     public static func watchDirectories(in roots: [String]) -> Set<String> {
-        var paths = Set(roots)
+        var paths = Set<String>()
         for root in roots {
+            // Skip immutable Sealed System Volume roots so we don't hold idle kqueue FDs on /System/*.
+            if root.hasPrefix("/System/") { continue }
+            paths.insert(root)
             let children = try? FileManager.default.contentsOfDirectory(
                 at: URL(fileURLWithPath: root, isDirectory: true),
                 includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])

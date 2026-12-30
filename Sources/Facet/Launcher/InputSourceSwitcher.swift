@@ -18,8 +18,8 @@ final class InputSourceSwitcher {
             return
         }
 
-        // If already in an ASCII-capable non-Japanese-Kana mode, nothing to switch or restore.
-        if isPlainASCIISource(currentID) {
+        // If already in an ASCII-capable input source (including Google Japanese Input Roman mode), nothing to switch.
+        if isPlainASCIISource(current, id: currentID) {
             return
         }
 
@@ -50,14 +50,17 @@ final class InputSourceSwitcher {
         return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
     }
 
-    private func isPlainASCIISource(_ id: String) -> Bool {
+    private func isPlainASCIISource(_ source: TISInputSource, id: String) -> Bool {
+        if let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable) {
+            let cfBool = Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue()
+            return CFBooleanGetValue(cfBool)
+        }
         let lower = id.lowercased()
-        // Kotoeri / ATOK / Google IME Japanese modes report Japanese/Hiragana/Katakana in their ID.
+        if lower.contains("romajityping.roman") || lower.hasSuffix(".roman") || lower.contains("keylayout.") {
+            return true
+        }
         if lower.contains("japanese") || lower.contains("hiragana") || lower.contains("katakana") {
             return false
-        }
-        if lower.contains("romantyping.roman") || lower.hasSuffix(".roman") || lower.contains("keylayout.") {
-            return true
         }
         return false
     }
@@ -73,7 +76,7 @@ final class InputSourceSwitcher {
             return nil
         }
         for src in cfList {
-            if let id = sourceID(of: src), isPlainASCIISource(id) {
+            if let id = sourceID(of: src), isPlainASCIISource(src, id: id) {
                 return src
             }
         }

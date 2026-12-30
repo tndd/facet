@@ -342,13 +342,20 @@ struct TerminalModeView: View {
         }
     }
 
+    @State private var copiedBlockGeneration: UInt64 = 0
+
     private func copyBlockOutput(_ block: TerminalBlockModel) {
-        let content = block.plainText.isEmpty ? block.command : block.plainText
+        let resolvedPlain = block.plainText.isEmpty
+            ? TerminalBlockBuffer.plainText(from: block.renderedLines)
+            : block.plainText
+        let content = resolvedPlain.isEmpty ? block.command : resolvedPlain
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(content, forType: .string)
         copiedBlockID = block.id
+        copiedBlockGeneration &+= 1
+        let gen = copiedBlockGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            if copiedBlockID == block.id {
+            if copiedBlockGeneration == gen {
                 copiedBlockID = nil
             }
         }
