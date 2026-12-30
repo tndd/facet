@@ -488,7 +488,8 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
         guard let session else { return }
         let snap = session.emulator.snapshot()
 
-        let firstRow = max(0, Int(floor((dirtyRect.minY - paddingY) / cellHeight)))
+        // Expand firstRow by 1 so descenders extending 1px below row boundaries are redrawn cleanly.
+        let firstRow = max(0, Int(floor((dirtyRect.minY - paddingY) / cellHeight)) - 1)
         let lastRow = min(snap.rows - 1, Int(ceil((dirtyRect.maxY - paddingY) / cellHeight)))
         guard firstRow <= lastRow else { return }
 
@@ -628,7 +629,7 @@ final class TerminalScreenNSView: NSView, NSTextInputClient {
 
     override func scrollWheel(with event: NSEvent) {
         guard let session else { return }
-        if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended {
+        if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
             pendingScrollDelta = 0
         }
         let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14

@@ -1400,6 +1400,18 @@ public final class TerminalEmulator {
         scrollTop = savedTop
     }
 
+    /// Clears both halves of a wide character ONLY when `col` sits on its trailing continuation cell (`width == 0`),
+    /// preventing orphaned continuation cells without damaging intact wide characters starting at `col`.
+    private func splitWideBoundary(in g: inout [[TerminalCell]], row: Int, col: Int, blank: TerminalCell) {
+        guard row >= 0 && row < rows && col >= 0 && col < cols else { return }
+        if g[row][col].width == 0 {
+            g[row][col] = blank
+            if col > 0 {
+                g[row][col - 1] = blank
+            }
+        }
+    }
+
     private func insertCharacters(count: Int) {
         let n = min(count, cols - cursorCol)
         guard n > 0 else { return }
@@ -1407,8 +1419,8 @@ public final class TerminalEmulator {
         let row = cursorRow
         let col = cursorCol
         let totalCols = cols
-        clearWideOverlap(row: row, col: col)
         mutateActiveGrid { g in
+            splitWideBoundary(in: &g, row: row, col: col, blank: blank)
             for c in stride(from: totalCols - 1, through: col + n, by: -1) {
                 g[row][c] = g[row][c - n]
             }
@@ -1428,11 +1440,11 @@ public final class TerminalEmulator {
         let row = cursorRow
         let col = cursorCol
         let totalCols = cols
-        clearWideOverlap(row: row, col: col)
-        if col + n < totalCols {
-            clearWideOverlap(row: row, col: col + n)
-        }
         mutateActiveGrid { g in
+            splitWideBoundary(in: &g, row: row, col: col, blank: blank)
+            if col + n < totalCols {
+                splitWideBoundary(in: &g, row: row, col: col + n, blank: blank)
+            }
             for c in col..<(totalCols - n) {
                 g[row][c] = g[row][c + n]
             }
@@ -1447,9 +1459,11 @@ public final class TerminalEmulator {
         let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
         let row = cursorRow
         let col = cursorCol
-        clearWideOverlap(row: row, col: col)
-        if end < cols { clearWideOverlap(row: row, col: end) }
         mutateActiveGrid { g in
+            splitWideBoundary(in: &g, row: row, col: col, blank: blank)
+            if end < cols {
+                splitWideBoundary(in: &g, row: row, col: end, blank: blank)
+            }
             for c in col..<end {
                 g[row][c] = blank
             }
@@ -1457,19 +1471,22 @@ public final class TerminalEmulator {
     }
 
     private func eraseLine(mode: Int) {
-        let blank = TerminalCell(character: " ", style: eraseStyle(), width: 1)
         let style = eraseStyle()
+        let blank = TerminalCell(character: " ", style: style, width: 1)
         let row = cursorRow
         let col = cursorCol
         let totalCols = cols
-        if mode == 0 { clearWideOverlap(row: row, col: col) }
-        else if mode == 1 { clearWideOverlap(row: row, col: min(col, totalCols - 1)) }
         mutateActiveGrid { g in
             switch mode {
             case 0:
+                splitWideBoundary(in: &g, row: row, col: col, blank: blank)
                 for c in col..<totalCols { g[row][c] = blank }
             case 1:
-                for c in 0...min(col, totalCols - 1) { g[row][c] = blank }
+                let end = min(col + 1, totalCols)
+                if end < totalCols {
+                    splitWideBoundary(in: &g, row: row, col: end, blank: blank)
+                }
+                for c in 0..<end { g[row][c] = blank }
             case 2:
                 g[row] = Self.makeBlankRow(cols: totalCols, style: style)
             default:
@@ -1486,11 +1503,10 @@ public final class TerminalEmulator {
         let col = cursorCol
         let totalCols = cols
         let totalRows = rows
-        if mode == 0 { clearWideOverlap(row: row, col: col) }
-        else if mode == 1 { clearWideOverlap(row: row, col: min(col, totalCols - 1)) }
         mutateActiveGrid { g in
             switch mode {
             case 0:
+                splitWideBoundary(in: &g, row: row, col: col, blank: blank)
                 for c in col..<totalCols { g[row][c] = blank }
                 if row + 1 < totalRows {
                     for r in (row + 1)..<totalRows { g[r] = blankRow }
@@ -1499,7 +1515,11 @@ public final class TerminalEmulator {
                 if row > 0 {
                     for r in 0..<row { g[r] = blankRow }
                 }
-                for c in 0...min(col, totalCols - 1) { g[row][c] = blank }
+                let end = min(col + 1, totalCols)
+                if end < totalCols {
+                    splitWideBoundary(in: &g, row: row, col: end, blank: blank)
+                }
+                for c in 0..<end { g[row][c] = blank }
             case 2, 3:
                 g = Self.makeGrid(cols: totalCols, rows: totalRows, style: style)
             default:

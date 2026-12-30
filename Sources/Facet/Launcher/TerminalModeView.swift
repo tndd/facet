@@ -516,7 +516,7 @@ private struct TerminalBlockCard: View, Equatable {
 
                 statusBadge
 
-                if !block.plainText.isEmpty {
+                if !block.plainText.isEmpty || !block.renderedLines.isEmpty {
                     let copyIconColor: Color = isCopied ? accent : Color.secondary
                     Button(action: onCopy) {
                         Image(systemName: isCopied ? "checkmark" : "doc.on.doc")

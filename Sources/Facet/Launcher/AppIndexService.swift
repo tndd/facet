@@ -95,20 +95,52 @@ final class AppIndexService {
         iconCache.removeAllObjects()
     }
 
-    /// Lazily fetches and caches a rasterized 32x32pt thumbnail icon so 512/1024px `.icns`
-    /// representations are not retained indefinitely in memory.
+    /// Lazily fetches and caches a truly rasterized 32x32pt (@2x) bitmap thumbnail so 512/1024px `.icns`
+    /// representations are never retained in memory.
     func icon(forPath path: String) -> NSImage {
         let key = path as NSString
         if let cached = iconCache.object(forKey: key) {
             return cached
         }
         let raw = NSWorkspace.shared.icon(forFile: path)
-        let targetSize = NSSize(width: 32, height: 32)
-        let thumb = NSImage(size: targetSize, flipped: false) { rect in
-            raw.draw(in: rect)
-            return true
-        }
+        let thumb = Self.rasterizeThumbnail(raw, pointSize: 32)
         iconCache.setObject(thumb, forKey: key)
+        return thumb
+    }
+
+    private static func rasterizeThumbnail(_ raw: NSImage, pointSize: CGFloat) -> NSImage {
+        let pixels = Int((pointSize * 2).rounded())
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixels,
+            pixelsHigh: pixels,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            let fallback = raw.copy() as? NSImage ?? raw
+            fallback.size = NSSize(width: pointSize, height: pointSize)
+            return fallback
+        }
+        rep.size = NSSize(width: pointSize, height: pointSize)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            raw.draw(
+                in: NSRect(x: 0, y: 0, width: pointSize, height: pointSize),
+                from: .zero,
+                operation: .copy,
+                fraction: 1.0
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let thumb = NSImage(size: NSSize(width: pointSize, height: pointSize))
+        thumb.addRepresentation(rep)
         return thumb
     }
 

@@ -393,9 +393,17 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         let refreshRate = Double(max(60, min(120, panel.screen?.maximumFramesPerSecond ?? 60)))
         let timer = Timer(timeInterval: 1.0 / refreshRate, repeats: true) { [weak self, weak panel] timer in
             MainActor.assumeIsolated {
-                guard let self, let panel, panel.isVisible, self.morphGeneration == gen else {
+                guard let self else {
                     timer.invalidate()
-                    self?.stopMorphAnimation()
+                    return
+                }
+                guard self.morphGeneration == gen else {
+                    timer.invalidate()
+                    return
+                }
+                guard let panel, panel.isVisible else {
+                    timer.invalidate()
+                    self.stopMorphAnimation()
                     return
                 }
 

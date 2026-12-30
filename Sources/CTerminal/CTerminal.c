@@ -109,8 +109,12 @@ void facet_pty_force_kill_group(pid_t childPID) {
         return;
     }
     (void)kill(-childPID, SIGKILL);
-    // Block on background utility queue until the kernel reaps childPID so no zombie leaks.
-    do {
-        r = waitpid(childPID, &status, 0);
-    } while (r < 0 && errno == EINTR);
+    // Bounded reap loop on background utility queue so zombies are collected without blocking forever on D-state processes.
+    for (int attempt = 0; attempt < 50; attempt++) {
+        r = waitpid(childPID, &status, WNOHANG);
+        if (r == childPID || (r < 0 && errno == ECHILD)) {
+            return;
+        }
+        usleep(10000);
+    }
 }
