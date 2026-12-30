@@ -6,13 +6,26 @@ public struct SleepPreventer: Equatable, Sendable, Identifiable {
     public let assertionType: String
     public let reason: String?
     public let heldSeconds: Int?
-    public var id: String { "\(processName)|\(assertionType)|\(reason ?? "")" }
+    public let assertionHandle: String?
+    public var id: String {
+        if let assertionHandle, !assertionHandle.isEmpty {
+            return "\(assertionHandle)|\(processName)|\(assertionType)"
+        }
+        return "\(processName)|\(assertionType)|\(reason ?? "")"
+    }
 
-    public init(processName: String, assertionType: String, reason: String?, heldSeconds: Int?) {
+    public init(
+        processName: String,
+        assertionType: String,
+        reason: String?,
+        heldSeconds: Int?,
+        assertionHandle: String? = nil
+    ) {
         self.processName = processName
         self.assertionType = assertionType
         self.reason = reason
         self.heldSeconds = heldSeconds
+        self.assertionHandle = assertionHandle
     }
 
     /// True for normal OS assertions that always exist while the display is actively on (e.g. `powerd`).
@@ -120,17 +133,21 @@ public enum SleepDiagnostics {
             guard inOwnerSection else { continue }
 
             // pid 509(powerd): [0x000732200001a2a3] 00:34:00 PreventUserIdleSystemSleep named: "Powerd - ..."
+            // Anchor on "): [" so process names containing parentheses (e.g. "Chrome Helper (Renderer)") parse cleanly.
             guard let pidRange = line.range(of: "pid "),
                   let openParen = line.range(of: "(", range: pidRange.upperBound..<line.endIndex),
-                  let closeParen = line.range(of: ")", range: openParen.upperBound..<line.endIndex)
+                  let closeAnchor = line.range(of: "): [", range: openParen.upperBound..<line.endIndex)
             else { continue }
-            let processName = String(line[openParen.upperBound..<closeParen.lowerBound])
-            let rest = String(line[closeParen.upperBound...])
+            let processName = String(line[openParen.upperBound..<closeAnchor.lowerBound])
+            let afterBracket = line[closeAnchor.upperBound...]
+            guard let closeBracket = afterBracket.firstIndex(of: "]") else { continue }
+            let handle = String(afterBracket[..<closeBracket])
+            let rest = afterBracket[afterBracket.index(after: closeBracket)...]
             let tokens = rest.split(separator: " ").map(String.init)
-            // tokens: [":", "[0x...]", "HH:MM:SS", "AssertionType", ...]
-            guard tokens.count >= 4 else { continue }
-            let held = parseClockDuration(tokens[2])
-            let type = tokens[3]
+            // tokens: ["HH:MM:SS", "AssertionType", ...]
+            guard tokens.count >= 2 else { continue }
+            let held = parseClockDuration(tokens[0])
+            let type = tokens[1]
             guard keepingTypes.contains(type) else { continue }
             var reason: String?
             if let namedRange = line.range(of: "named: \"") {
@@ -140,7 +157,11 @@ public enum SleepDiagnostics {
                 }
             }
             result.append(SleepPreventer(
-                processName: processName, assertionType: type, reason: reason, heldSeconds: held
+                processName: processName,
+                assertionType: type,
+                reason: reason,
+                heldSeconds: held,
+                assertionHandle: handle
             ))
         }
         return result
@@ -161,7 +182,6 @@ public enum SleepDiagnostics {
 
     public static func parseLog(_ output: String, now: Date = Date(), hours: Double = 24.0) -> SleepLogSummary {
         let cutoff = now.addingTimeInterval(-hours * 3600.0)
-        let df = PmsetUtilities.makeLogDateFormatter()
 
         var darkWakes = 0
         var fullWakes = 0
@@ -173,7 +193,7 @@ public enum SleepDiagnostics {
 
         for rawLine in output.split(separator: "\n") {
             guard let event = PmsetUtilities.event(in: rawLine),
-                  let date = df.date(from: String(rawLine.prefix(25))),
+                  let date = PmsetUtilities.parseLogTimestamp(rawLine),
                   date >= cutoff, date <= now else { continue }
 
             let line = String(rawLine)

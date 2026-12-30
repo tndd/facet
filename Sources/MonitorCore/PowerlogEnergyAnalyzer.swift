@@ -27,20 +27,34 @@ extension PowerlogReader {
             var cpu: Double = 0
         }
         var aggs: [String: FgAgg] = [:]
+        var cursorByBundle: [String: Int] = [:]
 
         for row in coalitionRows {
-            guard let bid = row.bundleID, !bid.isEmpty,
-                  fgSeconds[bid] != nil,
+            let bid: String
+            if let direct = row.bundleID, !direct.isEmpty {
+                bid = direct
+            } else if let norm = normalizeProcessKey(bundleID: nil, launchdName: row.launchdName)?.bundleID {
+                bid = norm
+            } else {
+                continue
+            }
+            guard fgSeconds[bid] != nil,
                   let ivs = foregroundIntervalsByBundle[bid] else { continue }
             let dur = row.end - row.start
             guard dur > 0.001 else { continue }
 
+            var idx = cursorByBundle[bid] ?? 0
+            while idx < ivs.count && ivs[idx].1 <= row.start {
+                idx += 1
+            }
+            cursorByBundle[bid] = idx
+
             var ovTotal = 0.0
-            for (fStart, fEnd) in ivs {
-                if fEnd <= row.start { continue }
-                if fStart >= row.end { break }
-                let ov = min(row.end, fEnd) - max(row.start, fStart)
+            var j = idx
+            while j < ivs.count && ivs[j].0 < row.end {
+                let ov = min(row.end, ivs[j].1) - max(row.start, ivs[j].0)
                 if ov > 0 { ovTotal += ov }
+                j += 1
             }
             guard ovTotal > 0 else { continue }
 
@@ -119,8 +133,27 @@ extension PowerlogReader {
         limit: Int = 8,
         resolveKey: (String) -> (name: String, path: String?)
     ) -> IdleDrainReport {
+        analyzeIdleStretchesWithBundleMap(
+            screenOffIntervals: screenOffIntervals,
+            batteryPoints: batteryPoints,
+            coalitionRows: coalitionRows,
+            windowHours: windowHours,
+            limit: limit,
+            resolveKey: resolveKey
+        ).report
+    }
+
+    internal static func analyzeIdleStretchesWithBundleMap(
+        screenOffIntervals: [(Double, Double)],
+        batteryPoints: [(ts: Double, level: Int, charging: Bool)],
+        coalitionRows: [CoalitionIntervalRow],
+        windowHours: Double,
+        limit: Int = 8,
+        resolveKey: (String) -> (name: String, path: String?)
+    ) -> (report: IdleDrainReport, idleByBundle: [String: (energy: Double, cpu: Double, wakeups: Double)]) {
         let minStretchSeconds: Double = 1800.0 // 30 minutes
         let sortedBattery = batteryPoints.sorted { $0.ts < $1.ts }
+        let sortedCoalition = coalitionRows.sorted { $0.start < $1.start }
 
         struct CulpritAgg {
             var bundleID: String?
@@ -134,14 +167,19 @@ extension PowerlogReader {
         var windowAggs: [String: CulpritAgg] = [:]
         var totalIdleSeconds: Double = 0
         var totalIdleEnergy: Double = 0
+        var coalCursor = 0
 
         for (rawS, rawE) in screenOffIntervals {
             guard rawE - rawS >= minStretchSeconds else { continue }
 
-            // 境界に最も近い標本だけを使う。復帰後の操作による減少や古い標本の使い回しを避ける。
+            // Use the most recent known charging state at or before rawS (no tight 300s cap)
+            // so AC-powered sleep with sparse BatteryUI logs is never misclassified as battery drain.
+            let latestKnownBeforeStart = sortedBattery.last { $0.ts <= rawS }
             let startSample = sortedBattery.last { $0.ts <= rawS && $0.ts >= rawS - 300 }
                 ?? sortedBattery.first { $0.ts > rawS && $0.ts <= rawS + 300 }
-            if startSample?.charging == true { continue }
+            if startSample?.charging == true || (startSample == nil && latestKnownBeforeStart?.charging == true) {
+                continue
+            }
 
             let firstCharge = sortedBattery.first { $0.ts > rawS && $0.ts <= rawE && $0.charging }
             let effectiveEnd = firstCharge?.ts ?? rawE
@@ -157,7 +195,13 @@ extension PowerlogReader {
             var stretchAggs: [String: CulpritAgg] = [:]
             var stretchEnergy: Double = 0
 
-            for row in coalitionRows {
+            while coalCursor < sortedCoalition.count && sortedCoalition[coalCursor].end < rawS {
+                coalCursor += 1
+            }
+            var idx = coalCursor
+            while idx < sortedCoalition.count && sortedCoalition[idx].start <= effectiveEnd {
+                let row = sortedCoalition[idx]
+                idx += 1
                 let frac = overlapFraction(rowStart: row.start, rowEnd: row.end, clipStart: rawS, clipEnd: effectiveEnd)
                 guard frac > 0 else { continue }
                 guard let norm = normalizeProcessKey(bundleID: row.bundleID, launchdName: row.launchdName) else { continue }
@@ -222,13 +266,30 @@ extension PowerlogReader {
             resolveKey: resolveKey
         )
 
-        return IdleDrainReport(
+        // Return full untruncated per-bundle idle map so top apps never lose their idle tags
+        // when background daemons fill the top-8 culprits list.
+        var idleByBundle: [String: (energy: Double, cpu: Double, wakeups: Double)] = [:]
+        for (_, agg) in windowAggs {
+            guard let bid = agg.bundleID else { continue }
+            if let existing = idleByBundle[bid] {
+                idleByBundle[bid] = (
+                    existing.energy + agg.energy,
+                    existing.cpu + agg.cpu,
+                    existing.wakeups + agg.wakeups
+                )
+            } else {
+                idleByBundle[bid] = (agg.energy, agg.cpu, agg.wakeups)
+            }
+        }
+
+        let report = IdleDrainReport(
             windowHours: windowHours,
             stretches: stretches.sorted { $0.start > $1.start },
             culprits: culprits,
             totalIdleHours: totalIdleSeconds / 3600.0,
             totalIdleEnergyJoules: totalIdleEnergy
         )
+        return (report, idleByBundle)
     }
 
     public static func fixedBatteryReport(
@@ -323,7 +384,7 @@ extension PowerlogReader {
             return (ts: row.ts, level: Int(row.levelPercent.rounded()), charging: row.charging)
         }
 
-        let idleReport = analyzeIdleStretches(
+        let (idleReport, idleByBundle) = analyzeIdleStretchesWithBundleMap(
             screenOffIntervals: screenOffIntervals,
             batteryPoints: batteryPoints,
             coalitionRows: coalitionRows,
@@ -332,16 +393,10 @@ extension PowerlogReader {
             resolveKey: resolveBundle
         )
 
+        let rowsFor24h = hours > 24 ? allRows.filter { $0.end >= nowTs - 86400 } : allRows
         let batteryIdleReport = fixedBatteryReport(selected: idleReport, now: nowTs,
             initialBacklight: initialBacklight, events: backlightEvents, points: batteryPoints,
-            rows: allRows, limit: limit, resolve: resolveBundle)
-
-        var idleByBundle: [String: (energy: Double, cpu: Double, wakeups: Double)] = [:]
-        for culprit in idleReport.culprits {
-            if let bid = culprit.bundleID {
-                idleByBundle[bid] = (culprit.energyJoules, culprit.cpuSeconds, culprit.idleWakeups)
-            }
-        }
+            rows: rowsFor24h, limit: limit, resolve: resolveBundle)
 
         struct AppAgg {
             var energy: Double = 0
@@ -351,7 +406,14 @@ extension PowerlogReader {
         var appAggs: [String: AppAgg] = [:]
 
         for row in coalitionRows {
-            guard let bid = row.bundleID, !bid.isEmpty else { continue }
+            let bid: String
+            if let direct = row.bundleID, !direct.isEmpty {
+                bid = direct
+            } else if let norm = normalizeProcessKey(bundleID: nil, launchdName: row.launchdName)?.bundleID {
+                bid = norm
+            } else {
+                continue
+            }
             let frac = overlapFraction(rowStart: row.start, rowEnd: row.end, clipStart: windowStart, clipEnd: nowTs)
             guard frac > 0 else { continue }
             var cur = appAggs[bid] ?? AppAgg()

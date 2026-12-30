@@ -143,11 +143,25 @@ public final class Sampler {
     }
 
     public static func battery() -> BatteryReading? {
-        // Basic IOPS reading (fast & standard)
-        var baseLevel: Double?
-        var baseCharging = false
-        var basePluggedIn = false
-        var baseTimeRemaining: Int?
+        // Prefer single AppleSmartBattery IOKit read (contains all battery + telemetry properties);
+        // fall back to IOPSCopyPowerSourcesInfo only if AppleSmartBattery is unavailable.
+        if let smart = readSmartBattery(), let level = smart.level {
+            return BatteryReading(
+                level: level,
+                charging: smart.charging,
+                pluggedIn: smart.pluggedIn,
+                timeRemainingMinutes: smart.timeRemainingMinutes,
+                powerWatts: smart.powerWatts,
+                healthPercent: smart.healthPercent,
+                nominalCapacityMah: smart.nominalCapacityMah,
+                designCapacityMah: smart.designCapacityMah,
+                nominalCapacityWh: smart.nominalCapacityWh,
+                cycleCount: smart.cycleCount,
+                temperatureC: smart.temperatureC,
+                averageTemperatureC: smart.averageTemperatureC,
+                maxTemperatureC: smart.maxTemperatureC
+            )
+        }
 
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
@@ -157,39 +171,21 @@ public final class Sampler {
                       let current = description[kIOPSCurrentCapacityKey] as? NSNumber,
                       let maximum = description[kIOPSMaxCapacityKey] as? NSNumber,
                       maximum.doubleValue > 0 else { continue }
-                baseLevel = min(1, max(0, current.doubleValue / maximum.doubleValue))
-                baseCharging = description[kIOPSIsChargingKey] as? Bool ?? false
-                basePluggedIn = description[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
-                let timeKey = baseCharging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
-                if let mins = (description[timeKey] as? NSNumber)?.intValue, mins > 0, mins < 3000 {
-                    baseTimeRemaining = mins
-                }
-                break
+                let level = min(1, max(0, current.doubleValue / maximum.doubleValue))
+                let charging = description[kIOPSIsChargingKey] as? Bool ?? false
+                let pluggedIn = description[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
+                let timeKey = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
+                let timeRem = (description[timeKey] as? NSNumber)?.intValue
+                let validTime = timeRem.flatMap { ($0 > 0 && $0 < 3000) ? $0 : nil }
+                return BatteryReading(
+                    level: level,
+                    charging: charging,
+                    pluggedIn: pluggedIn,
+                    timeRemainingMinutes: validTime
+                )
             }
         }
-
-        // Enrich with AppleSmartBattery IOKit properties (health, cycles, temperature, instant watts)
-        let smart = readSmartBattery()
-        guard let level = baseLevel ?? smart?.level else { return nil }
-
-        let charging = baseLevel != nil ? baseCharging : (smart?.charging ?? false)
-        let pluggedIn = baseLevel != nil ? basePluggedIn : (smart?.pluggedIn ?? false)
-
-        return BatteryReading(
-            level: level,
-            charging: charging,
-            pluggedIn: pluggedIn,
-            timeRemainingMinutes: baseTimeRemaining ?? smart?.timeRemainingMinutes,
-            powerWatts: smart?.powerWatts,
-            healthPercent: smart?.healthPercent,
-            nominalCapacityMah: smart?.nominalCapacityMah,
-            designCapacityMah: smart?.designCapacityMah,
-            nominalCapacityWh: smart?.nominalCapacityWh,
-            cycleCount: smart?.cycleCount,
-            temperatureC: smart?.temperatureC,
-            averageTemperatureC: smart?.averageTemperatureC,
-            maxTemperatureC: smart?.maxTemperatureC
-        )
+        return nil
     }
 
     private struct SmartBatteryDetails {
@@ -208,75 +204,116 @@ public final class Sampler {
         var maxTemperatureC: Double?
     }
 
+    private struct SlowBatteryMeta {
+        var fetchedAt: Date
+        var design: Int?
+        var nominal: Int?
+        var nominalWh: Double?
+        var healthPct: Double?
+        var cycles: Int?
+        var avgTempC: Double?
+        var maxTempC: Double?
+    }
+
+    private static let slowMetaLock = NSLock()
+    private static var cachedSlowMeta: SlowBatteryMeta?
+
+    private static func readProperty(_ service: io_registry_entry_t, _ key: String) -> Any? {
+        IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+    }
+
     private static func readSmartBattery() -> SmartBatteryDetails? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }
 
-        var propsUnmanaged: Unmanaged<CFMutableDictionary>?
-        guard IORegistryEntryCreateCFProperties(service, &propsUnmanaged, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-              let props = propsUnmanaged?.takeRetainedValue() as? [String: Any] else {
+        if let installed = readProperty(service, "BatteryInstalled") as? Bool, !installed {
             return nil
         }
 
-        if let installed = props["BatteryInstalled"] as? Bool, !installed {
-            return nil
-        }
-
-        let isCharging = props["IsCharging"] as? Bool ?? false
-        let external = props["ExternalConnected"] as? Bool ?? false
+        let isCharging = readProperty(service, "IsCharging") as? Bool ?? false
+        let external = readProperty(service, "ExternalConnected") as? Bool ?? false
 
         var level: Double?
-        if let cur = (props["CurrentCapacity"] as? NSNumber)?.doubleValue,
-           let maxCap = (props["MaxCapacity"] as? NSNumber)?.doubleValue,
+        if let cur = (readProperty(service, "CurrentCapacity") as? NSNumber)?.doubleValue,
+           let maxCap = (readProperty(service, "MaxCapacity") as? NSNumber)?.doubleValue,
            maxCap > 0 {
             level = min(1, max(0, cur / maxCap))
         }
 
-        let design = (props["DesignCapacity"] as? NSNumber)?.intValue
-        let nominal = (props["NominalChargeCapacity"] as? NSNumber)?.intValue
-            ?? (props["AppleRawMaxCapacity"] as? NSNumber)?.intValue
+        // Cache slow-changing battery health/lifetime metadata for 120s instead of copying the full
+        // nested BatteryData/LifetimeData dictionary on every 2-second live tick.
+        let now = Date()
+        slowMetaLock.lock()
+        let cached = cachedSlowMeta
+        slowMetaLock.unlock()
 
-        var nominalWh: Double?
-        if let n = nominal, n > 0 {
-            let voltageMv = (props["Voltage"] as? NSNumber)?.doubleValue
-            let volts = (voltageMv != nil && voltageMv! > 5000 && voltageMv! < 30000) ? (voltageMv! / 1000.0) : 11.4
-            nominalWh = (Double(n) / 1000.0) * volts
+        let meta: SlowBatteryMeta
+        if let cached, now.timeIntervalSince(cached.fetchedAt) < 120.0 {
+            meta = cached
+        } else {
+            let design = (readProperty(service, "DesignCapacity") as? NSNumber)?.intValue
+            let nominal = (readProperty(service, "NominalChargeCapacity") as? NSNumber)?.intValue
+                ?? (readProperty(service, "AppleRawMaxCapacity") as? NSNumber)?.intValue
+            let cycles = (readProperty(service, "CycleCount") as? NSNumber)?.intValue
+
+            let bdata = readProperty(service, "BatteryData") as? [String: Any]
+            var cellCount = 3
+            if let cellVoltages = bdata?["CellVoltage"] as? [NSNumber], !cellVoltages.isEmpty {
+                let activeCells = cellVoltages.filter { $0.doubleValue > 1000 }.count
+                if activeCells >= 1 && activeCells <= 8 {
+                    cellCount = activeCells
+                }
+            }
+            // Use nominal cell voltage (3.8V × cellCount) rather than instantaneous pack voltage
+            // so nominalCapacityWh never drifts >20% across charge/discharge states.
+            let nominalPackVolts = Double(cellCount) * 3.8
+            let nominalWh: Double? = nominal.flatMap { $0 > 0 ? (Double($0) / 1000.0) * nominalPackVolts : nil }
+            let healthPct: Double? = (nominal != nil && design != nil && design! > 0)
+                ? min(100.0, max(0.0, (Double(nominal!) / Double(design!)) * 100.0))
+                : nil
+
+            var avgTempC: Double?
+            var maxTempC: Double?
+            if let lifetime = bdata?["LifetimeData"] as? [String: Any] {
+                if let rawAvg = (lifetime["AverageTemperature"] as? NSNumber)?.doubleValue, rawAvg > 0 {
+                    avgTempC = rawAvg > 100 ? rawAvg / 10.0 : rawAvg
+                }
+                if let rawMax = (lifetime["MaximumTemperature"] as? NSNumber)?.doubleValue, rawMax > 0 {
+                    maxTempC = rawMax > 100 ? rawMax / 10.0 : rawMax
+                }
+            }
+
+            let fresh = SlowBatteryMeta(
+                fetchedAt: now,
+                design: design,
+                nominal: nominal,
+                nominalWh: nominalWh,
+                healthPct: healthPct,
+                cycles: cycles,
+                avgTempC: avgTempC,
+                maxTempC: maxTempC
+            )
+            slowMetaLock.lock()
+            cachedSlowMeta = fresh
+            slowMetaLock.unlock()
+            meta = fresh
         }
-
-        var healthPct: Double?
-        if let n = nominal, let d = design, d > 0 {
-            healthPct = min(100.0, max(0.0, (Double(n) / Double(d)) * 100.0))
-        }
-
-        let cycles = (props["CycleCount"] as? NSNumber)?.intValue
 
         var tempC: Double?
-        if let rawTemp = (props["Temperature"] as? NSNumber)?.doubleValue, rawTemp > 500, rawTemp < 10000 {
+        if let rawTemp = (readProperty(service, "Temperature") as? NSNumber)?.doubleValue, rawTemp > 500, rawTemp < 10000 {
             tempC = rawTemp / 100.0
-        }
-
-        var avgTempC: Double?
-        var maxTempC: Double?
-        if let bdata = props["BatteryData"] as? [String: Any],
-           let lifetime = bdata["LifetimeData"] as? [String: Any] {
-            if let rawAvg = (lifetime["AverageTemperature"] as? NSNumber)?.doubleValue, rawAvg > 0 {
-                avgTempC = rawAvg > 100 ? rawAvg / 10.0 : rawAvg
-            }
-            if let rawMax = (lifetime["MaximumTemperature"] as? NSNumber)?.doubleValue, rawMax > 0 {
-                maxTempC = rawMax > 100 ? rawMax / 10.0 : rawMax
-            }
         }
 
         var watts: Double?
         // Prefer Apple Silicon `PowerTelemetryData["SystemLoad"]` (mW): gives true system consumption
         // even when plugged into AC or held at a charge limit (e.g. AlDente) where battery current is 0 mA.
-        if let telemetry = props["PowerTelemetryData"] as? [String: Any],
+        if let telemetry = readProperty(service, "PowerTelemetryData") as? [String: Any],
            let sysLoadMw = (telemetry["SystemLoad"] as? NSNumber)?.doubleValue,
            sysLoadMw.isFinite, sysLoadMw >= 50.0, sysLoadMw < 200_000.0 {
             watts = sysLoadMw / 1000.0
-        } else if let mv = (props["Voltage"] as? NSNumber)?.doubleValue,
-                  let ampNum = props["InstantAmperage"] as? NSNumber {
+        } else if let mv = (readProperty(service, "Voltage") as? NSNumber)?.doubleValue,
+                  let ampNum = readProperty(service, "InstantAmperage") as? NSNumber {
             let signedMa = Int64(bitPattern: ampNum.uint64Value)
             let w = abs(mv * Double(signedMa)) / 1_000_000.0
             if w.isFinite && w >= 0.05 && w < 200.0 {
@@ -286,7 +323,8 @@ public final class Sampler {
 
         var timeRem: Int?
         let remKey = isCharging ? "AvgTimeToFull" : "AvgTimeToEmpty"
-        if let mins = (props[remKey] as? NSNumber)?.intValue ?? (props["TimeRemaining"] as? NSNumber)?.intValue,
+        if let mins = (readProperty(service, remKey) as? NSNumber)?.intValue
+            ?? (readProperty(service, "TimeRemaining") as? NSNumber)?.intValue,
            mins > 0, mins < 3000 {
             timeRem = mins
         }
@@ -297,14 +335,14 @@ public final class Sampler {
             pluggedIn: external,
             timeRemainingMinutes: timeRem,
             powerWatts: watts,
-            healthPercent: healthPct,
-            nominalCapacityMah: nominal,
-            designCapacityMah: design,
-            nominalCapacityWh: nominalWh,
-            cycleCount: cycles,
+            healthPercent: meta.healthPct,
+            nominalCapacityMah: meta.nominal,
+            designCapacityMah: meta.design,
+            nominalCapacityWh: meta.nominalWh,
+            cycleCount: meta.cycles,
             temperatureC: tempC,
-            averageTemperatureC: avgTempC,
-            maxTemperatureC: maxTempC
+            averageTemperatureC: meta.avgTempC,
+            maxTemperatureC: meta.maxTempC
         )
     }
 }

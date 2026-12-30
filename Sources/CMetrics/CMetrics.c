@@ -21,6 +21,10 @@ typedef struct {
     int32_t eCount;
     uint64_t memTotal;
     vm_size_t pageSize;
+    int pressureMib[4];
+    size_t pressureMibLen;
+    int swapMib[4];
+    size_t swapMibLen;
 } MPStaticHW;
 
 static const MPStaticHW *mp_static_hw(void) {
@@ -38,6 +42,15 @@ static const MPStaticHW *mp_static_hw(void) {
             hw.pageSize = 0;
         }
         mach_port_deallocate(mach_task_self(), host);
+
+        size_t pLen = 4;
+        if (sysctlnametomib("kern.memorystatus_vm_pressure_level", hw.pressureMib, &pLen) == 0) {
+            hw.pressureMibLen = pLen;
+        }
+        size_t sLen = 4;
+        if (sysctlnametomib("vm.swapusage", hw.swapMib, &sLen) == 0) {
+            hw.swapMibLen = sLen;
+        }
     });
     return &hw;
 }
@@ -52,41 +65,44 @@ MPCPU mp_cpu(void) {
     mach_msg_type_number_t infoCount = 0;
 
     kern_return_t kr = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &infoCount);
-    if (kr == KERN_SUCCESS && cpuInfo != NULL && cpuCount > 0) {
-        const MPStaticHW *hw = mp_static_hw();
-        int32_t pCount = hw->pCount;
-        int32_t eCount = hw->eCount;
-        int hasClusters = (eCount > 0 && pCount > 0 && (natural_t)(eCount + pCount) == cpuCount);
+    if (kr == KERN_SUCCESS && cpuInfo != NULL) {
+        if (cpuCount > 0 && infoCount >= (mach_msg_type_number_t)(CPU_STATE_MAX * cpuCount)) {
+            const MPStaticHW *hw = mp_static_hw();
+            int32_t pCount = hw->pCount;
+            int32_t eCount = hw->eCount;
+            int hasClusters = (eCount > 0 && pCount > 0 && (natural_t)(eCount + pCount) == cpuCount);
 
-        out.eCoreCount = hasClusters ? eCount : 0;
-        out.pCoreCount = hasClusters ? pCount : (int32_t)cpuCount;
+            out.eCoreCount = hasClusters ? eCount : 0;
+            out.pCoreCount = hasClusters ? pCount : (int32_t)cpuCount;
 
-        for (natural_t i = 0; i < cpuCount; i++) {
-            uint64_t user = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_USER];
-            uint64_t sys  = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_SYSTEM];
-            uint64_t nice = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_NICE];
-            uint64_t idle = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_IDLE];
-            uint64_t act  = user + sys + nice;
+            for (natural_t i = 0; i < cpuCount; i++) {
+                uint64_t user = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_USER];
+                uint64_t sys  = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_SYSTEM];
+                uint64_t nice = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_NICE];
+                uint64_t idle = (uint64_t)(uint32_t)cpuInfo[CPU_STATE_MAX * i + CPU_STATE_IDLE];
+                uint64_t act  = user + sys + nice;
 
-            out.active += act;
-            out.idle += idle;
+                out.active += act;
+                out.idle += idle;
 
-            if (hasClusters) {
-                // On Apple Silicon (M1..M4), logical cores 0..<eCount are Efficiency cores and eCount..<total are Performance cores
-                if ((int32_t)i < eCount) {
-                    out.eActive += act;
-                    out.eIdle += idle;
-                } else {
-                    out.pActive += act;
-                    out.pIdle += idle;
+                if (hasClusters) {
+                    // On Apple Silicon (M1..M4), logical cores 0..<eCount are Efficiency cores and eCount..<total are Performance cores
+                    if ((int32_t)i < eCount) {
+                        out.eActive += act;
+                        out.eIdle += idle;
+                    } else {
+                        out.pActive += act;
+                        out.pIdle += idle;
+                    }
                 }
             }
+            out.valid = 1;
         }
-
         vm_deallocate(mach_task_self(), (vm_address_t)cpuInfo, (vm_size_t)(infoCount * sizeof(integer_t)));
-        mach_port_deallocate(mach_task_self(), host);
-        out.valid = 1;
-        return out;
+        if (out.valid) {
+            mach_port_deallocate(mach_task_self(), host);
+            return out;
+        }
     }
 
     // Fallback: aggregate host_statistics
@@ -125,12 +141,21 @@ MPMemory mp_memory(void) {
         out.used = out.appBytes + out.wiredBytes + out.compressedBytes;
         if (out.used > out.total) out.used = out.total;
 
-        int32_t pressure = read_sysctl_i32("kern.memorystatus_vm_pressure_level");
+        int32_t pressure = 0;
+        size_t pSz = sizeof(pressure);
+        if (hw->pressureMibLen > 0) {
+            (void)sysctl((int *)hw->pressureMib, (u_int)hw->pressureMibLen, &pressure, &pSz, NULL, 0);
+        } else {
+            pressure = read_sysctl_i32("kern.memorystatus_vm_pressure_level");
+        }
         out.pressureLevel = pressure > 0 ? pressure : 1;
 
         struct xsw_usage swap = {0};
         size_t swapSz = sizeof(swap);
-        if (sysctlbyname("vm.swapusage", &swap, &swapSz, NULL, 0) == 0) {
+        int swapOk = (hw->swapMibLen > 0)
+            ? sysctl((int *)hw->swapMib, (u_int)hw->swapMibLen, &swap, &swapSz, NULL, 0)
+            : sysctlbyname("vm.swapusage", &swap, &swapSz, NULL, 0);
+        if (swapOk == 0) {
             out.swapUsedBytes = swap.xsu_used;
         }
         out.valid = 1;
@@ -139,9 +164,14 @@ MPMemory mp_memory(void) {
     return out;
 }
 
-static int compare_proc_desc(const void *a, const void *b) {
-    const MPProcessMem *pa = (const MPProcessMem *)a;
-    const MPProcessMem *pb = (const MPProcessMem *)b;
+typedef struct {
+    pid_t pid;
+    uint64_t physFootprint;
+} MPPidFootprint;
+
+static int compare_pid_footprint_desc(const void *a, const void *b) {
+    const MPPidFootprint *pa = (const MPPidFootprint *)a;
+    const MPPidFootprint *pb = (const MPPidFootprint *)b;
     if (pb->physFootprint > pa->physFootprint) return 1;
     if (pb->physFootprint < pa->physFootprint) return -1;
     return 0;
@@ -163,8 +193,10 @@ int32_t mp_top_memory_processes(MPProcessMem *outBuffer, int32_t maxCount) {
         return 0;
     }
 
-    MPProcessMem *all = (MPProcessMem *)calloc((size_t)count, sizeof(MPProcessMem));
-    if (!all) {
+    // Collect compact 16-byte (pid, footprint) pairs first so sorting avoids 1,168-byte swaps
+    // and proc_name/proc_pidpath syscalls run ONLY for the top maxCount entries.
+    MPPidFootprint *compact = (MPPidFootprint *)malloc((size_t)count * sizeof(MPPidFootprint));
+    if (!compact) {
         free(pids);
         return 0;
     }
@@ -180,32 +212,37 @@ int32_t mp_top_memory_processes(MPProcessMem *outBuffer, int32_t maxCount) {
             continue;
         }
         if (rinfo.ri_phys_footprint < 16ULL * 1024ULL * 1024ULL) {
-            // Skip tiny <16MB background daemons to keep sorting instantaneous
             continue;
         }
 
-        MPProcessMem *entry = &all[validCount];
-        entry->pid = pid;
-        entry->physFootprint = rinfo.ri_phys_footprint;
-        if (proc_name(pid, entry->name, sizeof(entry->name)) <= 0) {
-            entry->name[0] = '\0';
-        }
-        if (proc_pidpath(pid, entry->path, sizeof(entry->path)) <= 0) {
-            entry->path[0] = '\0';
-        }
+        compact[validCount].pid = pid;
+        compact[validCount].physFootprint = rinfo.ri_phys_footprint;
         validCount++;
     }
 
     free(pids);
 
     if (validCount > 1) {
-        qsort(all, (size_t)validCount, sizeof(MPProcessMem), compare_proc_desc);
+        qsort(compact, (size_t)validCount, sizeof(MPPidFootprint), compare_pid_footprint_desc);
     }
 
     int resultCount = validCount < maxCount ? validCount : maxCount;
-    if (resultCount > 0) {
-        memcpy(outBuffer, all, (size_t)resultCount * sizeof(MPProcessMem));
+    for (int i = 0; i < resultCount; i++) {
+        MPProcessMem *entry = &outBuffer[i];
+        memset(entry, 0, sizeof(*entry));
+        entry->pid = compact[i].pid;
+        entry->physFootprint = compact[i].physFootprint;
+        if (proc_name(entry->pid, entry->name, sizeof(entry->name)) <= 0) {
+            entry->name[0] = '\0';
+        } else {
+            entry->name[sizeof(entry->name) - 1] = '\0';
+        }
+        if (proc_pidpath(entry->pid, entry->path, sizeof(entry->path)) <= 0) {
+            entry->path[0] = '\0';
+        } else {
+            entry->path[sizeof(entry->path) - 1] = '\0';
+        }
     }
-    free(all);
+    free(compact);
     return resultCount;
 }

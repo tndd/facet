@@ -51,9 +51,9 @@ public final class ProtectionSession {
             guard backend.setSleepDisabled(true) else {
                 return status(idle, false, "ふた閉じ保護の適用に失敗しました。ヘルパー設定を確認してください。")
             }
-        }
-        guard backend.readSleepDisabled() == true else {
-            return status(idle, false, "ふた閉じ保護が解除されています。再試行しています。")
+            guard backend.readSleepDisabled() == true else {
+                return status(idle, false, "ふた閉じ保護が解除されています。再試行しています。")
+            }
         }
         guard idle else {
             return status(false, true, "無操作スリープ防止の登録に失敗しました。再試行しています。")
@@ -77,10 +77,12 @@ public final class ProtectionSession {
                 _ = backend.setSleepDisabled(original)
                 guard backend.readSleepDisabled() == original else { return false }
             }
+            changedSetting = false
         }
-        guard backend.releaseIdleAssertion(), backend.disarmRecovery() else { return false }
-        changedSetting = false
-        return true
+        // Always attempt both teardown operations (avoid short-circuiting disarmRecovery if idle release fails).
+        let releasedIdle = backend.releaseIdleAssertion()
+        let disarmed = backend.disarmRecovery()
+        return releasedIdle && disarmed
     }
 
     private func status(_ idle: Bool, _ lid: Bool, _ detail: String) -> ProtectionStatus {

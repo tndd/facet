@@ -37,11 +37,18 @@ public final class ProtectionSwitch {
     public func setEnabled(_ requested: Bool) -> ProtectionSwitchState {
         restoreFailed = false
         if !requested, let session {
-            guard session.stop() else {
-                restoreFailed = true
-                return state(session.reconcile())
-            }
+            let stopped = session.stop()
             self.session = nil
+            enabled = false
+            if !stopped {
+                restoreFailed = true
+                return state(ProtectionStatus(
+                    idleProtected: false,
+                    lidProtected: false,
+                    detail: "スリープ設定の復元に失敗しました。必要に応じて再試行してください。"
+                ))
+            }
+            return state(nil)
         }
         enabled = requested
         return reconcile()
