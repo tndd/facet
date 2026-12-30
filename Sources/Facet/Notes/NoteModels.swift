@@ -125,20 +125,46 @@ final class NoteStore: ObservableObject {
         load()
     }
 
-    // MARK: - Derived Counts & Collections
+    // MARK: - Cached Derived Counts & Collections (rebuilt once per mutation, not O(L*N) per keystroke render)
 
-    var activeNotesCount: Int { document.activeNotesCount }
-    var archivedCount: Int { document.archivedCount }
-    var trashedCount: Int { document.trashedCount }
-    var floatingNotes: [NoteItem] { document.floatingNotes }
-    var allLabels: [String] { document.allLabels }
+    private(set) var activeNotesCount: Int = 0
+    private(set) var archivedCount: Int = 0
+    private(set) var trashedCount: Int = 0
+    private(set) var floatingNotes: [NoteItem] = []
+    private(set) var allLabels: [String] = []
+    private var labelCountsCache: [String: Int] = [:]
+    private var colorCountsCache: [NoteColor: Int] = [:]
+
+    private func rebuildDerivedCache() {
+        activeNotesCount = document.activeNotesCount
+        archivedCount = document.archivedCount
+        trashedCount = document.trashedCount
+        floatingNotes = document.floatingNotes
+        let labels = document.allLabels
+        allLabels = labels
+
+        var lCounts: [String: Int] = [:]
+        var cCounts: [NoteColor: Int] = [:]
+        for note in document.notes where !note.isArchived && !note.isTrashed {
+            cCounts[note.color, default: 0] += 1
+            var seenLower = Set<String>()
+            for raw in note.labels {
+                let lower = raw.lowercased()
+                if seenLower.insert(lower).inserted {
+                    lCounts[lower, default: 0] += 1
+                }
+            }
+        }
+        labelCountsCache = lCounts
+        colorCountsCache = cCounts
+    }
 
     func noteCount(forLabel label: String) -> Int {
-        document.noteCount(forLabel: label)
+        labelCountsCache[label.lowercased()] ?? 0
     }
 
     func noteCount(forColor color: NoteColor) -> Int {
-        document.noteCount(forColor: color)
+        colorCountsCache[color] ?? 0
     }
 
     func partitionedNotes(
@@ -341,6 +367,7 @@ final class NoteStore: ObservableObject {
     // MARK: - Persistence (Off-Main-Thread Atomic Writes)
 
     private func publishAndScheduleSave() {
+        rebuildDerivedCache()
         if notes != document.notes {
             notes = document.notes
         }
@@ -369,14 +396,23 @@ final class NoteStore: ObservableObject {
         guard !readBlocked else { return }
         revision &+= 1
         let snapshot = document.snapshot
-        saveFailed = !ioQueue.sync { archive.save(snapshot) }
-        if !saveFailed && ioQueue.sync(execute: { !archive.recovered }) { recovered = false }
+        let (success, stillRecovered) = ioQueue.sync { () -> (Bool, Bool) in
+            let ok = archive.save(snapshot, forceBackup: true)
+            return (ok, archive.recovered)
+        }
+        saveFailed = !success
+        if success && !stillRecovered { recovered = false }
     }
 
     private func load() {
         do {
-            document = try archive.load()
-            recovered = archive.recovered
+            let (doc, rec) = try ioQueue.sync { () -> (NotesDocument, Bool) in
+                let d = try archive.load()
+                return (d, archive.recovered)
+            }
+            document = doc
+            recovered = rec
+            rebuildDerivedCache()
             notes = document.notes
             managedLabels = document.managedLabels
             readBlocked = false
@@ -395,7 +431,7 @@ final class NoteStore: ObservableObject {
             let snapshot = self.document.snapshot
             let archive = self.archive
             self.ioQueue.async {
-                let success = archive.save(snapshot)
+                let success = archive.save(snapshot, forceBackup: false)
                 let recovered = archive.recovered
                 DispatchQueue.main.async {
                     guard expected == self.revision else { return }
@@ -405,7 +441,8 @@ final class NoteStore: ObservableObject {
             }
         }
         saveWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        // 1.0s typing debounce reduces disk writes during active note editing by 4x while flush() persists immediately on close/sleep/quit.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 }
 
@@ -416,6 +453,13 @@ private final class NoteArchive: @unchecked Sendable {
     private var original: Data?
     private var saved: NotesSnapshot?
     private(set) var recovered = false
+    private var lastBackupTime: TimeInterval = 0
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
 
     init(url: URL) { self.url = url }
 
@@ -438,16 +482,15 @@ private final class NoteArchive: @unchecked Sendable {
         return document
     }
 
-    func save(_ snapshot: NotesSnapshot) -> Bool {
+    func save(_ snapshot: NotesSnapshot, forceBackup: Bool = false) -> Bool {
         guard saved != snapshot else { return true }
         do {
             guard try AtomicJSONStore.read(url) == original else { return false }
-            if let original, !recovered {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let original, !recovered, (forceBackup || lastBackupTime == 0 || (now - lastBackupTime) >= 60.0) {
                 try original.write(to: previous, options: .atomic)
+                lastBackupTime = now
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(snapshot)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)

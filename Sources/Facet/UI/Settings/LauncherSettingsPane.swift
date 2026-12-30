@@ -3,6 +3,7 @@ import FacetCore
 
 struct LauncherSettingsPane: View {
     @ObservedObject var state: AppState
+    @ObservedObject var launcherStats: LauncherSettingsStore
     @State private var showClearClipboardConfirm = false
 
     var body: some View {
@@ -39,7 +40,7 @@ struct LauncherSettingsPane: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("クリップボード履歴をプレビュー")
                             .font(.system(size: 13))
-                        Text("現在の蓄積数：\(state.clipboardHistoryCount) 件")
+                        Text("現在の蓄積数：\(launcherStats.clipboardHistoryCount) 件")
                             .settingsCaption()
                     }
                     Spacer()
@@ -77,12 +78,12 @@ struct LauncherSettingsPane: View {
                 }
                 .disabled(!state.config.launcher.enabled)
 
-                if state.config.launcher.enabled && !state.launcherHotkeyConflicts.isEmpty {
+                if state.config.launcher.enabled && !launcherStats.hotkeyConflicts.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.orange)
-                        Text("\(state.config.launcher.hotkey.label) は \(state.launcherHotkeyConflicts.joined(separator: "・")) のショートカットと競合しています。")
+                        Text("\(state.config.launcher.hotkey.label) は \(launcherStats.hotkeyConflicts.joined(separator: "・")) のショートカットと競合しています。")
                             .settingsCaption()
                     }
                 }
@@ -172,7 +173,7 @@ struct LauncherSettingsPane: View {
             } header: {
                 Text("基本設定")
             } footer: {
-                Text("インデックス済み：\(state.launcherIndexedAppCount) 件（kqueue 監視により待機時 CPU 0%・ファイル検索は入力時のみ Spotlight を非同期利用）。")
+                Text("インデックス済み：\(launcherStats.indexedAppCount) 件（kqueue 監視により待機時 CPU 0%・ファイル検索は入力時のみ Spotlight を非同期利用）。")
             }
 
             Section {
@@ -261,7 +262,7 @@ struct LauncherSettingsPane: View {
                         showClearClipboardConfirm = true
                     }
                     .controlSize(.small)
-                    .disabled(state.clipboardHistoryCount == 0)
+                    .disabled(launcherStats.clipboardHistoryCount == 0)
                 }
             } header: {
                 Text("クリップボード履歴")

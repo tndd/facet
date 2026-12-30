@@ -489,6 +489,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
 public enum ConfigStore {
     private static let key = "facet.appConfig.v1"
+    private static let corruptBackupKey = "facet.appConfig.v1.corruptBackup"
 
     public static func load(from defaults: UserDefaults = .standard) -> AppConfig {
         guard defaults.object(forKey: key) != nil else { return AppConfig() }
@@ -496,7 +497,12 @@ public enum ConfigStore {
             guard let data = defaults.data(forKey: key) else { throw CocoaError(.fileReadCorruptFile) }
             return try JSONDecoder().decode(AppConfig.self, from: data)
         } catch {
-            NSLog("設定を読み込めません。既存データを保持します")
+            // Preserve the undecodable payload in a backup key once so future saves are not permanently locked out.
+            if let raw = defaults.object(forKey: key) {
+                defaults.set(raw, forKey: corruptBackupKey)
+            }
+            defaults.removeObject(forKey: key)
+            NSLog("設定を読み込めません。既存データをバックアップへ退避しました")
             return AppConfig()
         }
     }
@@ -504,10 +510,6 @@ public enum ConfigStore {
     @discardableResult
     public static func save(_ config: AppConfig, to defaults: UserDefaults = .standard) -> Bool {
         do {
-            if defaults.object(forKey: key) != nil {
-                guard let old = defaults.data(forKey: key) else { throw CocoaError(.fileReadCorruptFile) }
-                _ = try JSONDecoder().decode(AppConfig.self, from: old)
-            }
             let data = try JSONEncoder().encode(config)
             defaults.set(data, forKey: key)
             return defaults.data(forKey: key) == data

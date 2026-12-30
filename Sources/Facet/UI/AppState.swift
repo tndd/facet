@@ -38,6 +38,8 @@ final class AppState: ObservableObject {
             if (selectedTab == .performance || selectedTab == .battery) && isSettingsWindowVisible {
                 sampleOnce()
                 refreshHeavyDashboardData(forcePowerlog: false)
+            } else if selectedTab == .menuBar && isSettingsWindowVisible {
+                refreshDrawerList()
             }
         }
     }
@@ -48,18 +50,17 @@ final class AppState: ObservableObject {
     @Published var helperAvailable: Bool = false
 
     @Published var conflictingApps: [String] = []
-    @Published var launcherHotkeyConflicts: [String] = []
 
     @Published var capturingRuleID: UUID?
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
-    @Published var launcherIndexedAppCount: Int = 0
-    @Published var clipboardHistoryCount: Int = 0
 
-    /// Isolated observable stores so 2s telemetry ticks and 60Hz trackpad updates never invalidate unrelated settings panes.
+    /// Isolated observable stores so 2s telemetry ticks, 60Hz trackpad updates, and clipboard copies
+    /// never invalidate unrelated settings panes.
     let telemetry = LiveTelemetryStore()
     let analytics = PowerAnalyticsStore()
     let trackpad = TrackpadTelemetryStore()
     let drawer = DrawerStore()
+    let launcherStats = LauncherSettingsStore()
 
     /// Environment holding staging flag, isolated UserDefaults suite, and storage paths.
     let environment: AppEnvironment
@@ -83,6 +84,7 @@ final class AppState: ObservableObject {
 
     private nonisolated let sampler = Sampler()
     private let samplerQueue = DispatchQueue(label: "facet.monitor.sampler", qos: .utility)
+    private let sleepDiagQueue = DispatchQueue(label: "facet.monitor.sleepDiag", qos: .background)
     private let powerQueue = DispatchQueue(label: "facet.power.serial", qos: .utility)
     private nonisolated let systemPower = SystemPower()
     private nonisolated let protectionSwitch: ProtectionSwitch
@@ -91,6 +93,8 @@ final class AppState: ObservableObject {
     private var monitorInterval: TimeInterval = 0
     private var powerTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var drawerReconcileTask: Task<Void, Never>?
+    private var drawerRefreshTask: Task<Void, Never>?
     private var isSettingsWindowVisible = false
     private var isPopoverVisible = false
     private var servicePolicy = ServicePolicy()
@@ -105,7 +109,28 @@ final class AppState: ObservableObject {
     private var liveScreenOnMap: [Int: Double] = [:]     // hourKey -> minutes
     private var lastScreenOnTick: Date?
     private var sampleTickCounter: Int = 0
+    private final class AppDisplayCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cache: [String: (name: String, path: String?)] = [:]
+
+        func get(_ bundleID: String) -> (name: String, path: String?)? {
+            lock.lock()
+            defer { lock.unlock() }
+            return cache[bundleID]
+        }
+
+        func set(_ bundleID: String, value: (name: String, path: String?)) {
+            lock.lock()
+            if cache.count >= 256 {
+                cache.removeAll()
+            }
+            cache[bundleID] = value
+            lock.unlock()
+        }
+    }
+
     private var pendingConfigSave: DispatchWorkItem?
+    private nonisolated static let appDisplayCache = AppDisplayCache()
 
     var onConfigChanged: ((AppConfig, AppConfig) -> Void)?
     var onStatusVisualsChanged: (() -> Void)?
@@ -144,7 +169,7 @@ final class AppState: ObservableObject {
             url: environment.clipboardHistoryURL
         )
         self.launcherFrecency = FrecencyStore(url: environment.frecencyURL)
-        self.clipboardHistoryCount = self.clipboardMonitor.store.entries.count
+        self.launcherStats.clipboardHistoryCount = self.clipboardMonitor.store.entries.count
 
         let powerRef = self.systemPower
         self.protectionSwitch = ProtectionSwitch { ProtectionSession(backend: powerRef) }
@@ -172,10 +197,7 @@ final class AppState: ObservableObject {
             self?.onStatusVisualsChanged?()
         }
         self.forceTouchMonitor.onLiveTelemetry = { [weak self] fingers, stage, pressure in
-            guard let self else { return }
-            self.trackpad.liveFingers = fingers
-            self.trackpad.liveStage = stage
-            self.trackpad.livePressure = pressure
+            self?.trackpad.update(fingers: fingers, stage: stage, pressure: pressure)
         }
         self.analytics.onEnergyWindowChanged = { [weak self] _ in
             self?.refreshPowerlogData(includeBatteryBackfill: false)
@@ -230,14 +252,19 @@ final class AppState: ObservableObject {
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
             guard let self else { return }
-            self.launcherIndexedAppCount = count
+            if self.launcherStats.indexedAppCount != count {
+                self.launcherStats.indexedAppCount = count
+            }
             if self.launcherController.isVisible && self.launcherController.viewModel.effectiveMode == .all {
                 self.launcherController.viewModel.recomputeResults()
             }
         }
         self.clipboardMonitor.onChanged = { [weak self] in
             guard let self else { return }
-            self.clipboardHistoryCount = self.clipboardMonitor.store.entries.count
+            let count = self.clipboardMonitor.store.entries.count
+            if self.launcherStats.clipboardHistoryCount != count {
+                self.launcherStats.clipboardHistoryCount = count
+            }
             if self.launcherController.isVisible && self.launcherController.viewModel.effectiveMode == .clipboard {
                 self.launcherController.viewModel.recomputeResults()
             }
@@ -265,6 +292,7 @@ final class AppState: ObservableObject {
         refreshPermissionsAndEngines()
         forceTouchMonitor.start()
         multitouchDevices = forceTouchMonitor.attachedDeviceCount
+        floatingNotesController.start()
         appIndexService.start(includeSystemSettings: config.launcher.includeSystemSettings)
         clipboardMonitor.start(
             enabled: config.launcher.enabled && config.launcher.clipboardEnabled,
@@ -295,9 +323,6 @@ final class AppState: ObservableObject {
         // so it runs cleanly side-by-side with production /Applications/Facet.app!
         if isStaging {
             refreshConflicts()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.refreshDrawerList()
-            }
             return
         }
 
@@ -306,39 +331,46 @@ final class AppState: ObservableObject {
             setAntiSleepEnabled(true)
         }
 
-        // Reconcile saved MenuDrawer hidden icons on launch, app launch/quit, and display changes
+        // Debounced reconcile on app launch/quit and display changes; skips expensive StatusWindows AX IPC
+        // when no drawer icons are stored/saved and the Menu Bar settings pane is not open.
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             workspaceObservers.append(
                 NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 1_000_000_000)
-                        self?.refreshConflicts()
-                        if self?.conflictingApps.contains("MenuDrawer") == false {
-                            try? await self?.storageEngine.reconcile()
-                        }
-                        self?.refreshDrawerList()
+                    MainActor.assumeIsolated {
+                        self?.scheduleDrawerReconcile(delayNanoseconds: 1_000_000_000)
                     }
                 }
             )
         }
         workspaceObservers.append(
             NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    if self?.conflictingApps.contains("MenuDrawer") == false {
-                        try? await self?.storageEngine.reconcile()
-                    }
-                    self?.refreshDrawerList()
+                MainActor.assumeIsolated {
+                    self?.scheduleDrawerReconcile(delayNanoseconds: 300_000_000)
                 }
             }
         )
 
         refreshConflicts()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.refreshDrawerList()
-            Task { [weak self] in
-                if self?.conflictingApps.contains("MenuDrawer") == false {
-                    try? await self?.storageEngine.reconcile()
-                }
+        if storageEngine.hasStoredOrSavedItems {
+            scheduleDrawerReconcile(delayNanoseconds: 800_000_000)
+        }
+    }
+
+    private func scheduleDrawerReconcile(delayNanoseconds: UInt64) {
+        drawerReconcileTask?.cancel()
+        drawerReconcileTask = Task { @MainActor [weak self] in
+            if delayNanoseconds > 0 {
+                do { try await Task.sleep(nanoseconds: delayNanoseconds) } catch { return }
+            }
+            guard let self, self.servicesRunning, !self.servicePolicy.paused else { return }
+            self.refreshConflicts()
+            let needsReconcile = self.storageEngine.hasStoredOrSavedItems
+            let needsUIList = self.isSettingsWindowVisible && (self.selectedTab == .menuBar || self.selectedTab == .dashboard)
+            if needsReconcile && !self.conflictingApps.contains("MenuDrawer") {
+                try? await self.storageEngine.reconcile()
+            }
+            if needsUIList || needsReconcile {
+                self.refreshDrawerList()
             }
         }
     }
@@ -381,6 +413,8 @@ final class AppState: ObservableObject {
     func shutdownServices() async {
         servicesRunning = false
         wakeRefresh?.cancel()
+        drawerReconcileTask?.cancel()
+        drawerRefreshTask?.cancel()
         monitorTimer?.invalidate()
         monitorTimer = nil
         powerTimer?.invalidate()
@@ -425,11 +459,12 @@ final class AppState: ObservableObject {
     }
 
     func refreshLauncherHotkeyConflicts() {
-        guard config.launcher.enabled else {
-            launcherHotkeyConflicts = []
-            return
+        let next = config.launcher.enabled
+            ? ShortcutConflictDetector.conflicts(for: config.launcher.hotkey)
+            : []
+        if launcherStats.hotkeyConflicts != next {
+            launcherStats.hotkeyConflicts = next
         }
-        launcherHotkeyConflicts = ShortcutConflictDetector.conflicts(for: config.launcher.hotkey)
     }
 
     func terminateConflictingApps() {
@@ -477,7 +512,10 @@ final class AppState: ObservableObject {
             return
         }
         tapActive = trusted ? inputEngine.start() : false
-        if tapActive { inputEngine.resumeTaps() }
+        if tapActive {
+            inputEngine.resumeTaps()
+            forceTouchMonitor.refreshPermissionsIfNeeded()
+        }
         clipboardMonitor.setHasTapCopyDetector(tapActive)
         syncLauncherHotKeys()
     }
@@ -498,13 +536,17 @@ final class AppState: ObservableObject {
         isSettingsWindowVisible = visible
         updateSamplingCadence()
         updateForceTouchLiveGate()
-        if visible && (selectedTab == .performance || selectedTab == .battery) {
-            sampleOnce()
-            refreshHeavyDashboardData(forcePowerlog: Date().timeIntervalSince(lastPowerlogFetch) > 45)
+        if visible {
+            telemetry.notifyVisibleSync()
+            if selectedTab == .performance || selectedTab == .battery {
+                sampleOnce()
+                refreshHeavyDashboardData(forcePowerlog: Date().timeIntervalSince(lastPowerlogFetch) > 45)
+            }
         }
     }
 
     func setPopoverVisible(_ visible: Bool) {
+        guard isPopoverVisible != visible else { return }
         isPopoverVisible = visible
         updateSamplingCadence()
         if visible {
@@ -572,12 +614,21 @@ final class AppState: ObservableObject {
     private func onMonitorTick() {
         guard !servicePolicy.paused else { return }
         sampleTickCounter += 1
-        let needsBattery = isSettingsWindowVisible || isPopoverVisible || (sampleTickCounter % 12 == 0)
-        sampleOnce(includeBattery: needsBattery)
         // Avoid polling TCC every tick once Accessibility permission is granted and tap is active.
         if !accessibilityTrusted || !tapActive {
             refreshPermissionsIfNeeded()
         }
+
+        let needsLiveMetrics = isSettingsWindowVisible || isPopoverVisible || config.menuBarMode == .expanded
+        if !needsLiveMetrics {
+            // In pure background idle (5-min cadence), skip unused CPU/GPU/Memory IOKit reads
+            // and record only the battery level for continuous 24h history.
+            sampleBatteryOnly()
+            return
+        }
+
+        let needsBattery = isSettingsWindowVisible || isPopoverVisible || (sampleTickCounter % 12 == 0)
+        sampleOnce(includeBattery: needsBattery)
 
         if isSettingsWindowVisible && (selectedTab == .performance || selectedTab == .battery) {
             if selectedTab == .performance && Date().timeIntervalSince(lastTopMemFetch) >= 4.0 {
@@ -585,6 +636,23 @@ final class AppState: ObservableObject {
             }
             if Date().timeIntervalSince(lastPowerlogFetch) >= 60.0 {
                 refreshPowerlogData(includeBatteryBackfill: true)
+            }
+        }
+    }
+
+    /// Lightweight background-only battery sample (no CPU/GPU/Memory/IOAccelerator reads).
+    private func sampleBatteryOnly() {
+        guard !servicePolicy.paused else { return }
+        samplerQueue.async { [weak self] in
+            guard let self, let b = Sampler.battery() else { return }
+            let now = Date()
+            DispatchQueue.main.async {
+                self.batteryHistory.record(BatterySample(date: now, level: b.level, charging: b.charging, isSleep: false))
+                self.telemetry.refreshFilledBatteryBuckets(
+                    from: self.batteryHistory.samples,
+                    now: now,
+                    publishToSwiftUI: self.isSettingsWindowVisible
+                )
             }
         }
     }
@@ -600,7 +668,7 @@ final class AppState: ObservableObject {
 
     /// `pmset -g assertions` is cheap, so actionable sleep preventers ride the regular refresh.
     private func refreshSleepPreventers() {
-        samplerQueue.async { [weak self] in
+        sleepDiagQueue.async { [weak self] in
             let preventers = SleepDiagnostics.readActionablePreventers()
             DispatchQueue.main.async {
                 self?.analytics.sleepPreventers = preventers
@@ -608,11 +676,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// `pmset -g log` is tens of MB, so the wake-history diagnosis runs only on demand.
+    /// `pmset -g log` is tens of MB, so run it on a dedicated background queue that never blocks 2s live sampling.
     func runSleepDiagnosis() {
         guard !analytics.sleepDiagnosisRunning else { return }
         analytics.sleepDiagnosisRunning = true
-        samplerQueue.async { [weak self] in
+        sleepDiagQueue.async { [weak self] in
             let summary = SleepDiagnostics.readLogSummary(now: Date(), hours: 7 * 24)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -633,12 +701,17 @@ final class AppState: ObservableObject {
                 if !includeBattery {
                     merged.battery = self.telemetry.snapshot.battery
                 }
-                self.telemetry.snapshot = merged
-                self.telemetry.appendPulseHistories(from: merged)
-                self.trackLiveScreenOn(now: merged.date)
+                let publishUI = self.isSettingsWindowVisible
+                let appendHist = publishUI && self.selectedTab == .performance
+                self.telemetry.applySample(merged, appendHistories: appendHist, publishToSwiftUI: publishUI)
+                self.trackLiveScreenOn(now: merged.date, publishToSwiftUI: publishUI)
                 if includeBattery, let b = merged.battery {
                     self.batteryHistory.record(BatterySample(date: merged.date, level: b.level, charging: b.charging, isSleep: false))
-                    self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: merged.date)
+                    self.telemetry.refreshFilledBatteryBuckets(
+                        from: self.batteryHistory.samples,
+                        now: merged.date,
+                        publishToSwiftUI: publishUI
+                    )
                 }
                 if shouldNotifyVisuals {
                     self.onStatusVisualsChanged?()
@@ -648,7 +721,7 @@ final class AppState: ObservableObject {
     }
 
     /// Lightweight live screen-on accumulator so the current (WAL-unflushed) hour bar updates smoothly in real time.
-    private func trackLiveScreenOn(now: Date) {
+    private func trackLiveScreenOn(now: Date, publishToSwiftUI: Bool) {
         defer { lastScreenOnTick = now }
         guard let prev = lastScreenOnTick else { return }
         let dt = now.timeIntervalSince(prev)
@@ -665,10 +738,10 @@ final class AppState: ObservableObject {
         // Prune older than 26h
         let minKey = hourKey - 26
         liveScreenOnMap = liveScreenOnMap.filter { $0.key >= minKey }
-        rebuildScreenOnHours(now: now)
+        rebuildScreenOnHours(now: now, publishToSwiftUI: publishToSwiftUI)
     }
 
-    private func rebuildScreenOnHours(now: Date) {
+    private func rebuildScreenOnHours(now: Date, publishToSwiftUI: Bool) {
         let curKey = Int(floor(now.timeIntervalSince1970 / 3600.0))
         let minKey = curKey - 25
         var combined: [Int: Double] = [:]
@@ -681,9 +754,10 @@ final class AppState: ObservableObject {
             let base = combined[k] ?? 0
             combined[k] = min(60.0, max(base, v))
         }
-        telemetry.screenOnHours = combined
+        let buckets = combined
             .sorted { $0.key < $1.key }
             .map { ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: Double($0.key) * 3600.0), minutes: $0.value) }
+        telemetry.updateScreenOnHours(buckets, publishToSwiftUI: publishToSwiftUI)
     }
 
     private func refreshTopMemoryProcesses() {
@@ -691,7 +765,8 @@ final class AppState: ObservableObject {
         samplerQueue.async { [weak self] in
             let procs = Sampler.topMemoryProcesses(limit: 4)
             DispatchQueue.main.async {
-                self?.telemetry.topMemoryProcesses = procs
+                guard let self else { return }
+                self.telemetry.updateTopMemoryProcesses(procs, publishToSwiftUI: self.isSettingsWindowVisible)
             }
         }
     }
@@ -715,7 +790,12 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 if let backfill = pl.battery {
                     self.batteryHistory.mergeBackfill(backfill.samples, now: now)
-                    self.telemetry.refreshFilledBatteryBuckets(from: self.batteryHistory.samples, now: now, force: true)
+                    self.telemetry.refreshFilledBatteryBuckets(
+                        from: self.batteryHistory.samples,
+                        now: now,
+                        force: true,
+                        publishToSwiftUI: self.isSettingsWindowVisible
+                    )
                     if let d = backfill.lastChargedDate, let p = backfill.lastChargedPercent {
                         self.cachedLastCharged = (d, p)
                     }
@@ -731,7 +811,7 @@ final class AppState: ObservableObject {
                         map[k] = h.minutes
                     }
                     self.powerlogScreenOnMap = map
-                    self.rebuildScreenOnHours(now: now)
+                    self.rebuildScreenOnHours(now: now, publishToSwiftUI: self.isSettingsWindowVisible)
                 }
                 if let slope = pl.slopeStats {
                     self.analytics.batterySlopeStats = slope
@@ -748,39 +828,51 @@ final class AppState: ObservableObject {
     }
 
     private nonisolated static func resolveAppDisplay(forBundleID bundleID: String) -> (name: String, path: String?) {
+        if let cached = appDisplayCache.get(bundleID) {
+            return cached
+        }
+
+        let resolved: (name: String, path: String?)
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            let bundle = Bundle(url: url)
-            let display = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            let plistPath = url.appendingPathComponent("Contents/Info.plist").path
+            let plist = FileManager.default.contents(atPath: plistPath)
+                .flatMap { try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil) as? [String: Any] }
+            let display = (plist?["CFBundleDisplayName"] as? String)
+                ?? (plist?["CFBundleName"] as? String)
                 ?? url.deletingPathExtension().lastPathComponent
-            return (display, url.path)
+            resolved = (display, url.path)
+        } else {
+            // Friendly fallback names for common macOS system services & daemons
+            let knownServices: [(match: String, label: String)] = [
+                ("Kotoeri", "日本語入力（ことえり）"),
+                ("weather.widget", "天気ウィジェット"),
+                ("com.openssh.sshd", "SSH (sshd)"),
+                ("com.apple.WindowServer", "WindowServer"),
+                ("com.apple.audio.coreaudiod", "オーディオ (coreaudiod)"),
+                ("com.apple.kernel_task", "macOS カーネル"),
+                ("com.apple.Spotlight", "Spotlight 検索"),
+                ("com.apple.mdworker", "Spotlight 検索"),
+                ("com.apple.corespotlightd", "Spotlight 検索"),
+                ("com.apple.airportd", "Wi-Fi 通信"),
+                ("DriverKit-AppleBCMWLAN", "Wi-Fi 通信"),
+                ("XprotectFramework", "XProtect（セキュリティ）"),
+                ("com.apple.mobileassetd", "システムデータ管理（mobileassetd）"),
+                ("com.apple.softwareupdated", "ソフトウェアアップデート"),
+                ("com.apple.backupd", "Time Machine"),
+                ("com.apple.installd", "インストーラ"),
+                ("com.apple.dasd", "システムスケジューラ"),
+                ("com.apple.opendirectoryd", "OpenDirectory")
+            ]
+            if let match = knownServices.first(where: { bundleID.contains($0.match) }) {
+                resolved = (match.label, nil)
+            } else {
+                let lastSegment = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+                resolved = (lastSegment, nil)
+            }
         }
-        // Friendly fallback names for common macOS system services & daemons
-        let knownServices: [(match: String, label: String)] = [
-            ("Kotoeri", "日本語入力（ことえり）"),
-            ("weather.widget", "天気ウィジェット"),
-            ("com.openssh.sshd", "SSH (sshd)"),
-            ("com.apple.WindowServer", "WindowServer"),
-            ("com.apple.audio.coreaudiod", "オーディオ (coreaudiod)"),
-            ("com.apple.kernel_task", "macOS カーネル"),
-            ("com.apple.Spotlight", "Spotlight 検索"),
-            ("com.apple.mdworker", "Spotlight 検索"),
-            ("com.apple.corespotlightd", "Spotlight 検索"),
-            ("com.apple.airportd", "Wi-Fi 通信"),
-            ("DriverKit-AppleBCMWLAN", "Wi-Fi 通信"),
-            ("XprotectFramework", "XProtect（セキュリティ）"),
-            ("com.apple.mobileassetd", "システムデータ管理（mobileassetd）"),
-            ("com.apple.softwareupdated", "ソフトウェアアップデート"),
-            ("com.apple.backupd", "Time Machine"),
-            ("com.apple.installd", "インストーラ"),
-            ("com.apple.dasd", "システムスケジューラ"),
-            ("com.apple.opendirectoryd", "OpenDirectory")
-        ]
-        for entry in knownServices where bundleID.contains(entry.match) {
-            return (entry.label, nil)
-        }
-        let lastSegment = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
-        return (lastSegment, nil)
+
+        appDisplayCache.set(bundleID, value: resolved)
+        return resolved
     }
 
     // MARK: - Anti-Sleep
@@ -831,9 +923,17 @@ final class AppState: ObservableObject {
 
     // MARK: - MenuDrawer
     func refreshDrawerList() {
-        drawer.icons = storageEngine.items()
-        drawer.hiddenIDs = storageEngine.selectedIDs
-        drawer.isBusy = storageEngine.isBusy
+        drawerRefreshTask?.cancel()
+        drawerRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let icons = await self.storageEngine.itemsAsync()
+            guard !Task.isCancelled else { return }
+            self.drawer.update(
+                icons: icons,
+                hiddenIDs: self.storageEngine.selectedIDs,
+                isBusy: self.storageEngine.isBusy
+            )
+        }
     }
 
     func toggleDrawerIcon(_ icon: MenuIcon) {

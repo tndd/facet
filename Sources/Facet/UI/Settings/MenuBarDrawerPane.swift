@@ -148,8 +148,7 @@ private struct DrawerIconRow: View {
     let onToggle: () -> Void
 
     private var appIconImage: NSImage? {
-        guard let path = NSRunningApplication(processIdentifier: icon.pid)?.bundleURL?.path else { return nil }
-        return DashboardIconCache.shared.icon(forAppPath: path)
+        DashboardIconCache.shared.icon(forAppPath: icon.appPath)
     }
 
     var body: some View {

@@ -230,8 +230,7 @@ private struct KeyRuleEditorSheet: View {
             .padding(.top, 16)
             .padding(.bottom, 10)
 
-            if let idx = ruleIndex {
-                let ruleBinding = $state.config.keyBindings[idx]
+            if let currentRule = state.config.keyBindings.first(where: { $0.id == ruleID }) {
                 let isCapturing = state.capturingRuleID == ruleID
 
                 Form {
@@ -247,7 +246,7 @@ private struct KeyRuleEditorSheet: View {
                                 }
                             } label: {
                                 KeycapView(
-                                    label: isCapturing ? "キーを入力…" : ruleBinding.wrappedValue.keyLabel,
+                                    label: isCapturing ? "キーを入力…" : currentRule.keyLabel,
                                     isCapturing: isCapturing,
                                     minWidth: 86
                                 )
@@ -258,9 +257,13 @@ private struct KeyRuleEditorSheet: View {
 
                     Section("アクション") {
                         Picker("動作", selection: Binding(
-                            get: { actionKindIndex(ruleBinding.wrappedValue.action) },
+                            get: {
+                                let act = state.config.keyBindings.first(where: { $0.id == ruleID })?.action ?? currentRule.action
+                                return actionKindIndex(act)
+                            },
                             set: { newIdx in
-                                ruleBinding.wrappedValue.action = CuratedAction.selectableCatalog[newIdx]
+                                guard let idx = state.config.keyBindings.firstIndex(where: { $0.id == ruleID }) else { return }
+                                state.config.keyBindings[idx].action = CuratedAction.selectableCatalog[newIdx]
                             }
                         )) {
                             ForEach(Array(CuratedAction.selectableCatalog.enumerated()), id: \.offset) { offset, item in
@@ -268,9 +271,9 @@ private struct KeyRuleEditorSheet: View {
                             }
                         }
 
-                        if case .launchApp(let path, let toggleHide) = ruleBinding.wrappedValue.action {
+                        if case .launchApp(let path, let toggleHide) = currentRule.action {
                             HStack(spacing: 10) {
-                                ActionIconBadge(action: ruleBinding.wrappedValue.action, size: 24)
+                                ActionIconBadge(action: currentRule.action, size: 24)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
                                         .font(.system(size: 12.5, weight: .medium))
@@ -288,8 +291,16 @@ private struct KeyRuleEditorSheet: View {
                             }
 
                             Toggle("前面にある時は非表示に切り替え", isOn: Binding(
-                                get: { toggleHide },
-                                set: { ruleBinding.wrappedValue.action = .launchApp(path: path, toggleHide: $0) }
+                                get: {
+                                    if case .launchApp(_, let th) = state.config.keyBindings.first(where: { $0.id == ruleID })?.action {
+                                        return th
+                                    }
+                                    return toggleHide
+                                },
+                                set: { newValue in
+                                    guard let idx = state.config.keyBindings.firstIndex(where: { $0.id == ruleID }) else { return }
+                                    state.config.keyBindings[idx].action = .launchApp(path: path, toggleHide: newValue)
+                                }
                             ))
                         }
                     }
@@ -301,8 +312,8 @@ private struct KeyRuleEditorSheet: View {
 
                 HStack {
                     Button("削除", role: .destructive) {
-                        state.removeKeyRule(ruleID)
                         onDismiss()
+                        state.removeKeyRule(ruleID)
                     }
                     Spacer()
                     Button("完了") {

@@ -59,15 +59,39 @@ enum TelemetryPalette {
 @MainActor
 final class DashboardIconCache {
     static let shared = DashboardIconCache()
-    private var cache: [String: NSImage] = [:]
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 96
+        return c
+    }()
+    private var missingPaths: [String: TimeInterval] = [:]
+    private static let negativeTTL: TimeInterval = 60.0
 
     func icon(forAppPath path: String?) -> NSImage? {
         guard let path, !path.isEmpty else { return nil }
-        if let hit = cache[path] { return hit }
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        let img = NSWorkspace.shared.icon(forFile: path)
-        img.size = NSSize(width: 22, height: 22)
-        cache[path] = img
-        return img
+        let key = path as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if let missedAt = missingPaths[path], (now - missedAt) < Self.negativeTTL {
+            return nil
+        }
+
+        guard FileManager.default.fileExists(atPath: path) else {
+            if missingPaths.count >= 64 { missingPaths.removeAll() }
+            missingPaths[path] = now
+            return nil
+        }
+        missingPaths.removeValue(forKey: path)
+
+        let raw = NSWorkspace.shared.icon(forFile: path)
+        let target = NSSize(width: 22, height: 22)
+        // Rasterize to a compact 22pt thumbnail so 512/1024px .icns reps are not pinned in memory.
+        let thumb = NSImage(size: target, flipped: false) { rect in
+            raw.draw(in: rect)
+            return true
+        }
+        cache.setObject(thumb, forKey: key)
+        return thumb
     }
 }

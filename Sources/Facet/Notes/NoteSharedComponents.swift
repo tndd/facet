@@ -800,10 +800,11 @@ enum NoteTimestampFormatter {
         if secs < 3600 { return "\(Int(secs / 60))分前" }
 
         let cal = Calendar.current
-        if cal.isDate(date, inSameDayAs: now) {
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0
+        if days == 0 {
             return timeFormatter.string(from: date)
         }
-        if cal.isDateInYesterday(date) {
+        if days == 1 {
             return "昨日"
         }
         if cal.component(.year, from: date) == cal.component(.year, from: now) {
@@ -814,10 +815,11 @@ enum NoteTimestampFormatter {
 
     static func editorLabel(for date: Date, now: Date = Date()) -> String {
         let cal = Calendar.current
-        if cal.isDate(date, inSameDayAs: now) {
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0
+        if days == 0 {
             return "編集: \(timeFormatter.string(from: date))"
         }
-        if cal.isDateInYesterday(date) {
+        if days == 1 {
             return "編集: 昨日 \(timeFormatter.string(from: date))"
         }
         if cal.component(.year, from: date) == cal.component(.year, from: now) {

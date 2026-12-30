@@ -22,7 +22,7 @@ private final class NotesBoardWindow: NSWindow {
                 return true
             }
         }
-        if mods == .command {
+        if mods == .command, attachedSheet == nil {
             let key = event.charactersIgnoringModifiers?.lowercased()
             if key == "f" || event.keyCode == 3 {
                 onFocusSearch?()
@@ -32,7 +32,7 @@ private final class NotesBoardWindow: NSWindow {
                 onFocusComposer?()
                 return true
             }
-            if key == "\\" || event.keyCode == 42 {
+            if key == "\\" || key == "¥" {
                 onToggleSidebar?()
                 return true
             }
@@ -63,7 +63,7 @@ private final class NotesBoardWindow: NSWindow {
 /// Independent Notes Board window opened via the launcher (`note` / `keep`),
 /// menu bar context menu, or Facet's メモ settings pane.
 @MainActor
-final class NotesBoardWindowController {
+final class NotesBoardWindowController: NSObject, NSWindowDelegate {
     private let store: NoteStore
     private let defaults: UserDefaults
     private let frameAutosaveName: String
@@ -87,6 +87,7 @@ final class NotesBoardWindowController {
         self.frameAutosaveName = frameAutosaveName
         self.onScaleChange = onScaleChange
         self.onOpenSettings = onOpenSettings
+        super.init()
         self.commandBus.detailUIScale = initialDetailUIScale
         self.commandBus.bodyFontSizePx = initialBodyFontSizePx
         self.commandBus.quickNotePrefixes = initialQuickNotePrefixes
@@ -118,6 +119,9 @@ final class NotesBoardWindowController {
 
     func show() {
         let win = ensureWindow()
+        if win.contentView == nil {
+            attachContentView(to: win)
+        }
         if win.isMiniaturized {
             win.deminiaturize(nil)
         }
@@ -125,6 +129,20 @@ final class NotesBoardWindowController {
         NSApp.activate()
         win.makeKeyAndOrderFront(nil)
         win.orderFrontRegardless()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let win = notification.object as? NotesBoardWindow, win === window else { return }
+        // Detach SwiftUI hosting tree when closed so NoteStore edits in floating notes or launcher
+        // never re-run MasonryLayout / NotesBoardSidebar in the background.
+        store.flush()
+        win.contentView = nil
+    }
+
+    private func attachContentView(to win: NotesBoardWindow) {
+        let view = NotesBoardView(store: store, commandBus: commandBus)
+            .defaultAppStorage(defaults)
+        win.contentView = NSHostingView(rootView: view)
     }
 
     private func ensureWindow() -> NotesBoardWindow {
@@ -141,6 +159,7 @@ final class NotesBoardWindowController {
         win.isMovableByWindowBackground = false
         win.minSize = NSSize(width: 680, height: 460)
         win.isReleasedWhenClosed = false
+        win.delegate = self
 
         let restored = win.setFrameUsingName(frameAutosaveName)
         win.setFrameAutosaveName(frameAutosaveName)
@@ -173,9 +192,7 @@ final class NotesBoardWindowController {
             win?.performClose(nil)
         }
 
-        let view = NotesBoardView(store: store, commandBus: commandBus)
-            .defaultAppStorage(defaults)
-        win.contentView = NSHostingView(rootView: view)
+        attachContentView(to: win)
         self.window = win
         return win
     }

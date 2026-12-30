@@ -149,10 +149,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             button.image = MenuBarRenderer.consoleIcon(antiSleepActive: antiSleepActive)
         case .expanded:
             let snap = state.telemetry.snapshot
-            let key = MenuBarRenderer.expandedRenderKey(snapshot: snap, antiSleepActive: antiSleepActive)
+            let isDarkBar = button.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .darkAqua
+                || button.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .vibrantDark
+            let key = MenuBarRenderer.expandedRenderKey(
+                snapshot: snap,
+                antiSleepActive: antiSleepActive,
+                isDarkMenuBar: isDarkBar
+            )
             guard key != lastExpandedKey else { return }
             lastExpandedKey = key
-            button.image = MenuBarRenderer.expandedImage(snapshot: snap, antiSleepActive: antiSleepActive)
+            button.image = MenuBarRenderer.expandedImage(
+                snapshot: snap,
+                antiSleepActive: antiSleepActive,
+                isDarkMenuBar: isDarkBar
+            )
         }
     }
 
@@ -429,7 +439,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if let tab { state.selectedTab = tab }
         state.refreshPermissionsAndEngines()
         state.refreshConflicts()
-        state.refreshDrawerList()
+        if state.selectedTab == .menuBar || state.selectedTab == .dashboard {
+            state.refreshDrawerList()
+        }
 
         let win: NSWindow
         if let existing = settingsWindow {

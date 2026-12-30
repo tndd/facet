@@ -114,9 +114,25 @@ final class ControlCenterPillButton: FlippedNSView {
     override func mouseExited(with event: NSEvent) { isHovered = false; isPressed = false }
     override func mouseDown(with event: NSEvent) { isPressed = true }
     override func mouseUp(with event: NSEvent) {
-        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let wasPressed = isPressed
         isPressed = false
-        if inside { onClick?() }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        if wasPressed && inside { onClick?() }
+    }
+
+    private var cachedSymbolKey: String = ""
+    private var cachedSymbolImage: NSImage?
+
+    private func resolvedSymbolImage(fg: NSColor, dark: Bool) -> NSImage? {
+        let key = "\(symbolName)|\(isActive)|\(dark)"
+        if key == cachedSymbolKey { return cachedSymbolImage }
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
+        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
+            .withSymbolConfiguration(symbolConfig)
+        cachedSymbolKey = key
+        cachedSymbolImage = img
+        return img
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -143,10 +159,7 @@ final class ControlCenterPillButton: FlippedNSView {
         path.stroke()
 
         let fg: NSColor = isActive ? activeTint : .labelColor
-        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-            .withSymbolConfiguration(symbolConfig)
+        let img = resolvedSymbolImage(fg: fg, dark: dark)
 
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let titleAttr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
@@ -174,14 +187,25 @@ final class ControlCenterPillButton: FlippedNSView {
 /// Compact horizontal bar meters (NO dots) matching Facet's Natural Hardware palette.
 /// Clicking anywhere opens the Performance tab.
 final class CompactMetricsBarsView: FlippedNSView {
-    struct RowData {
+    struct RowData: Equatable {
         let label: String
         let valueText: String
         let fraction: Double
         let tint: NSColor
+
+        static func == (lhs: RowData, rhs: RowData) -> Bool {
+            lhs.label == rhs.label
+                && lhs.valueText == rhs.valueText
+                && abs(lhs.fraction - rhs.fraction) < 0.005
+                && lhs.tint == rhs.tint
+        }
     }
 
-    var rows: [RowData] = [] { didSet { needsDisplay = true } }
+    var rows: [RowData] = [] {
+        didSet {
+            if rows != oldValue { needsDisplay = true }
+        }
+    }
 
     /// Pass clicks straight through to the parent clickable CardSurfaceView.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -241,7 +265,7 @@ final class CompactMetricsBarsView: FlippedNSView {
 /// Unified Battery card inside the click popover:
 /// Header + inline (Remaining Time | Drain Slope with same-line rating dot) + 24h Battery bars + 24h Screen-On bars.
 final class BatteryAndScreenOnChartView: FlippedNSView {
-    struct QuickSummary {
+    struct QuickSummary: Equatable {
         let leftTitle: String
         let leftValue: String
         let rightTitle: String
@@ -250,11 +274,25 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         let rightTint: NSColor
     }
 
-    var filledBuckets: [BatteryBucket] = [] { didSet { needsDisplay = true } }
-    var screenOnHours: [ScreenOnHourBucket] = [] { didSet { needsDisplay = true } }
-    var quickSummary: QuickSummary? { didSet { needsDisplay = true } }
-    var available = true { didSet { needsDisplay = true } }
-    var now = Date()
+    var filledBuckets: [BatteryBucket] = [] {
+        didSet { if filledBuckets != oldValue { needsDisplay = true } }
+    }
+    var screenOnHours: [ScreenOnHourBucket] = [] {
+        didSet { if screenOnHours != oldValue { needsDisplay = true } }
+    }
+    var quickSummary: QuickSummary? {
+        didSet { if quickSummary != oldValue { needsDisplay = true } }
+    }
+    var available = true {
+        didSet { if available != oldValue { needsDisplay = true } }
+    }
+    var now = Date() {
+        didSet {
+            let newHour = Int(ceil(now.timeIntervalSince1970 / 3600))
+            let oldHour = Int(ceil(oldValue.timeIntervalSince1970 / 3600))
+            if newHour != oldHour { needsDisplay = true }
+        }
+    }
 
     /// Pass clicks straight through to the parent clickable CardSurfaceView.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -650,12 +688,15 @@ final class DashboardPopoverView: FlippedNSView {
     }
 
     func updateControls(antiSleepOn: Bool, storedIconCount: Int) {
-        antiSleepPill.isActive = antiSleepOn
-        antiSleepPill.symbolName = antiSleepOn ? "bolt.shield.fill" : "moon.zzz.fill"
-        antiSleepPill.title = antiSleepOn ? "スリープ防止 ON" : "スリープ防止"
+        let nextSymbol = antiSleepOn ? "bolt.shield.fill" : "moon.zzz.fill"
+        let nextTitle = antiSleepOn ? "スリープ防止 ON" : "スリープ防止"
+        if antiSleepPill.isActive != antiSleepOn { antiSleepPill.isActive = antiSleepOn }
+        if antiSleepPill.symbolName != nextSymbol { antiSleepPill.symbolName = nextSymbol }
+        if antiSleepPill.title != nextTitle { antiSleepPill.title = nextTitle }
 
-        drawerPill.isActive = false
-        drawerPill.title = storedIconCount > 0 ? "収納 (\(storedIconCount))" : "収納"
+        let nextDrawerTitle = storedIconCount > 0 ? "収納 (\(storedIconCount))" : "収納"
+        if drawerPill.isActive { drawerPill.isActive = false }
+        if drawerPill.title != nextDrawerTitle { drawerPill.title = nextDrawerTitle }
     }
 
     @objc private func settingsTapped() { onSettings?() }

@@ -74,14 +74,13 @@ enum TelemetryFormatting {
     static func lastCharged(date: Date, percent: Int, now: Date) -> String {
         let cal = Calendar.current
         let timeStr = timeHM(date)
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0
         let dayPrefix: String
-        if cal.isDateInToday(date) {
-            dayPrefix = "今日"
-        } else if cal.isDateInYesterday(date) {
-            dayPrefix = "昨日"
-        } else {
-            let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0
-            dayPrefix = days == 2 ? "一昨日" : monthDay(date)
+        switch days {
+        case 0:  dayPrefix = "今日"
+        case 1:  dayPrefix = "昨日"
+        case 2:  dayPrefix = "一昨日"
+        default: dayPrefix = monthDay(date)
         }
         return "最終充電：\(dayPrefix) \(timeStr)（\(percent)%）"
     }

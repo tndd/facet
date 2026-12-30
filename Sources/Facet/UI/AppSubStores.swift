@@ -3,46 +3,86 @@ import CoreGraphics
 import MonitorCore
 
 /// High-frequency (2s while visible) live hardware telemetry store.
-/// Isolated from `AppState` so settings panes never re-render on 2-second sampling ticks.
+/// Uses manual batched `objectWillChange.send()` so each sample tick triggers at most 1 SwiftUI invalidation
+/// instead of 6-7 separate `@Published` updates, and skips publishing when the Settings window is closed.
 @MainActor
 final class LiveTelemetryStore: ObservableObject {
-    @Published var snapshot: Snapshot = Snapshot()
-    @Published var eCoreHistory: [Double] = []
-    @Published var pCoreHistory: [Double] = []
-    @Published var gpuHistory: [Double] = []
-    @Published var powerHistory: [Double] = []
-    @Published var topMemoryProcesses: [TopMemoryProcess] = []
-    @Published var screenOnHours: [ScreenOnHourBucket] = []
+    private(set) var snapshot: Snapshot = Snapshot()
+    private(set) var eCoreHistory: [Double] = []
+    private(set) var pCoreHistory: [Double] = []
+    private(set) var gpuHistory: [Double] = []
+    private(set) var powerHistory: [Double] = []
+    private(set) var topMemoryProcesses: [TopMemoryProcess] = []
+    private(set) var screenOnHours: [ScreenOnHourBucket] = []
     /// Precomputed 15-minute filled battery buckets so neither SwiftUI `body` nor AppKit `draw(_:)`
     /// sorts & interpolates battery history on every render/hover frame.
-    @Published private(set) var filledBatteryBuckets: [BatteryBucket] = []
+    private(set) var filledBatteryBuckets: [BatteryBucket] = []
 
     private var lastBucketSlotKey: Int = -1
     private var lastBucketSampleCount: Int = -1
     private var lastBucketLatestDate: Date = .distantPast
     private var lastBucketLatestLevel: Double = -1
 
-    func appendPulseHistories(from snap: Snapshot) {
-        let maxPts = 22
-        if let e = snap.cpuEfficiency ?? snap.cpu {
-            eCoreHistory.append(e)
-            if eCoreHistory.count > maxPts { eCoreHistory.removeFirst(eCoreHistory.count - maxPts) }
+    /// Single batched update per monitor tick. When `publishToSwiftUI` is false (Settings window hidden),
+    /// state stays current for the menu bar & popover without waking invisible SwiftUI panes/charts.
+    func applySample(
+        _ snap: Snapshot,
+        appendHistories: Bool,
+        publishToSwiftUI: Bool
+    ) {
+        if publishToSwiftUI {
+            objectWillChange.send()
         }
-        if let p = snap.cpuPerformance ?? snap.cpu {
-            pCoreHistory.append(p)
-            if pCoreHistory.count > maxPts { pCoreHistory.removeFirst(pCoreHistory.count - maxPts) }
-        }
-        if let g = snap.gpu {
-            gpuHistory.append(g)
-            if gpuHistory.count > maxPts { gpuHistory.removeFirst(gpuHistory.count - maxPts) }
-        }
-        if let w = snap.battery?.powerWatts {
-            powerHistory.append(w)
-            if powerHistory.count > maxPts { powerHistory.removeFirst(powerHistory.count - maxPts) }
+        snapshot = snap
+        if appendHistories {
+            let maxPts = 22
+            if let e = snap.cpuEfficiency ?? snap.cpu {
+                eCoreHistory.append(e)
+                if eCoreHistory.count > maxPts { eCoreHistory.removeFirst(eCoreHistory.count - maxPts) }
+            }
+            if let p = snap.cpuPerformance ?? snap.cpu {
+                pCoreHistory.append(p)
+                if pCoreHistory.count > maxPts { pCoreHistory.removeFirst(pCoreHistory.count - maxPts) }
+            }
+            if let g = snap.gpu {
+                gpuHistory.append(g)
+                if gpuHistory.count > maxPts { gpuHistory.removeFirst(gpuHistory.count - maxPts) }
+            }
+            if let w = snap.battery?.powerWatts {
+                powerHistory.append(w)
+                if powerHistory.count > maxPts { powerHistory.removeFirst(powerHistory.count - maxPts) }
+            }
         }
     }
 
-    func refreshFilledBatteryBuckets(from samples: [BatterySample], now: Date, force: Bool = false) {
+    func updateTopMemoryProcesses(_ procs: [TopMemoryProcess], publishToSwiftUI: Bool) {
+        guard procs != topMemoryProcesses else { return }
+        if publishToSwiftUI { objectWillChange.send() }
+        topMemoryProcesses = procs
+    }
+
+    func updateScreenOnHours(_ next: [ScreenOnHourBucket], publishToSwiftUI: Bool) {
+        // Avoid invalidating Swift Charts every 2s over sub-0.5 minute floating-point deltas.
+        guard !Self.areScreenOnBucketsNearlyEqual(screenOnHours, next) else { return }
+        if publishToSwiftUI { objectWillChange.send() }
+        screenOnHours = next
+    }
+
+    private static func areScreenOnBucketsNearlyEqual(_ lhs: [ScreenOnHourBucket], _ rhs: [ScreenOnHourBucket]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.hourStart != b.hourStart || abs(a.minutes - b.minutes) >= 0.5 {
+                return false
+            }
+        }
+        return true
+    }
+
+    func notifyVisibleSync() {
+        objectWillChange.send()
+    }
+
+    func refreshFilledBatteryBuckets(from samples: [BatterySample], now: Date, force: Bool = false, publishToSwiftUI: Bool = true) {
         let slotKey = Int(floor(now.timeIntervalSince1970 / 900.0))
         let latest = samples.last
         let latestDate = latest?.date ?? .distantPast
@@ -58,7 +98,11 @@ final class LiveTelemetryStore: ObservableObject {
         lastBucketSampleCount = samples.count
         lastBucketLatestDate = latestDate
         lastBucketLatestLevel = latestLevel
-        filledBatteryBuckets = BatteryHistory.bucketsFilled(samples, now: now)
+        let next = BatteryHistory.bucketsFilled(samples, now: now)
+        if next != filledBatteryBuckets {
+            if publishToSwiftUI { objectWillChange.send() }
+            filledBatteryBuckets = next
+        }
     }
 }
 
@@ -85,20 +129,47 @@ final class PowerAnalyticsStore: ObservableObject {
     var onEnergyWindowChanged: ((Double) -> Void)?
 }
 
-/// High-frequency (60Hz+ while touching trackpad on Keys tab) Force Touch live telemetry store.
-/// Isolated so touching the trackpad only redraws the trackpad preview widget.
+/// High-frequency (while touching trackpad on Keys tab) Force Touch live telemetry store.
+/// Batched + quantized so touching the trackpad fires at most 1 notification per meaningful change.
 @MainActor
 final class TrackpadTelemetryStore: ObservableObject {
-    @Published var liveFingers: Int = 0
-    @Published var liveStage: Int = 0
-    @Published var livePressure: Double = 0
+    private(set) var liveFingers: Int = 0
+    private(set) var liveStage: Int = 0
+    private(set) var livePressure: Double = 0
+
+    func update(fingers: Int, stage: Int, pressure: Double) {
+        let quantized = (pressure * 50.0).rounded() / 50.0
+        guard fingers != liveFingers || stage != liveStage || abs(quantized - livePressure) >= 0.015 else {
+            return
+        }
+        objectWillChange.send()
+        liveFingers = fingers
+        liveStage = stage
+        livePressure = quantized
+    }
 }
 
 /// Menu bar icon drawer state store.
 @MainActor
 final class DrawerStore: ObservableObject {
-    @Published var icons: [MenuIcon] = []
-    @Published var hiddenIDs: Set<CGWindowID> = []
+    private(set) var icons: [MenuIcon] = []
+    private(set) var hiddenIDs: Set<CGWindowID> = []
     @Published var isBusy: Bool = false
     @Published var statusMessage: String?
+
+    func update(icons newIcons: [MenuIcon], hiddenIDs newHidden: Set<CGWindowID>, isBusy newBusy: Bool) {
+        guard newIcons != icons || newHidden != hiddenIDs || newBusy != isBusy else { return }
+        objectWillChange.send()
+        icons = newIcons
+        hiddenIDs = newHidden
+        isBusy = newBusy
+    }
+}
+
+/// Isolated launcher metadata store so clipboard copies or app index updates never invalidate `MainSettingsView`.
+@MainActor
+final class LauncherSettingsStore: ObservableObject {
+    @Published var indexedAppCount: Int = 0
+    @Published var clipboardHistoryCount: Int = 0
+    @Published var hotkeyConflicts: [String] = []
 }

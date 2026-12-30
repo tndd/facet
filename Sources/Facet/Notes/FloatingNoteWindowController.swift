@@ -19,20 +19,26 @@ final class FloatingNoteWindowController: NSObject, NSWindowDelegate {
 
         // Only resync panels when the set of active floating note IDs actually changes
         cancellable = store.$notes
+            .dropFirst()
             .map { notes in notes.filter { $0.isFloating && !$0.isTrashed }.map(\.id) }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] floatingIDs in
-                self?.syncPanels(with: floatingIDs)
+                self?.syncPanels(with: floatingIDs, activateNew: true)
             }
-        syncPanels(with: store.floatingNotes.map(\.id))
+    }
+
+    /// Restores existing floating sticky notes after `applicationDidFinishLaunching` completes
+    /// without stealing key focus from the user's active app.
+    func start() {
+        syncPanels(with: store.floatingNotes.map(\.id), activateNew: false)
     }
 
     func owns(_ candidate: NSWindow) -> Bool {
         panels.values.contains { $0 === candidate || candidate.sheetParent === $0 }
     }
 
-    private func syncPanels(with orderedFloatingIDs: [UUID]) {
+    private func syncPanels(with orderedFloatingIDs: [UUID], activateNew: Bool) {
         guard !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
@@ -51,7 +57,11 @@ final class FloatingNoteWindowController: NSObject, NSWindowDelegate {
             let offset = CGFloat(panels.count % 8) * 28
             let panel = makePanel(for: id, cascadeOffset: offset)
             panels[id] = panel
-            panel.makeKeyAndOrderFront(nil)
+            if activateNew {
+                panel.makeKeyAndOrderFront(nil)
+            } else {
+                panel.orderFront(nil)
+            }
         }
     }
 
