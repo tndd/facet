@@ -87,10 +87,11 @@ struct VolumeSlider: View {
 struct EQPresetTiles: View {
     let presets: [EQPreset]
     let selectedID: String?
+    var columns = 4
     let onSelect: (EQPreset) -> Void
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
             ForEach(presets) { preset in
                 let selected = preset.id == selectedID
                 Button { onSelect(preset) } label: {
@@ -135,13 +136,16 @@ private struct SoundCardHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// ポップオーバーのサウンド欄。音量のすぐ下にイコライザを置く。
+/// ポップオーバーのサウンド欄。音量とイコライザは別のカードにする。
 struct SoundPopoverCard: View {
+    enum Part { case volume, equalizer }
+    let part: Part
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
     let onHeightChange: (CGFloat) -> Void
-    /// 全体の音量より下（アプリとイコライザ）を開いているか。
+    /// アプリごとの音量を開いているか。
     @AppStorage("facet.sound.detailsExpanded") private var expanded = false
+    @State private var choosingPreset = false
 
     private static let rowHeight: CGFloat = 24
     private static let visibleRows = 4
@@ -155,26 +159,13 @@ struct SoundPopoverCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            masterRow
-            if processing {
-                if expanded {
-                    apps
-                    equalizer
-                }
-            } else if store.permission != .unavailable {
-                Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
-                    state.setSoundEnabled(true)
-                }
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-            }
-            if let message = store.errorMessage {
-                Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+        Group {
+            switch part {
+            case .volume: card { volumeContent }
+            case .equalizer:
+                if processing { card { equalizer } }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { proxy in
             Color.clear.preference(key: SoundCardHeightKey.self, value: proxy.size.height)
@@ -183,7 +174,29 @@ struct SoundPopoverCard: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    /// アプリとイコライザの開閉。全体音量の行の右端に置く。
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 4, content: content)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+    }
+
+    @ViewBuilder private var volumeContent: some View {
+        masterRow
+        if processing {
+            if expanded { apps }
+        } else if store.permission != .unavailable {
+            Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
+                state.setSoundEnabled(true)
+            }
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+        }
+        if let message = store.errorMessage {
+            Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+        }
+    }
+
+    /// アプリごとの音量の開閉。全体音量の行の右端に置く。
     private var expandButton: some View {
         Button { expanded.toggle() } label: {
             Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -193,8 +206,8 @@ struct SoundPopoverCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(expanded ? "アプリとイコライザを閉じる" : "アプリとイコライザを開く")
-        .accessibilityLabel(expanded ? "アプリとイコライザを閉じる" : "アプリとイコライザを開く")
+        .help(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
+        .accessibilityLabel(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
     }
 
     private var masterRow: some View {
@@ -268,23 +281,53 @@ struct SoundPopoverCard: View {
             .frame(width: 34, alignment: .trailing)
     }
 
+    private static let offID = "off"
+
+    private var modeName: String {
+        sound.eqEnabled ? (sound.matchingPreset?.name ?? "カスタム") : "オフ"
+    }
+
+    /// 普段は現在のモードの1行。押すと有効にしてタイルを開き、選ぶと1行に戻る。
     private var equalizer: some View {
         VStack(spacing: 5) {
-            HStack {
-                Text("イコライザ")
-                Spacer()
-                if sound.eqEnabled && sound.matchingPreset == nil {
-                    Text("カスタム").foregroundStyle(.secondary)
+            Button {
+                if !choosingPreset { state.config.sound.eqEnabled = true }
+                choosingPreset.toggle()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "slider.vertical.3").frame(width: 15)
+                    Text("イコライザ")
+                    Spacer()
+                    if sound.eqEnabled {
+                        EQCurve(gains: sound.gains)
+                            .stroke(Color.accentColor, lineWidth: 1.2)
+                            .frame(width: 30, height: 14)
+                    }
+                    Text(modeName)
+                        .foregroundStyle(sound.eqEnabled ? Color.accentColor : Color.secondary)
+                    Image(systemName: choosingPreset ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: Self.chevronWidth)
                 }
-                Toggle("イコライザ", isOn: $state.config.sound.eqEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .labelsHidden()
+                .font(.system(size: 11))
+                .frame(height: Self.rowHeight)
+                .contentShape(Rectangle())
             }
-            .font(.system(size: 11))
-            if sound.eqEnabled {
-                EQPresetTiles(presets: sound.presets, selectedID: sound.matchingPreset?.id) {
-                    state.selectPreset($0)
+            .buttonStyle(.plain)
+            .accessibilityLabel("イコライザ \(modeName)")
+            if choosingPreset {
+                EQPresetTiles(
+                    presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
+                    selectedID: sound.eqEnabled ? sound.matchingPreset?.id : Self.offID,
+                    columns: 3
+                ) { preset in
+                    if preset.id == Self.offID {
+                        state.config.sound.eqEnabled = false
+                    } else {
+                        state.selectPreset(preset)
+                    }
+                    choosingPreset = false
                 }
             }
         }
