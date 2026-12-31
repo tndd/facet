@@ -42,6 +42,82 @@ struct EQCurve: Shape {
     }
 }
 
+/// 細いバーと丸いつまみの音量スライダー。100% を超えた分は色を変える。
+struct VolumeSlider: View {
+    let value: Double
+    var maxValue: Double = 1
+    let label: String
+    let onChange: (Double) -> Void
+
+    private static let knob: CGFloat = 20
+    private static let track: CGFloat = 12
+
+    var body: some View {
+        GeometryReader { proxy in
+            let travel = max(1, proxy.size.width - Self.knob)
+            let offset = travel * CGFloat(max(0, min(1, value / maxValue)))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.14)).frame(height: Self.track)
+                Capsule().fill(value > 1 ? Color.orange : Color.accentColor)
+                    .frame(width: offset + Self.knob / 2 + Self.track / 2, height: Self.track)
+                Circle().fill(Color.white)
+                    .frame(width: Self.knob, height: Self.knob)
+                    .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
+                    .offset(x: offset)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                let ratio = Double((drag.location.x - Self.knob / 2) / travel)
+                onChange(max(0, min(1, ratio)) * maxValue)
+            })
+        }
+        .frame(height: 20)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityValue("\(Int((value * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            let step = direction == .increment ? 0.05 : -0.05
+            onChange(max(0, min(maxValue, value + step)))
+        }
+    }
+}
+
+/// 曲線の形で選ぶプリセットのタイル。
+struct EQPresetTiles: View {
+    let presets: [EQPreset]
+    let selectedID: String?
+    let onSelect: (EQPreset) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+            ForEach(presets) { preset in
+                let selected = preset.id == selectedID
+                Button { onSelect(preset) } label: {
+                    VStack(spacing: 3) {
+                        EQCurve(gains: preset.gains)
+                            .stroke(selected ? Color.accentColor : Color.secondary, lineWidth: 1.4)
+                            .frame(height: 18)
+                        Text(preset.name)
+                            .font(.system(size: 9.5))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 8)
+                        .fill(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
 struct SoundAppIcon: View {
     let bundlePath: String?
 
@@ -64,6 +140,8 @@ struct SoundPopoverCard: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
     let onHeightChange: (CGFloat) -> Void
+    /// 全体の音量より下（アプリとイコライザ）を開いているか。
+    @AppStorage("facet.sound.detailsExpanded") private var expanded = false
 
     private static let rowHeight: CGFloat = 24
     private static let visibleRows = 4
@@ -79,8 +157,11 @@ struct SoundPopoverCard: View {
         VStack(alignment: .leading, spacing: 4) {
             masterRow
             if processing {
-                apps
-                equalizer
+                detailsHeader
+                if expanded {
+                    apps
+                    equalizer
+                }
             } else if store.permission != .unavailable {
                 Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
                     state.setSoundEnabled(true)
@@ -102,6 +183,30 @@ struct SoundPopoverCard: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    private var detailsHeader: some View {
+        Button { expanded.toggle() } label: {
+            HStack(spacing: 6) {
+                Text("詳細").fontWeight(.semibold)
+                Spacer()
+                Text(summary).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 11))
+            .frame(height: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "展開中" : "折りたたみ中")
+    }
+
+    private var summary: String {
+        var parts: [String] = []
+        if !store.apps.isEmpty { parts.append("\(store.apps.count)アプリ") }
+        parts.append(sound.eqEnabled ? (sound.matchingPreset?.name ?? "カスタム") : "EQオフ")
+        return parts.joined(separator: "・")
+    }
+
     private var masterRow: some View {
         HStack(spacing: 7) {
             Button { state.sound.toggleMasterMute() } label: {
@@ -111,8 +216,7 @@ struct SoundPopoverCard: View {
             .accessibilityLabel(store.masterMuted ? "全体の消音を解除" : "全体を消音")
             Text("全体").frame(width: 76, alignment: .leading)
             if let volume = store.masterVolume {
-                Slider(value: Binding(get: { volume }, set: { state.sound.setMasterVolume($0) }), in: 0...1)
-                    .accessibilityLabel("全体の音量")
+                VolumeSlider(value: volume, label: "全体の音量") { state.sound.setMasterVolume($0) }
                 percent(store.masterMuted ? nil : volume)
             } else {
                 Text("この出力先は調整できません").foregroundStyle(.secondary)
@@ -150,17 +254,13 @@ struct SoundPopoverCard: View {
             .help(muted ? "消音を解除" : "消音")
             .accessibilityLabel("\(app.name)を\(muted ? "消音解除" : "消音")")
             Text(app.name).lineLimit(1).frame(width: 76, alignment: .leading)
-            Slider(value: Binding(
-                get: { volume },
-                set: { value in
-                    state.updateAppSound(app.id, name: app.name) {
-                        // 100% の近くは吸い付かせ、加工なしに戻しやすくする。
-                        $0.volume = abs(value - 1) < 0.04 ? 1 : value
-                        $0.muted = false
-                    }
+            VolumeSlider(value: volume, maxValue: AppSoundSetting.maxVolume, label: "\(app.name)の音量") { value in
+                state.updateAppSound(app.id, name: app.name) {
+                    // 100% の近くは吸い付かせ、加工なしに戻しやすくする。
+                    $0.volume = abs(value - 1) < 0.04 ? 1 : value
+                    $0.muted = false
                 }
-            ), in: 0...AppSoundSetting.maxVolume)
-            .accessibilityLabel("\(app.name)の音量")
+            }
             percent(muted ? nil : volume)
         }
         .font(.system(size: 11))
@@ -176,27 +276,23 @@ struct SoundPopoverCard: View {
     }
 
     private var equalizer: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 5) {
             HStack {
                 Text("イコライザ")
                 Spacer()
-                Menu(sound.eqEnabled ? (sound.matchingPreset?.name ?? "カスタム") : "オフ") {
-                    Button("オフ") { state.config.sound.eqEnabled = false }
-                    Divider()
-                    ForEach(sound.presets) { preset in
-                        Button(preset.name) { state.selectPreset(preset) }
-                    }
+                if sound.eqEnabled && sound.matchingPreset == nil {
+                    Text("カスタム").foregroundStyle(.secondary)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                Toggle("イコライザ", isOn: $state.config.sound.eqEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
             }
             .font(.system(size: 11))
             if sound.eqEnabled {
-                EQCurve(gains: sound.gains)
-                    .stroke(Color.accentColor, lineWidth: 1.2)
-                    .background(Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 0.5))
-                    .frame(height: 26)
-                    .accessibilityHidden(true)
+                EQPresetTiles(presets: sound.presets, selectedID: sound.matchingPreset?.id) {
+                    state.selectPreset($0)
+                }
             }
         }
     }

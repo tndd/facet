@@ -60,12 +60,8 @@ struct SoundSettingsPane: View {
     private var equalizerSection: some View {
         Section {
             Toggle("全体のイコライザ", isOn: $state.config.sound.eqEnabled)
-            Picker("プリセット", selection: Binding(
-                get: { sound.matchingPreset?.id ?? "" },
-                set: { id in if let preset = sound.preset(id: id) { state.selectPreset(preset) } }
-            )) {
-                if sound.matchingPreset == nil { Text("カスタム").tag("") }
-                ForEach(sound.presets) { Text($0.name).tag($0.id) }
+            EQPresetTiles(presets: sound.presets, selectedID: sound.matchingPreset?.id) {
+                state.selectPreset($0)
             }
             HStack(spacing: 0) {
                 ForEach(0..<Equalizer.bandCount, id: \.self) { band($0) }
@@ -146,11 +142,10 @@ struct SoundSettingsPane: View {
                 Spacer()
                 Toggle("消音", isOn: Binding(get: { setting.muted }, set: { value in update { $0.muted = value } }))
                     .toggleStyle(.checkbox)
-                Slider(value: Binding(get: { setting.volume }, set: { value in
+                VolumeSlider(value: setting.volume, maxValue: AppSoundSetting.maxVolume, label: "\(name)の音量") { value in
                     update { $0.volume = abs(value - 1) < 0.04 ? 1 : value }
-                }), in: 0...AppSoundSetting.maxVolume)
+                }
                 .frame(width: 140)
-                .accessibilityLabel("\(name)の音量")
                 Text("\(Int((setting.volume * 100).rounded()))%")
                     .monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
             }
