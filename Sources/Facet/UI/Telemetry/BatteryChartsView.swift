@@ -2,6 +2,34 @@ import SwiftUI
 import Charts
 import MonitorCore
 
+/// 過去24時間グラフの時間軸。右端の「現在」は目盛りの右に置くと描画領域からはみ出して
+/// 省略されるため、目盛りの左側に寄せる。
+@AxisContentBuilder
+private func dayTimeAxis(ticks: [Date]) -> some AxisContent {
+    AxisMarks(values: ticks) { _ in
+        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+            .foregroundStyle(Color.primary.opacity(0.08))
+    }
+    AxisMarks(values: Array(ticks.dropLast())) { value in
+        AxisValueLabel(centered: false) {
+            if let dt = value.as(Date.self) {
+                timeAxisText(TelemetryFormatting.hourOnly(dt))
+            }
+        }
+    }
+    AxisMarks(values: Array(ticks.suffix(1))) { _ in
+        AxisValueLabel(anchor: .topTrailing) {
+            timeAxisText("現在")
+        }
+    }
+}
+
+private func timeAxisText(_ text: String) -> some View {
+    Text(text)
+        .font(.system(size: 9).monospacedDigit())
+        .foregroundStyle(.secondary)
+}
+
 /// Self-contained 24h Battery Bar Chart with isolated hover `@State`,
 /// preventing pointer hover from re-evaluating sibling charts, KPIs, or parent forms.
 struct BatteryHistoryChartCard<TrailingHeader: View>: View {
@@ -111,20 +139,7 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
                         }
                     }
                 }
-                .chartXAxis {
-                    AxisMarks(values: xTicks) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.primary.opacity(0.08))
-                        AxisValueLabel(centered: false) {
-                            if let dt = value.as(Date.self) {
-                                let isEnd = abs(dt.timeIntervalSince(endDate)) < 60
-                                Text(isEnd ? "現在" : TelemetryFormatting.hourOnly(dt))
-                                    .font(.system(size: 9).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
+                .chartXAxis { dayTimeAxis(ticks: xTicks) }
                 .chartOverlay { proxy in
                     GeometryReader { geo in
                         Color.clear
@@ -254,20 +269,7 @@ struct ScreenOnChartCard: View {
                     }
                 }
             }
-            .chartXAxis {
-                AxisMarks(values: xTicks) { value in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                        .foregroundStyle(Color.primary.opacity(0.08))
-                    AxisValueLabel(centered: false) {
-                        if let dt = value.as(Date.self) {
-                            let isEnd = abs(dt.timeIntervalSince(endDate)) < 60
-                            Text(isEnd ? "現在" : TelemetryFormatting.hourOnly(dt))
-                                .font(.system(size: 9).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            .chartXAxis { dayTimeAxis(ticks: xTicks) }
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     Color.clear
