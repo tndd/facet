@@ -59,8 +59,10 @@ private struct SoundCardHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// ポップオーバーのサウンド欄。
+/// ポップオーバーのサウンド欄。音量は中ほど、イコライザは一番下に置く。
 struct SoundPopoverCard: View {
+    enum Part { case volume, equalizer }
+    let part: Part
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
     let onHeightChange: (CGFloat) -> Void
@@ -70,33 +72,47 @@ struct SoundPopoverCard: View {
 
     private var sound: SoundConfig { state.config.sound }
 
+    private var processing: Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        return sound.enabled && store.permission == .authorized
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            masterRow
-            if #available(macOS 14.2, *), store.permission != .unavailable {
-                if sound.enabled && store.permission == .authorized {
-                    apps
-                    equalizer
-                } else {
-                    Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
-                        state.setSoundEnabled(true)
-                    }
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            if let message = store.errorMessage {
-                Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+        Group {
+            switch part {
+            case .volume: card { volumeContent }
+            case .equalizer:
+                if processing { card { equalizer } }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { proxy in
             Color.clear.preference(key: SoundCardHeightKey.self, value: proxy.size.height)
         })
         .onPreferenceChange(SoundCardHeightKey.self, perform: onHeightChange)
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 4, content: content)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+    }
+
+    @ViewBuilder private var volumeContent: some View {
+        masterRow
+        if processing {
+            apps
+        } else if store.permission != .unavailable {
+            Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
+                state.setSoundEnabled(true)
+            }
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+        }
+        if let message = store.errorMessage {
+            Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+        }
     }
 
     private var masterRow: some View {
@@ -106,7 +122,7 @@ struct SoundPopoverCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(store.masterMuted ? "全体の消音を解除" : "全体を消音")
-            Text("全体").frame(width: 62, alignment: .leading)
+            Text("全体").frame(width: 76, alignment: .leading)
             if let volume = store.masterVolume {
                 Slider(value: Binding(get: { volume }, set: { state.sound.setMasterVolume($0) }), in: 0...1)
                     .accessibilityLabel("全体の音量")
@@ -146,7 +162,7 @@ struct SoundPopoverCard: View {
             .buttonStyle(.plain)
             .help(muted ? "消音を解除" : "消音")
             .accessibilityLabel("\(app.name)を\(muted ? "消音解除" : "消音")")
-            Text(app.name).lineLimit(1).frame(width: 62, alignment: .leading)
+            Text(app.name).lineLimit(1).frame(width: 76, alignment: .leading)
             Slider(value: Binding(
                 get: { volume },
                 set: { value in

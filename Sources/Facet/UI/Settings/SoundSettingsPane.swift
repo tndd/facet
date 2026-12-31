@@ -14,8 +14,8 @@ struct SoundSettingsPane: View {
         Form {
             if supported {
                 featureSection
-                equalizerSection
                 appSection
+                equalizerSection
             } else {
                 Section {
                     Text("アプリ別の音量とイコライザには macOS 14.2 以降が必要です。")
