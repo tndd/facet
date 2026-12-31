@@ -1,12 +1,13 @@
 #if DEBUG
 import AppKit
 import FacetCore
+import ServiceManagement
 
 /// 本番の設定・履歴を使わず、アプリ層の非同期処理を実際のファイルで検証する。
 @MainActor
 func runRegressionTests() throws {
     let suites: [(String, @MainActor (URL) throws -> Void)] = [
-        ("input", { _ in testInput(); testKeyMapping(); testKeyMappingNeedsTap(); testLoginLaunch(); testMouseMonitor() }),
+        ("input", { _ in testInput(); testKeyMapping(); testKeyMappingNeedsTap(); testLoginLaunch(); testLoginItemIssue(); testMouseMonitor() }),
         ("clipboard", testClipboard),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
@@ -104,6 +105,18 @@ private func testLoginLaunch() {
     }
     precondition(AppDelegate.isLoginItemLaunch(launchEvent(Int(keyAELaunchedAsLogInItem))))
     precondition(!AppDelegate.isLoginItemLaunch(launchEvent(nil)) && !AppDelegate.isLoginItemLaunch(nil))
+}
+
+@MainActor
+private func testLoginItemIssue() {
+    let failure = CocoaError(.featureUnsupported)
+    precondition(LaunchAtLoginIssue(enabling: true, status: .enabled, error: nil) == nil)
+    precondition(LaunchAtLoginIssue(enabling: false, status: .notRegistered, error: nil) == nil)
+    let approval = LaunchAtLoginIssue(enabling: true, status: .requiresApproval, error: failure)
+    precondition(approval?.needsApproval == true && approval?.isResolved(by: .enabled) == true)
+    let failed = LaunchAtLoginIssue(enabling: true, status: .notRegistered, error: failure)
+    precondition(failed?.needsApproval == false && failed?.message.contains(failure.localizedDescription) == true)
+    precondition(LaunchAtLoginIssue(enabling: false, status: .enabled, error: failure) != nil)
 }
 
 /// 接続台数は環境で変わるため、開始・停止・再開で結果が変わらないことだけを確認する。

@@ -42,6 +42,8 @@ final class AppState: ObservableObject {
 
     @Published var capturingRuleID: UUID?
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    /// ログイン時起動の登録・解除がうまくいかなかった理由。
+    @Published var launchAtLoginIssue: LaunchAtLoginIssue?
 
     /// Environment holding staging flag, isolated UserDefaults suite, and storage paths.
     let environment: AppEnvironment
@@ -340,6 +342,7 @@ final class AppState: ObservableObject {
     func refreshPermissionsAndEngines() {
         let trusted = AXIsProcessTrusted()
         antiSleep.refreshHelperAvailability(force: false)
+        refreshLaunchAtLogin()
         applyAccessibilityTrust(trusted)
     }
 
@@ -511,15 +514,26 @@ final class AppState: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
+        var failure: Error?
         do {
             if enabled {
                 try SMAppService.mainApp.register()
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
         } catch {
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            failure = error
+            NSLog("ログイン時起動の%@に失敗: %@", enabled ? "登録" : "解除", String(describing: error))
         }
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        launchAtLoginIssue = LaunchAtLoginIssue(enabling: enabled, status: status, error: failure)
+    }
+
+    /// システム設定側で許可・無効化された場合に表示を合わせる。
+    func refreshLaunchAtLogin() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        if launchAtLoginIssue?.isResolved(by: status) == true { launchAtLoginIssue = nil }
     }
 }

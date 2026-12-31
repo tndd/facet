@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import FacetCore
+import ServiceManagement
 
 struct OverviewSettingsPane: View {
     @ObservedObject var state: AppState
@@ -160,6 +161,18 @@ struct OverviewSettingsPane: View {
                     set: { state.setLaunchAtLogin($0) }
                 ))
                 .disabled(state.isStaging)
+
+                if let issue = state.launchAtLoginIssue {
+                    InlineAlertCard(
+                        icon: "exclamationmark.triangle.fill",
+                        tint: .orange,
+                        title: issue.needsApproval ? "ログイン項目の許可が必要です" : "ログイン時起動を変更できません",
+                        message: issue.message,
+                        buttonTitle: "ログイン項目を開く…"
+                    ) {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                }
 
                 HStack(spacing: 12) {
                     StatusPill(
