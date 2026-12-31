@@ -72,7 +72,7 @@ struct NotesSettingsPane: View {
                         .font(.system(size: 11))
                     }
 
-                    stepAdjuster(
+                    SettingsStepAdjuster(
                         valueLabel: "\(uiScalePercent)%",
                         canDecrement: uiScalePercent > Int((NotesConfig.minDetailUIScale * 100).rounded()),
                         canIncrement: uiScalePercent < Int((NotesConfig.maxDetailUIScale * 100).rounded()),
@@ -113,7 +113,7 @@ struct NotesSettingsPane: View {
                         .font(.system(size: 11))
                     }
 
-                    stepAdjuster(
+                    SettingsStepAdjuster(
                         valueLabel: "\(bodyFontPxInt) px",
                         canDecrement: bodyFontPxInt > Int(NotesConfig.minBodyFontSizePx),
                         canIncrement: bodyFontPxInt < Int(NotesConfig.maxBodyFontSizePx),
@@ -290,59 +290,6 @@ struct NotesSettingsPane: View {
             }
             Button("キャンセル", role: .cancel) {}
         }
-    }
-
-    private func stepAdjuster(
-        valueLabel: String,
-        canDecrement: Bool,
-        canIncrement: Bool,
-        decrementHelp: String,
-        incrementHelp: String,
-        onDecrement: @escaping () -> Void,
-        onIncrement: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 0) {
-            Button(action: onDecrement) {
-                Image(systemName: "minus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canDecrement)
-            .foregroundStyle(canDecrement ? .primary : .tertiary)
-            .help(decrementHelp)
-
-            Divider()
-                .frame(height: 14)
-                .opacity(0.45)
-
-            Text(valueLabel)
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(.primary)
-                .frame(minWidth: 52)
-                .padding(.horizontal, 6)
-
-            Divider()
-                .frame(height: 14)
-                .opacity(0.45)
-
-            Button(action: onIncrement) {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canIncrement)
-            .foregroundStyle(canIncrement ? .primary : .tertiary)
-            .help(incrementHelp)
-        }
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
-        )
     }
 
     private func quickNotePrefixChip(_ prefix: String) -> some View {

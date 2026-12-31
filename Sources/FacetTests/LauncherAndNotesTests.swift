@@ -237,6 +237,9 @@ func runLauncherAndNotesTests() throws {
         }
         check(decodedLegacy.launcher.maxVisibleResults == 5, "Default maxVisibleResults is 5")
         check(abs(decodedLegacy.launcher.uiScale - 1.0) < 0.001, "Default uiScale is 1.0 (100%)")
+        check(LauncherConfig.steppedScale(from: 1.0, deltaPercent: 5, in: LauncherConfig.uiScaleRange) == 1.05, "steppedScale moves by 5%")
+        check(LauncherConfig.steppedScale(from: 1.4, deltaPercent: 5, in: LauncherConfig.uiScaleRange) == 1.4, "steppedScale stops at the upper bound")
+        check(LauncherConfig.steppedScale(from: 0.7, deltaPercent: -5, in: LauncherConfig.widthScaleRange) == 0.7, "steppedScale stops at the lower bound")
         check(decodedLegacy.launcher.forceAsciiInputSource == true, "Default forceAsciiInputSource is true")
         check(decodedLegacy.launcher.autoPasteClipboard == false, "Default autoPasteClipboard is false (copy-only)")
         check(abs(decodedLegacy.launcher.backdropOpacity - 0.45) < 0.001, "Default backdropOpacity is 0.45")
