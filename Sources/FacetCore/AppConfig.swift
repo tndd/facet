@@ -128,6 +128,15 @@ public struct WindowControlConfig: Codable, Equatable, Sendable {
     public var resizeModifier: ModifierKey = .option
     public var excludedBundleIDs: [String] = []
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        moveEnabled = c.value(.moveEnabled, true)
+        moveModifier = c.value(.moveModifier, .control)
+        resizeEnabled = c.value(.resizeEnabled, true)
+        resizeModifier = c.value(.resizeModifier, .option)
+        excludedBundleIDs = c.value(.excludedBundleIDs, [])
+    }
 }
 
 public struct EikanaConfig: Codable, Equatable, Sendable {
@@ -136,6 +145,14 @@ public struct EikanaConfig: Codable, Equatable, Sendable {
     public var swapLeftRight: Bool = false
     public var excludedBundleIDs: [String] = []
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        enabled = c.value(.enabled, true)
+        maxTapDurationMs = c.value(.maxTapDurationMs, 400)
+        swapLeftRight = c.value(.swapLeftRight, false)
+        excludedBundleIDs = c.value(.excludedBundleIDs, [])
+    }
 }
 
 public struct ScrollConfig: Codable, Equatable, Sendable {
@@ -153,16 +170,16 @@ public struct ScrollConfig: Codable, Equatable, Sendable {
     public init() {}
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        reverseMouseVertical = try c.decodeIfPresent(Bool.self, forKey: .reverseMouseVertical) ?? true
-        reverseMouseHorizontal = try c.decodeIfPresent(Bool.self, forKey: .reverseMouseHorizontal) ?? false
-        scrollUnitMode = try c.decodeIfPresent(ScrollUnitMode.self, forKey: .scrollUnitMode) ?? .byLines
-        scrollLines = try c.decodeIfPresent(Double.self, forKey: .scrollLines) ?? 3.0
-        scrollPixels = try c.decodeIfPresent(Double.self, forKey: .scrollPixels) ?? 36.0
-        mouseScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .mouseScrollSpeed) ?? 1.5
-        horizontalSpaceSwitchEnabled = try c.decodeIfPresent(Bool.self, forKey: .horizontalSpaceSwitchEnabled) ?? true
-        horizontalSpaceInvert = try c.decodeIfPresent(Bool.self, forKey: .horizontalSpaceInvert) ?? false
-        horizontalSpaceCooldownMs = try c.decodeIfPresent(Int.self, forKey: .horizontalSpaceCooldownMs) ?? 280
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        reverseMouseVertical = c.value(.reverseMouseVertical, true)
+        reverseMouseHorizontal = c.value(.reverseMouseHorizontal, false)
+        scrollUnitMode = c.value(.scrollUnitMode, .byLines)
+        scrollLines = c.value(.scrollLines, 3.0)
+        scrollPixels = c.value(.scrollPixels, 36.0)
+        mouseScrollSpeed = c.value(.mouseScrollSpeed, 1.5)
+        horizontalSpaceSwitchEnabled = c.value(.horizontalSpaceSwitchEnabled, true)
+        horizontalSpaceInvert = c.value(.horizontalSpaceInvert, false)
+        horizontalSpaceCooldownMs = c.value(.horizontalSpaceCooldownMs, 280)
     }
 }
 
@@ -179,15 +196,15 @@ public struct ForceTouchConfig: Codable, Equatable, Sendable {
     public init() {}
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        fingerCount = try c.decodeIfPresent(Int.self, forKey: .fingerCount) ?? 3
-        requiredStage = try c.decodeIfPresent(Int.self, forKey: .requiredStage) ?? 2
-        let rawThreshold = try c.decodeIfPresent(Double.self, forKey: .pressureThreshold) ?? 0.0
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        enabled = c.value(.enabled, true)
+        fingerCount = c.value(.fingerCount, 3)
+        requiredStage = c.value(.requiredStage, 2)
+        let rawThreshold = c.value(.pressureThreshold, 0.0)
         // Migrate old >0.20 thresholds down cleanly so Stage 2 click triggers reliably right away
         pressureThreshold = rawThreshold > 0.85 ? 0.0 : max(0.0, rawThreshold)
-        cooldownMs = try c.decodeIfPresent(Int.self, forKey: .cooldownMs) ?? 1200
-        action = try c.decodeIfPresent(CuratedAction.self, forKey: .action) ?? .startScreenSaver
+        cooldownMs = c.value(.cooldownMs, 1200)
+        action = c.value(.action, .startScreenSaver)
     }
 }
 
@@ -247,26 +264,26 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     public init() {}
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        hotkey = try c.decodeIfPresent(LauncherHotkey.self, forKey: .hotkey) ?? .optionSpace
-        maxVisibleResults = max(3, min(12, try c.decodeIfPresent(Int.self, forKey: .maxVisibleResults) ?? 5))
-        let rawScale = try c.decodeIfPresent(Double.self, forKey: .uiScale) ?? 1.0
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        enabled = c.value(.enabled, true)
+        hotkey = c.value(.hotkey, .optionSpace)
+        maxVisibleResults = max(3, min(12, c.value(.maxVisibleResults, 5)))
+        let rawScale = c.value(.uiScale, 1.0)
         uiScale = max(0.75, min(1.4, rawScale))
-        let rawWidth = try c.decodeIfPresent(Double.self, forKey: .widthScale) ?? 1.0
+        let rawWidth = c.value(.widthScale, 1.0)
         widthScale = max(0.7, min(1.5, rawWidth))
-        let rawBackdrop = try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? 0.45
+        let rawBackdrop = c.value(.backdropOpacity, 0.45)
         backdropOpacity = max(0.0, min(0.85, rawBackdrop))
-        let rawTermW = try c.decodeIfPresent(Double.self, forKey: .terminalWidth) ?? 820
+        let rawTermW = c.value(.terminalWidth, 820.0)
         terminalWidth = max(540, min(1440, rawTermW))
-        let rawTermH = try c.decodeIfPresent(Double.self, forKey: .terminalHeight) ?? 520
+        let rawTermH = c.value(.terminalHeight, 520.0)
         terminalHeight = max(320, min(960, rawTermH))
-        forceAsciiInputSource = try c.decodeIfPresent(Bool.self, forKey: .forceAsciiInputSource) ?? true
-        clipboardEnabled = try c.decodeIfPresent(Bool.self, forKey: .clipboardEnabled) ?? true
-        clipboardHotkey = try c.decodeIfPresent(ClipboardHotkey.self, forKey: .clipboardHotkey) ?? .optionShiftV
-        clipboardMaxItems = max(10, min(200, try c.decodeIfPresent(Int.self, forKey: .clipboardMaxItems) ?? 50))
-        autoPasteClipboard = try c.decodeIfPresent(Bool.self, forKey: .autoPasteClipboard) ?? false
-        includeSystemSettings = try c.decodeIfPresent(Bool.self, forKey: .includeSystemSettings) ?? true
+        forceAsciiInputSource = c.value(.forceAsciiInputSource, true)
+        clipboardEnabled = c.value(.clipboardEnabled, true)
+        clipboardHotkey = c.value(.clipboardHotkey, .optionShiftV)
+        clipboardMaxItems = max(10, min(200, c.value(.clipboardMaxItems, 50)))
+        autoPasteClipboard = c.value(.autoPasteClipboard, false)
+        includeSystemSettings = c.value(.includeSystemSettings, true)
     }
 }
 
@@ -338,20 +355,20 @@ public struct NotesConfig: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawScale = try c.decodeIfPresent(Double.self, forKey: .detailUIScale) ?? Self.defaultDetailUIScale
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        let rawScale = c.value(.detailUIScale, Self.defaultDetailUIScale)
         detailUIScale = Self.clampDetailUIScale(rawScale)
 
-        if let rawPx = try c.decodeIfPresent(Double.self, forKey: .bodyFontSizePx) {
+        if let rawPx: Double = c.value(.bodyFontSizePx, nil) {
             bodyFontSizePx = Self.clampBodyFontSizePx(rawPx)
-        } else if let legacyFontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) {
+        } else if let legacyFontScale: Double = c.value(.fontScale, nil) {
             let clampedLegacy = max(0.75, min(1.4, legacyFontScale))
             bodyFontSizePx = Self.clampBodyFontSizePx((Self.defaultBodyFontSizePx * clampedLegacy).rounded())
         } else {
             bodyFontSizePx = Self.defaultBodyFontSizePx
         }
 
-        if let decodedPrefixes = try c.decodeIfPresent([String].self, forKey: .quickNotePrefixes) {
+        if let decodedPrefixes: [String] = c.value(.quickNotePrefixes, nil) {
             quickNotePrefixes = Self.sanitizeQuickNotePrefixes(decodedPrefixes)
         } else {
             quickNotePrefixes = Self.defaultQuickNotePrefixes
@@ -437,17 +454,17 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public init() {}
 
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        menuBarMode = try c.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode) ?? .singleIcon
-        remapTopRowWithoutFn = try c.decodeIfPresent(Bool.self, forKey: .remapTopRowWithoutFn) ?? true
-        antiSleepOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .antiSleepOnLaunch) ?? false
-        windowControl = try c.decodeIfPresent(WindowControlConfig.self, forKey: .windowControl) ?? WindowControlConfig()
-        eikana = try c.decodeIfPresent(EikanaConfig.self, forKey: .eikana) ?? EikanaConfig()
-        scroll = try c.decodeIfPresent(ScrollConfig.self, forKey: .scroll) ?? ScrollConfig()
-        forceTouch = try c.decodeIfPresent(ForceTouchConfig.self, forKey: .forceTouch) ?? ForceTouchConfig()
-        keyBindings = try c.decodeIfPresent([KeyBindingRule].self, forKey: .keyBindings) ?? AppConfig.defaultKeyBindings()
-        launcher = try c.decodeIfPresent(LauncherConfig.self, forKey: .launcher) ?? LauncherConfig()
-        notes = try c.decodeIfPresent(NotesConfig.self, forKey: .notes) ?? NotesConfig()
+        let c = try LenientContainer(decoder, keyedBy: CodingKeys.self)
+        menuBarMode = c.value(.menuBarMode, .singleIcon)
+        remapTopRowWithoutFn = c.value(.remapTopRowWithoutFn, true)
+        antiSleepOnLaunch = c.value(.antiSleepOnLaunch, false)
+        windowControl = c.value(.windowControl, WindowControlConfig())
+        eikana = c.value(.eikana, EikanaConfig())
+        scroll = c.value(.scroll, ScrollConfig())
+        forceTouch = c.value(.forceTouch, ForceTouchConfig())
+        keyBindings = c.array(.keyBindings, AppConfig.defaultKeyBindings())
+        launcher = c.value(.launcher, LauncherConfig())
+        notes = c.value(.notes, NotesConfig())
     }
 
     public static func defaultKeyBindings() -> [KeyBindingRule] {
@@ -489,13 +506,34 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
 public enum ConfigStore {
     private static let key = "facet.appConfig.v1"
-    private static let corruptBackupKey = "facet.appConfig.v1.corruptBackup"
+    public static let corruptBackupKey = "facet.appConfig.v1.corruptBackup"
+    private static let recoveryKey = "facet.appConfig.v1.recovery"
+
+    /// 読み込みで初期値に戻した項目。利用者が確認するまで残す。空文字列は設定全体を表す。
+    public static func recoveredItems(in defaults: UserDefaults) -> [String] {
+        defaults.stringArray(forKey: recoveryKey) ?? []
+    }
+
+    public static func acknowledgeRecovery(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: recoveryKey)
+    }
 
     public static func load(from defaults: UserDefaults = .standard, recoverOnFailure: Bool = true) -> AppConfig {
         guard defaults.object(forKey: key) != nil else { return AppConfig() }
         do {
             guard let data = defaults.data(forKey: key) else { throw CocoaError(.fileReadCorruptFile) }
-            return try JSONDecoder().decode(AppConfig.self, from: data)
+            let issues = ConfigDecodingIssues()
+            let decoder = JSONDecoder()
+            decoder.userInfo[.configIssues] = issues
+            let config = try decoder.decode(AppConfig.self, from: data)
+            if !issues.paths.isEmpty && recoverOnFailure {
+                // 次の保存で失われる部分が出るため、原本を残してから読み取れた内容を書き戻す。
+                defaults.set(data, forKey: corruptBackupKey)
+                defaults.set(issues.paths, forKey: recoveryKey)
+                save(config, to: defaults)
+                NSLog("設定の一部を読み込めません: %@", issues.paths.joined(separator: ", "))
+            }
+            return config
         } catch {
             if recoverOnFailure {
                 // Preserve the undecodable payload in a backup key once so future saves are not permanently locked out.
@@ -503,6 +541,7 @@ public enum ConfigStore {
                     defaults.set(raw, forKey: corruptBackupKey)
                 }
                 defaults.removeObject(forKey: key)
+                defaults.set([""], forKey: recoveryKey)
                 NSLog("設定を読み込めません。既存データをバックアップへ退避しました")
             }
             return AppConfig()
