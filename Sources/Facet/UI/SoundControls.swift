@@ -59,10 +59,8 @@ private struct SoundCardHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// ポップオーバーのサウンド欄。音量は中ほど、イコライザは一番下に置く。
+/// ポップオーバーのサウンド欄。音量のすぐ下にイコライザを置く。
 struct SoundPopoverCard: View {
-    enum Part { case volume, equalizer }
-    let part: Part
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
     let onHeightChange: (CGFloat) -> Void
@@ -78,41 +76,30 @@ struct SoundPopoverCard: View {
     }
 
     var body: some View {
-        Group {
-            switch part {
-            case .volume: card { volumeContent }
-            case .equalizer:
-                if processing { card { equalizer } }
+        VStack(alignment: .leading, spacing: 4) {
+            masterRow
+            if processing {
+                apps
+                equalizer
+            } else if store.permission != .unavailable {
+                Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
+                    state.setSoundEnabled(true)
+                }
+                .controlSize(.small)
+                .frame(maxWidth: .infinity)
+            }
+            if let message = store.errorMessage {
+                Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { proxy in
             Color.clear.preference(key: SoundCardHeightKey.self, value: proxy.size.height)
         })
         .onPreferenceChange(SoundCardHeightKey.self, perform: onHeightChange)
         .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    private func card(@ViewBuilder _ content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 4, content: content)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-    }
-
-    @ViewBuilder private var volumeContent: some View {
-        masterRow
-        if processing {
-            apps
-        } else if store.permission != .unavailable {
-            Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
-                state.setSoundEnabled(true)
-            }
-            .controlSize(.small)
-            .frame(maxWidth: .infinity)
-        }
-        if let message = store.errorMessage {
-            Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
-        }
     }
 
     private var masterRow: some View {

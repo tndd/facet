@@ -446,22 +446,16 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
 }
 
 /// Control Center–styled compact click popover:
-/// Compact horizontal bars + sound card + Battery card (Remaining Time / Drain Slope + 24h Battery) with capsule toggles on top and the equalizer at the bottom.
+/// Compact horizontal bars + sound card + Battery card (Remaining Time / Drain Slope + 24h Battery) with capsule toggles on top.
 final class DashboardPopoverView: FlippedNSView {
     static let width: CGFloat = 282
     private var soundHeight: CGFloat = 40
-    private var equalizerHeight: CGFloat = 0
     /// 高さはサウンド欄の内容（アプリの数など）で変わる。
-    var size: NSSize {
-        let equalizer = equalizerHeight > 0 ? equalizerHeight + 8 : 0
-        return NSSize(width: Self.width, height: 337 + soundHeight + equalizer)
-    }
+    var size: NSSize { NSSize(width: Self.width, height: 337 + soundHeight) }
     var onSizeChange: (() -> Void)?
 
     private let soundSurface = CardSurfaceView()
     private var soundHost: NSView?
-    private let equalizerSurface = CardSurfaceView()
-    private var equalizerHost: NSView?
 
     private let effect = NSVisualEffectView()
     private let titleLabel = NSTextField(labelWithString: "Facet")
@@ -506,8 +500,6 @@ final class DashboardPopoverView: FlippedNSView {
         addSubview(metricsSurface)
 
         addSubview(soundSurface)
-        equalizerSurface.isHidden = true
-        addSubview(equalizerSurface)
 
         chartSurface.isClickable = true
         chartSurface.onClick = { [weak self] in (self?.onOpenBattery ?? self?.onOpenPerformance)?() }
@@ -545,9 +537,6 @@ final class DashboardPopoverView: FlippedNSView {
 
         chartSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8, width: bounds.width - 20, height: 150)
         dualChart.frame = chartSurface.bounds
-
-        equalizerSurface.frame = NSRect(x: 10, y: chartSurface.frame.maxY + 8, width: bounds.width - 20, height: equalizerHeight)
-        equalizerHost?.frame = equalizerSurface.bounds
     }
 
     func update(
@@ -658,33 +647,20 @@ final class DashboardPopoverView: FlippedNSView {
     }
 
     func installSoundCard(state: AppState) {
-        func host(_ part: SoundPopoverCard.Part, in surface: NSView) -> NSView {
-            let card = SoundPopoverCard(part: part, state: state, store: state.soundStore) { [weak self] height in
-                DispatchQueue.main.async { self?.setHeight(height, of: part) }
-            }
-            let host = NSHostingView(rootView: card)
-            host.sizingOptions = []
-            // 中身が現れるまで高さ 0 だと描画されないため、仮の大きさを与える。
-            host.frame = NSRect(x: 0, y: 0, width: Self.width - 20, height: 40)
-            surface.addSubview(host)
-            return host
+        let card = SoundPopoverCard(state: state, store: state.soundStore) { [weak self] height in
+            DispatchQueue.main.async { self?.setSoundHeight(height) }
         }
-        soundHost = host(.volume, in: soundSurface)
-        equalizerHost = host(.equalizer, in: equalizerSurface)
+        let host = NSHostingView(rootView: card)
+        host.sizingOptions = []
+        soundSurface.addSubview(host)
+        soundHost = host
         needsLayout = true
     }
 
-    private func setHeight(_ height: CGFloat, of part: SoundPopoverCard.Part) {
+    private func setSoundHeight(_ height: CGFloat) {
         let height = ceil(height)
-        switch part {
-        case .volume:
-            guard height > 0, height != soundHeight else { return }
-            soundHeight = height
-        case .equalizer:
-            guard height != equalizerHeight else { return }
-            equalizerHeight = height
-            equalizerSurface.isHidden = height == 0
-        }
+        guard height > 0, height != soundHeight else { return }
+        soundHeight = height
         setFrameSize(size)
         needsLayout = true
         onSizeChange?()
