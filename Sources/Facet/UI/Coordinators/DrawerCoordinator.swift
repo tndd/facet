@@ -38,15 +38,15 @@ final class DrawerCoordinator {
                 do { try await Task.sleep(nanoseconds: delayNanoseconds) } catch { return }
             }
             guard let self, self.canReconcile() else { return }
-            let blocked = self.checkConflicts()
             let needsReconcile = self.engine.hasStoredOrSavedItems
             let needsUIList = self.needsList()
+            // 収納もしておらず一覧も見えていなければ、競合を調べても使い道がない。
+            guard needsReconcile || needsUIList else { return }
+            let blocked = self.checkConflicts()
             if needsReconcile && !blocked {
                 try? await self.engine.reconcile()
             }
-            if needsUIList || needsReconcile {
-                self.refreshList()
-            }
+            self.refreshList()
         }
     }
 

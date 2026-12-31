@@ -27,6 +27,8 @@ final class AppState: ObservableObject {
                 monitoring.refreshHeavyDashboardData(forcePowerlog: false)
             } else if selectedTab == .menuBar && isSettingsWindowVisible {
                 refreshDrawerList()
+            } else if selectedTab == .dashboard && isSettingsWindowVisible {
+                refreshConflicts()
             }
         }
     }
