@@ -40,12 +40,26 @@ func runLauncherAndNotesTests() throws {
         try fm.removeItem(at: history)
         ranking.flush()
         check(!ranking.persistenceFailed && fm.fileExists(atPath: history.path), "失敗後に履歴を再保存")
+        // 破損した履歴は原本を退避し、記録を再開する。
+        func backups(of url: URL) -> [URL] {
+            let names = (try? fm.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
+            return names.filter { $0.hasPrefix(url.lastPathComponent + ".corrupt-") }
+                .map { url.deletingLastPathComponent().appendingPathComponent($0) }
+        }
         try Data("invalid".utf8).write(to: history)
         let broken = FrecencyStore(url: history)
         broken.recordUse(id: "file:another")
         broken.flush()
-        let protected = try Data(contentsOf: history)
-        check(broken.persistenceFailed && protected == Data("invalid".utf8), "破損した履歴を保護")
+        check(!broken.persistenceFailed && backups(of: history).count == 1
+              && (try? Data(contentsOf: backups(of: history)[0])) == Data("invalid".utf8), "起動履歴の原本を退避")
+        check(FrecencyStore(url: history).knownFilePaths().map(\.path) == ["another"], "退避後の記録を保存")
+
+        let clips = root.appendingPathComponent("clips")
+        try Data("secret".utf8).write(to: clips)
+        let clipboard = ClipboardHistoryStore(maxItems: 10, url: clips)
+        check(!clipboard.persistenceFailed && backups(of: clips).count == 1, "クリップボード履歴の原本を退避")
+        clipboard.clear()
+        check(backups(of: clips).isEmpty, "履歴の消去で退避ファイルも消す")
         let found = LauncherAppDiscovery.applications(in: [apps.path, system.path])
         check(found.map(\.lastPathComponent).sorted() == ["Example.APP", "Safari.app"], "リンクと実体を重複させず、サブフォルダのアプリも検索する")
         check(LauncherAppDiscovery.roots.contains("/System/Cryptexes/App/System/Applications"), "Cryptex 内のシステムアプリを検索対象に含める")

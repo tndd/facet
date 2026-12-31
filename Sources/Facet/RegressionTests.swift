@@ -6,10 +6,12 @@ import FacetCore
 @MainActor
 func runRegressionTests() throws {
     let suites: [(String, @MainActor (URL) throws -> Void)] = [
-        ("input", { _ in testInput() }),
+        ("input", { _ in testInput(); testKeyMapping() }),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
-        ("notes", testNotes)
+        ("notes", testNotes),
+        ("board", testNotesBoard),
+        ("drawer", testDrawer)
     ]
     let selected = Set(CommandLine.arguments.dropFirst(2))
     guard selected.isSubset(of: suites.map(\.0)) else {
@@ -33,6 +35,34 @@ private func testInput() {
     for symbol in ["+", "=", "＋", "＝"] { precondition(BoardZoom.step(symbol) == 5) }
     for symbol in ["-", "−", "－"] { precondition(BoardZoom.step(symbol) == -5) }
     precondition(BoardZoom.step("f") == nil && BoardZoom.percent(1.15) == 115)
+}
+
+/// `hidutil` を実行せず、適用が失敗した後でも終了時に割当を解除することを確認する。
+@MainActor
+private func testKeyMapping() {
+    final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        var succeeds = true
+        func set(_ json: String) -> Bool { lock.withLock { list.append(json); return succeeds } }
+        var all: [String] { lock.withLock { list } }
+    }
+    let calls = Calls()
+    let mapper = FunctionKeyMapper(setMapping: { json, _ in calls.set(json) })
+    var config = AppConfig()
+    mapper.apply(config: config)
+    spin { calls.all.count == 1 && !mapper.hardwareHandledKeyCodes.isEmpty }
+    calls.succeeds = false
+    mapper.apply(config: config, force: true)
+    spin { calls.all.count == 2 && mapper.hardwareHandledKeyCodes.isEmpty }
+    calls.succeeds = true
+    mapper.resetSync()
+    precondition(calls.all.count == 3 && calls.all.last == "{\"UserKeyMapping\":[]}", "失敗後も割当を解除する")
+    // 解除できた後は、何も割り当てない設定で OS の割当を上書きしない。
+    config.remapTopRowWithoutFn = false
+    mapper.apply(config: config)
+    mapper.resetSync()
+    precondition(calls.all.count == 3)
 }
 
 @MainActor
@@ -93,6 +123,15 @@ private func testLauncher(root: URL) throws {
     try Data().write(to: file)
     vm.validate([candidate(file)])
     waitFor { vm.results.first?.filePath == file.path }
+    // 検索語を変えたら、前の語で動かした選択位置を引き継がない。
+    vm.selectedIndex = 3
+    vm.query = "a"
+    precondition(vm.selectedIndex == 0)
+    vm.query = ""
+    // 古い表示で待ちを抜けないよう空にし、監視が張り直されてから移動する。
+    vm.results = []
+    vm.validate([candidate(file)])
+    waitFor { vm.results.first?.filePath == file.path }
     try fm.moveItem(at: file, to: moved)
     waitFor { vm.results.isEmpty }
     vm.validate([candidate(moved)])
@@ -125,6 +164,156 @@ private func testLauncher(root: URL) throws {
     vm.cleanupOnClose()
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     precondition(!executed && vm.results.isEmpty)
+}
+
+/// 実行ループを回しながら条件の成立を待つ。非同期テストの完了待ちにも使う。
+@MainActor
+private func spin(until predicate: () -> Bool, file: StaticString = #fileID, line: UInt = #line) {
+    let deadline = Date().addingTimeInterval(5)
+    while !predicate() && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    precondition(predicate(), "条件の成立を待機中にタイムアウト", file: file, line: line)
+}
+
+@MainActor
+private func testNotesBoard(root: URL) throws {
+    _ = NSApplication.shared
+    let store = NoteStore(fileURL: root.appendingPathComponent("notes.json"))
+    let active = store.createNote(title: "active", color: .yellow, labels: ["Work"])
+    let archived = store.createNote(title: "archived", color: .yellow, labels: ["work"])
+    let trashed = store.createNote(title: "trashed", color: .yellow, labels: ["work"])
+    store.toggleArchive(id: archived.id)
+    store.moveToTrash(id: trashed.id)
+    store.dismissUndoToast()
+
+    // サイドバーの件数はアーカイブを含み、ゴミ箱を含まない。絞り込み結果もこれに一致する。
+    precondition(store.activeNotesCount == 1 && store.archivedCount == 1 && store.trashedCount == 1)
+    precondition(store.noteCount(forLabel: "WORK") == 2 && store.noteCount(forColor: .yellow) == 2)
+    func ids(_ scope: NotesBoardScope, search: String = "") -> Set<UUID> {
+        let result = store.partitionedNotes(scope: scope, searchText: search)
+        return Set((result.pinned + result.others + result.archived).map(\.id))
+    }
+    precondition(ids(.label("work")) == [active.id, archived.id])
+    precondition(ids(.notes) == [active.id] && ids(.trash) == [trashed.id])
+    precondition(ids(.notes, search: "trashed").isEmpty)
+
+    let defaults = UserDefaults(suiteName: "dev.tndd.Facet.regression")!
+    defer { defaults.removePersistentDomain(forName: "dev.tndd.Facet.regression") }
+    let controller = NotesBoardWindowController(store: store, defaults: defaults,
+        frameAutosaveName: "FacetRegressionBoard", onScaleChange: { _ in })
+    let bus = controller.commandBus
+    var closeRequests = 0
+    func escape(_ window: NSWindow) {
+        window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)
+    }
+    // 画面には出さず、SwiftUI の `onAppear` が走るまでレイアウトだけ行う。
+    func open() -> NSWindow {
+        let window = controller.prepareWindow()
+        window.contentView?.layoutSubtreeIfNeeded()
+        spin { bus.onEscape != nil }
+        bus.onCloseWindow = { closeRequests += 1 }
+        return window
+    }
+    let first = open()
+    bus.isComposerExpanded = true
+    first.close()
+    precondition(!bus.isComposerExpanded && bus.onEscape == nil)
+
+    let reopened = open()
+    escape(reopened)
+    precondition(closeRequests == 1, "開き直した後の Esc でウィンドウを閉じられる")
+    reopened.close()
+}
+
+/// メニューバーを操作せずに `StorageEngine` を動かすための模擬環境。
+@MainActor
+private final class FakeMenuBar {
+    final class Boundary: DrawerBoundary {
+        var length: CGFloat = 8
+        var windowID: CGWindowID? { 1 }
+        var removed = false
+        func remove() { removed = true }
+    }
+    let icon = MenuIcon(id: 2, pid: 999_999, bundleID: "test.icon", name: "Icon", detail: "",
+                        frame: CGRect(x: 800, y: 0, width: 20, height: 24), stableKey: "test.icon")
+    let boundary = Boundary()
+    var moves = 0
+    /// `true` の間は収納しても画面内に残り、収納の確認が失敗する。
+    var staysVisible = false
+    var moveGate: (() async throws -> Void)?
+
+    func system() -> DrawerSystem {
+        let icon = icon
+        return DrawerSystem(
+            makeBoundary: { self.boundary },
+            list: { _ in [icon] },
+            frame: { id in
+                if id == 1 { return CGRect(x: 900, y: 0, width: self.boundary.length, height: 24) }
+                if self.boundary.length > 100 && !self.staysVisible { return nil }
+                return icon.frame
+            },
+            stableFrame: { _ in CGRect(x: 900, y: 0, width: 8, height: 24) },
+            move: { _, _, _ in
+                try await self.moveGate?()
+                self.moves += 1
+            },
+            screens: { [(CGRect(x: 0, y: 0, width: 1440, height: 900), nil)] }
+        )
+    }
+}
+
+@MainActor
+private func testDrawer(root: URL) {
+    let defaults = UserDefaults(suiteName: "dev.tndd.Facet.regression.drawer")!
+    defaults.removePersistentDomain(forName: "dev.tndd.Facet.regression.drawer")
+    defer { defaults.removePersistentDomain(forName: "dev.tndd.Facet.regression.drawer") }
+    var finished = false
+    Task { @MainActor in
+        // 収納を確認できなければ仕切りを 8pt に戻し、エラーを返す。
+        let failing = FakeMenuBar()
+        failing.staysVisible = true
+        let first = StorageEngine(defaults: defaults, system: failing.system())
+        first.ownIconIsHidden = { true }
+        do {
+            try await first.setHidden(failing.icon, true)
+            preconditionFailure("収納の失敗が通知されない")
+        } catch {}
+        precondition(failing.boundary.length == 8 && !first.isBusy && !first.isCollapsed)
+
+        // 収納の確認中に打ち切られても、幅は戻る。
+        let cancelled = Task { @MainActor in try await first.rehide() }
+        while failing.boundary.length == 8 { await Task.yield() }
+        cancelled.cancel()
+        let cancelledResult = await cancelled.result
+        precondition((try? cancelledResult.get()) == nil && failing.boundary.length == 8 && !first.isBusy)
+
+        // 再収納の実行中は、並行する操作を受け付けない。
+        let bar = FakeMenuBar()
+        let engine = StorageEngine(defaults: defaults, system: bar.system())
+        engine.ownIconIsHidden = { true }
+        var release: CheckedContinuation<Void, Never>?
+        bar.moveGate = { await withCheckedContinuation { release = $0 } }
+        defaults.set(["test.icon"], forKey: "facet.drawer.selectedIdentities")
+        let reconcile = Task { @MainActor in try await engine.reconcile() }
+        while release == nil { await Task.yield() }
+        precondition(engine.isBusy)
+        do {
+            try await engine.setHidden(bar.icon, false)
+            preconditionFailure("処理中の操作が受け付けられた")
+        } catch {}
+        try? await engine.reconcile()
+        // 予約し直しで打ち切られても、移動と収納は最後まで行う。
+        reconcile.cancel()
+        bar.moveGate = nil
+        release?.resume()
+        _ = await reconcile.result
+        precondition(bar.moves == 1 && engine.selectedIDs == [2] && engine.isCollapsed && !engine.isBusy)
+        finished = true
+    }
+    spin { finished }
 }
 
 @MainActor

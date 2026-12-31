@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import Darwin
 import FacetCore
+import MonitorCore
 
 /// Executes all curated system actions cleanly with zero external helper scripts.
 final class SystemActions {
@@ -109,7 +110,7 @@ final class SystemActions {
         }
         // Fallback via AppleScript if SkyLight symbol unavailable or did not flip
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = ShellCommand.run("/usr/bin/osascript", [
+            _ = CommandRunner.run("/usr/bin/osascript", [
                 "-e", "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode"
             ])
         }

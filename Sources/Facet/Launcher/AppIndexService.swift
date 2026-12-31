@@ -93,6 +93,9 @@ final class AppIndexService {
             self.watchers.removeAll()
         }
         iconCache.removeAllObjects()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.clearBundlePathCache() }
+        }
     }
 
     /// Lazily fetches and caches a truly rasterized 32x32pt (@2x) bitmap thumbnail so 512/1024px `.icns`
@@ -103,45 +106,30 @@ final class AppIndexService {
             return cached
         }
         let raw = NSWorkspace.shared.icon(forFile: path)
-        let thumb = Self.rasterizeThumbnail(raw, pointSize: 32)
+        let thumb = raw.rasterizedThumbnail(pointSize: 32)
         iconCache.setObject(thumb, forKey: key)
         return thumb
     }
 
-    private static func rasterizeThumbnail(_ raw: NSImage, pointSize: CGFloat) -> NSImage {
-        let pixels = Int((pointSize * 2).rounded())
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixels,
-            pixelsHigh: pixels,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            let fallback = raw.copy() as? NSImage ?? raw
-            fallback.size = NSSize(width: pointSize, height: pointSize)
-            return fallback
+    // MARK: - Bundle ID lookup
+
+    /// 見つからなかった結果（`nil`）も覚える。索引の更新で丸ごと捨てる。
+    @MainActor private var bundlePaths: [String: String?] = [:]
+
+    @MainActor
+    func icon(forBundleID bundleID: String) -> NSImage? {
+        if let cached = bundlePaths[bundleID] {
+            return cached.map { icon(forPath: $0) }
         }
-        rep.size = NSSize(width: pointSize, height: pointSize)
-        NSGraphicsContext.saveGraphicsState()
-        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.current = ctx
-            ctx.imageInterpolation = .high
-            raw.draw(
-                in: NSRect(x: 0, y: 0, width: pointSize, height: pointSize),
-                from: .zero,
-                operation: .copy,
-                fraction: 1.0
-            )
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        let thumb = NSImage(size: NSSize(width: pointSize, height: pointSize))
-        thumb.addRepresentation(rep)
-        return thumb
+        let path = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path
+        if bundlePaths.count >= 256 { bundlePaths.removeAll() }
+        bundlePaths.updateValue(path, forKey: bundleID)
+        return path.map { icon(forPath: $0) }
+    }
+
+    @MainActor
+    private func clearBundlePathCache() {
+        bundlePaths.removeAll()
     }
 
     // MARK: - kqueue Directory Watchers (0% idle CPU)
@@ -183,6 +171,7 @@ final class AppIndexService {
             self.lock.unlock()
             let count = scanned.count
             DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.clearBundlePathCache() }
                 self.onIndexUpdated?(count)
             }
         }

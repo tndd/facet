@@ -1,5 +1,6 @@
 import Foundation
 import FacetCore
+import MonitorCore
 
 /// Maps Apple Silicon top-row special keys (Spotlight F4, Focus F6, Rewind F7, FastForward F9, etc.)
 /// via macOS `hidutil` (`UserKeyMapping`) so pressing them WITHOUT `Fn` triggers bound actions cleanly.
@@ -9,6 +10,16 @@ final class FunctionKeyMapper {
     private var lastAppliedJSON: String?
     private var applyGeneration: UInt64 = 0
     private var isApplying = false
+    /// OS 側に Facet の割当が残っている可能性。空の割当の適用に成功するまで残す。
+    private var mayHaveMapping = false
+    private let setMapping: @Sendable (_ json: String, _ timeout: TimeInterval) -> Bool
+    private static let emptyMapping = "{\"UserKeyMapping\":[]}"
+
+    init(setMapping: @escaping @Sendable (String, TimeInterval) -> Bool = { json, timeout in
+        CommandRunner.run("/usr/bin/hidutil", ["property", "--set", json], timeout: timeout).status == 0
+    }) {
+        self.setMapping = setMapping
+    }
     private var pendingPayload: (generation: UInt64, json: String, hwHandled: Set<UInt16>)?
 
     /// HID usage codes for Apple Silicon top-row media/special keys -> Standard Keyboard F-key HID usages
@@ -82,7 +93,7 @@ final class FunctionKeyMapper {
         lock.lock()
         // Never wipe existing user hidutil UserKeyMapping if Facet has never applied any mapping
         // and has nothing in-flight or pending.
-        if lastAppliedJSON == nil && !isApplying && pendingPayload == nil && mappings.isEmpty {
+        if !mayHaveMapping && !isApplying && pendingPayload == nil && mappings.isEmpty {
             _hardwareHandledKeyCodes = []
             lock.unlock()
             return
@@ -115,14 +126,17 @@ final class FunctionKeyMapper {
                 return
             }
             pendingPayload = nil
+            // 失敗や打ち切りでは反映されたか分からないため、適用を試みる時点で記録する。
+            if work.json != Self.emptyMapping { mayHaveMapping = true }
             lock.unlock()
 
-            let result = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", work.json], timeout: 3)
+            let succeeded = setMapping(work.json, 3)
 
             lock.lock()
             if work.generation == applyGeneration {
-                if result.status == 0 {
-                    lastAppliedJSON = work.json == "{\"UserKeyMapping\":[]}" ? nil : work.json
+                if succeeded {
+                    if work.json == Self.emptyMapping { mayHaveMapping = false }
+                    lastAppliedJSON = work.json == Self.emptyMapping ? nil : work.json
                     _hardwareHandledKeyCodes = work.hwHandled
                 } else {
                     // On failure, clear cache and do not suppress keys in CGEventTap.
@@ -144,7 +158,7 @@ final class FunctionKeyMapper {
 
     func resetSync() {
         lock.lock()
-        let hadApplied = lastAppliedJSON != nil || isApplying || pendingPayload != nil
+        let hadApplied = mayHaveMapping || isApplying || pendingPayload != nil
         applyGeneration &+= 1
         pendingPayload = nil
         lastAppliedJSON = nil
@@ -154,8 +168,12 @@ final class FunctionKeyMapper {
         guard hadApplied else { return }
         // Run with a bounded semaphore wait so shutdown never stalls the main thread for 7s.
         let done = DispatchSemaphore(value: 0)
-        applyQueue.async {
-            _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 2)
+        applyQueue.async { [weak self, setMapping] in
+            if setMapping(Self.emptyMapping, 2) {
+                self?.lock.lock()
+                self?.mayHaveMapping = false
+                self?.lock.unlock()
+            }
             done.signal()
         }
         _ = done.wait(timeout: .now() + 2.2)

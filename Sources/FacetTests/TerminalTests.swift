@@ -4,6 +4,7 @@ import FacetCore
 import Foundation
 
 func runTerminalTests() throws {
+    try runShellSupportTests()
     // 10. Quick Terminal: prefix parsing, config defaults/clamping, VT100/xterm + OSC 633 emulator, real PTY roundtrip
     do {
         let qTermEmpty = ParsedLauncherQuery.parse("t ")
@@ -266,4 +267,42 @@ func runTerminalTests() throws {
         check(rowEch[0].character == " " && rowEch[1].character == "あ" && rowEch[1].width == 2 && rowEch[2].width == 0,
               "ECH erasing cell immediately before wide char preserves the adjacent wide char")
     }
+}
+
+func runShellSupportTests() throws {
+    check(TerminalCommandFormatter.bracketedPaste("a\u{1B}[201~\nrm x\n")
+          == "\u{1B}[200~a[201~\nrm x\n\u{1B}[201~", "貼り付けの終端を本文で偽装できない")
+
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("facet-shell-\(UUID().uuidString)")
+    try fm.createDirectory(at: root.appendingPathComponent("moved"), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    // .zshenv が ZDOTDIR を変えても、移動先の設定と統合の両方が読まれる。
+    try "export ZDOTDIR=\"\(root.path)/moved\"\n".write(to: root.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+    try "export FACET_TEST_MARK=moved\n".write(to: root.appendingPathComponent("moved/.zshrc"), atomically: true, encoding: .utf8)
+    let spec = ShellIntegrationBootstrap.makeLaunchSpec(shellPath: "/bin/zsh", environment: ["ZDOTDIR": root.path])
+    defer { spec.removeTemporaryFiles() }
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+    process.arguments = ["-i", "-c", "echo mark=$FACET_TEST_MARK; whence -w __facet_precmd"]
+    process.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin"].merging(spec.extraEnv) { _, new in new }
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    check(text.contains("mark=moved") && text.contains("__facet_precmd: function"), "ZDOTDIR 変更後も統合を維持")
+
+    try Data().write(to: root.appendingPathComponent("alpha one.txt"))
+    try fm.createDirectory(at: root.appendingPathComponent("alpha dir"), withIntermediateDirectories: true)
+    let paths = TerminalCompleter.completions(for: "cat al", cwd: root.path, commandNames: [])
+    check(paths.commonInput == "cat alpha\\ " && paths.candidates.count == 2, "空白を含むパスの共通部分を補完")
+    let commands = TerminalCompleter.completions(for: "ec", cwd: root.path, commandNames: ["echo", "ed"])
+    check(commands.commonInput == "echo", "一意なコマンドを補完")
+
+    try fm.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
+    try "ref: refs/heads/feature/x\n".write(to: root.appendingPathComponent(".git/HEAD"), atomically: true, encoding: .utf8)
+    check(TerminalCompleter.gitBranch(in: root.appendingPathComponent("moved").path) == "feature/x", "親を辿ってブランチを検出")
 }

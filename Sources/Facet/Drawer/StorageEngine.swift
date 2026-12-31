@@ -18,10 +18,12 @@ struct RestorePosition {
     }
 
     private let defaults: UserDefaults
-    private var boundary: NSStatusItem?
+    private let system: DrawerSystem
+    private var boundary: DrawerBoundary?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, system: DrawerSystem? = nil) {
         self.defaults = defaults
+        self.system = system ?? .live(mover: mover)
     }
     private var selected: [CGWindowID: MenuIcon] = [:]
     private var positions: [CGWindowID: RestorePosition] = [:]
@@ -44,13 +46,14 @@ struct RestorePosition {
     }
 
     func items() -> [MenuIcon] {
-        applySelectedMetadata(to: StatusWindows.list(excludingPID: getpid()))
+        applySelectedMetadata(to: system.list(getpid()))
     }
 
     func itemsAsync() async -> [MenuIcon] {
         let myPID = getpid()
+        let list = system.list
         let live = await Task.detached(priority: .utility) {
-            StatusWindows.list(excludingPID: myPID)
+            list(myPID)
         }.value
         return applySelectedMetadata(to: live)
     }
@@ -67,8 +70,8 @@ struct RestorePosition {
     }
 
     private func restorationItems() -> [MenuIcon] {
-        let divider = boundary?.button?.window?.windowNumber
-        return StatusWindows.list().filter { Int($0.id) != divider }
+        let divider = boundary?.windowID
+        return system.list(nil).filter { $0.id != divider }
     }
 
     private func rememberPosition(of id: CGWindowID) throws {
@@ -93,14 +96,14 @@ struct RestorePosition {
     }
 
     private func boundaryID() throws -> CGWindowID {
-        guard let number = boundary?.button?.window?.windowNumber, number > 0 else {
+        guard let id = boundary?.windowID else {
             throw SwitchFailure(message: "収納境界が見つかりません")
         }
-        return CGWindowID(number)
+        return id
     }
 
     private func removeBoundary() {
-        if let boundary { NSStatusBar.system.removeStatusItem(boundary) }
+        boundary?.remove()
         boundary = nil
         originalOrder.removeAll()
     }
@@ -118,14 +121,10 @@ struct RestorePosition {
 
     private func ensureBoundary() async throws -> CGWindowID {
         if boundary == nil {
-            UserDefaults.standard.set(100_000, forKey: "NSStatusItem Preferred Position FacetDrawerDivider")
-            boundary = NSStatusBar.system.statusItem(withLength: 8)
-            boundary?.autosaveName = "FacetDrawerDivider"
-            boundary?.button?.setAccessibilityLabel("収納境界")
-            boundary?.button?.isEnabled = false
+            boundary = system.makeBoundary()
         }
         let id = try boundaryID()
-        let divider = try await StatusWindows.waitForStableFrame(id)
+        let divider = try await system.stableFrame(id)
         let controls = ownIconIsHidden() ? [] : restorationItems().filter { $0.pid == getpid() }
         guard Self.controlsAreRight(of: divider, frames: controls.map(\.frame), allowEmpty: ownIconIsHidden()) else {
             throw SwitchFailure(message: "収納境界が操作ボタンの右にあるため、アイコンを動かさず中止しました")
@@ -135,13 +134,12 @@ struct RestorePosition {
 
     private func controlsAreVisible(_ ids: [CGWindowID]) -> Bool {
         if ids.isEmpty && ownIconIsHidden() { return true }
-        let height = NSScreen.screens.first?.frame.height ?? 0
+        let screens = system.screens()
         return ids.allSatisfy { id in
-            guard let frame = StatusWindows.frame(id) else { return false }
-            return NSScreen.screens.contains { screen in
-                let bounds = CGRect(x: screen.frame.minX, y: height - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)
-                guard bounds.contains(frame) else { return false }
-                guard let right = screen.auxiliaryTopRightArea else { return true }
+            guard let frame = system.frame(id) else { return false }
+            return screens.contains { screen in
+                guard screen.bounds.contains(frame) else { return false }
+                guard let right = screen.topRight else { return true }
                 return frame.minX >= right.minX && frame.maxX <= right.maxX
             }
         }
@@ -153,7 +151,7 @@ struct RestorePosition {
         let id = try boundaryID()
         let until = Date().addingTimeInterval(1)
         while Date() < until {
-            if let f = StatusWindows.frame(id), f.width < 100 { return }
+            if let f = system.frame(id), f.width < 100 { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         throw SwitchFailure(message: "収納境界の展開を確認できません")
@@ -163,19 +161,15 @@ struct RestorePosition {
         guard let boundary else { return }
         if selected.isEmpty { removeBoundary(); return }
         let id = try boundaryID()
-        guard let divider = StatusWindows.frame(id) else { throw SwitchFailure(message: "収納境界の位置を確認できません") }
+        guard let divider = system.frame(id) else { throw SwitchFailure(message: "収納境界の位置を確認できません") }
         let controls = ownIconIsHidden() ? [] : restorationItems().filter { $0.pid == getpid() }
         guard Self.controlsAreRight(of: divider, frames: controls.map(\.frame), allowEmpty: ownIconIsHidden()) else {
             throw SwitchFailure(message: "操作ボタンが収納側にあるため、収納を中止しました")
         }
         let unselected = items().filter { !selectedIDs.contains($0.id) && abs($0.frame.midY - divider.midY) < 2 && $0.frame.maxX <= divider.minX + 1 }
-        for icon in unselected.reversed() { try await mover.move(icon, beside: id, left: false) }
-        let width = min(10_000, max(500, (NSScreen.screens.map(\.frame.width).max() ?? 1470) * 2))
-        boundary.length = width
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let screenBounds: [CGRect] = NSScreen.screens.map { screen in
-            CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)
-        }
+        for icon in unselected.reversed() { try await system.move(icon, id, false) }
+        let screenBounds = system.screens().map(\.bounds)
+        boundary.length = min(10_000, max(500, (screenBounds.map(\.width).max() ?? 1470) * 2))
         let deadline = Date().addingTimeInterval(1)
         do {
             while Date() < deadline {
@@ -184,7 +178,7 @@ struct RestorePosition {
                 }
                 if selected.keys.allSatisfy({ key in
                     // A zero-width/unmapped status window (frame == nil) is already hidden off-screen.
-                    guard let f = StatusWindows.frame(key) else { return true }
+                    guard let f = system.frame(key) else { return true }
                     return !screenBounds.contains { f.intersects($0) }
                 }) { return }
                 try await Task.sleep(nanoseconds: 20_000_000)
@@ -234,7 +228,7 @@ struct RestorePosition {
         if hidden {
             try rememberPosition(of: icon.id)
             let id = try await ensureBoundary()
-            try await mover.move(current, beside: id, left: true)
+            try await system.move(current, id, true)
             selected[icon.id] = current
             insertionOrder.append(icon.id)
             if persist, let key = current.stableKey { var keys = savedKeys; keys.insert(key); savedKeys = keys }
@@ -242,7 +236,7 @@ struct RestorePosition {
             let id = try boundaryID()
             let destination = (positions[icon.id] ?? RestorePosition(right: [], left: []))
                 .destination(available: Set(restorationItems().map(\.id)), hidden: selectedIDs.subtracting([icon.id]), boundary: id)
-            try await mover.move(current, beside: destination.0, left: destination.1)
+            try await system.move(current, destination.0, destination.1)
             selected.removeValue(forKey: icon.id)
             positions.removeValue(forKey: icon.id)
             insertionOrder.removeAll { $0 == icon.id }
@@ -285,7 +279,7 @@ struct RestorePosition {
             }
             for id in insertionOrder.reversed() {
                 guard let icon = selected[id] else { continue }
-                if StatusWindows.frame(id) == nil { selected.removeValue(forKey: id); continue }
+                if system.frame(id) == nil { selected.removeValue(forKey: id); continue }
                 try await change(icon, false, persist: !keepSelection, shouldCollapse: false)
             }
         } catch { resetRuntimeStorage(clearSavedKeys: !keepSelection); throw error }

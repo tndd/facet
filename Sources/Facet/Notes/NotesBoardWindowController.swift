@@ -69,7 +69,7 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
     private let frameAutosaveName: String
     private let onScaleChange: (Double) -> Void
     private let onOpenSettings: (() -> Void)?
-    private let commandBus = NotesBoardCommandBus()
+    let commandBus = NotesBoardCommandBus()
     private var window: NotesBoardWindow?
 
     init(
@@ -117,11 +117,18 @@ final class NotesBoardWindowController: NSObject, NSWindowDelegate {
         return candidate === window || candidate.sheetParent === window
     }
 
-    func show() {
+    /// 表示はせず、中身を載せたウィンドウを用意する。
+    @discardableResult
+    func prepareWindow() -> NSWindow {
         let win = ensureWindow()
         if win.contentView == nil {
             attachContentView(to: win)
         }
+        return win
+    }
+
+    func show() {
+        let win = prepareWindow()
         if win.isMiniaturized {
             win.deminiaturize(nil)
         }
