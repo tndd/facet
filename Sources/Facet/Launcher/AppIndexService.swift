@@ -93,6 +93,9 @@ final class AppIndexService {
             self.watchers.removeAll()
         }
         iconCache.removeAllObjects()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.clearBundlePathCache() }
+        }
     }
 
     /// Lazily fetches and caches a truly rasterized 32x32pt (@2x) bitmap thumbnail so 512/1024px `.icns`
@@ -106,6 +109,27 @@ final class AppIndexService {
         let thumb = raw.rasterizedThumbnail(pointSize: 32)
         iconCache.setObject(thumb, forKey: key)
         return thumb
+    }
+
+    // MARK: - Bundle ID lookup
+
+    /// 見つからなかった結果（`nil`）も覚える。索引の更新で丸ごと捨てる。
+    @MainActor private var bundlePaths: [String: String?] = [:]
+
+    @MainActor
+    func icon(forBundleID bundleID: String) -> NSImage? {
+        if let cached = bundlePaths[bundleID] {
+            return cached.map { icon(forPath: $0) }
+        }
+        let path = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path
+        if bundlePaths.count >= 256 { bundlePaths.removeAll() }
+        bundlePaths.updateValue(path, forKey: bundleID)
+        return path.map { icon(forPath: $0) }
+    }
+
+    @MainActor
+    private func clearBundlePathCache() {
+        bundlePaths.removeAll()
     }
 
     // MARK: - kqueue Directory Watchers (0% idle CPU)
@@ -147,6 +171,7 @@ final class AppIndexService {
             self.lock.unlock()
             let count = scanned.count
             DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.clearBundlePathCache() }
                 self.onIndexUpdated?(count)
             }
         }

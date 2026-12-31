@@ -93,6 +93,15 @@ private func testLauncher(root: URL) throws {
     try Data().write(to: file)
     vm.validate([candidate(file)])
     waitFor { vm.results.first?.filePath == file.path }
+    // 検索語を変えたら、前の語で動かした選択位置を引き継がない。
+    vm.selectedIndex = 3
+    vm.query = "a"
+    precondition(vm.selectedIndex == 0)
+    vm.query = ""
+    // 古い表示で待ちを抜けないよう空にし、監視が張り直されてから移動する。
+    vm.results = []
+    vm.validate([candidate(file)])
+    waitFor { vm.results.first?.filePath == file.path }
     try fm.moveItem(at: file, to: moved)
     waitFor { vm.results.isEmpty }
     vm.validate([candidate(moved)])

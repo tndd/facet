@@ -114,6 +114,8 @@ final class LauncherViewModel: ObservableObject {
                 if !isApplyingCompletion && !terminalCompletions.isEmpty {
                     clearTerminalCompletions()
                 }
+                // 前の検索語で動かした選択位置を残すと、Return で意図しない候補が起動する。
+                selectedIndex = 0
                 recomputeResults()
             }
         }
@@ -281,6 +283,9 @@ final class LauncherViewModel: ObservableObject {
 
         self.terminalSession.onRequestExit = { [weak self] in
             self?.returnToAllMode()
+        }
+        validator.onPathInvalidated = { [weak self] path in
+            self?.invalidate(path)
         }
     }
 
@@ -479,7 +484,7 @@ final class LauncherViewModel: ObservableObject {
     func activateSelected(alternate: Bool = false) {
         // When an async validate() is in flight for the latest query, queue the Return press
         // instead of launching a stale candidate still displayed from the previous query.
-        if validating {
+        if validator.isValidating {
             pendingReturn = alternate
             return
         }
@@ -557,14 +562,6 @@ final class LauncherViewModel: ObservableObject {
         recomputeResults()
     }
 
-    private var bundleAppPathCache: [String: String] = [:]
-    private var bundleAppMissing: Set<String> = []
-
-    func clearAppIconLookupCache() {
-        bundleAppPathCache.removeAll()
-        bundleAppMissing.removeAll()
-    }
-
     func icon(for item: LauncherResultKind) -> NSImage? {
         switch item {
         case .app(let app):
@@ -573,20 +570,7 @@ final class LauncherViewModel: ObservableObject {
             return appIndex.icon(forPath: hit.path)
         case .clipboard(let entry):
             guard let bid = entry.sourceBundleID else { return nil }
-            if let path = bundleAppPathCache[bid] {
-                return appIndex.icon(forPath: path)
-            }
-            if bundleAppMissing.contains(bid) {
-                return nil
-            }
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
-                if bundleAppPathCache.count >= 256 { bundleAppPathCache.removeAll() }
-                bundleAppPathCache[bid] = url.path
-                return appIndex.icon(forPath: url.path)
-            }
-            if bundleAppMissing.count >= 256 { bundleAppMissing.removeAll() }
-            bundleAppMissing.insert(bid)
-            return nil
+            return appIndex.icon(forBundleID: bid)
         case .command:
             return nil
         }
@@ -862,29 +846,19 @@ final class LauncherViewModel: ObservableObject {
     }
 
     private var pendingReturn: Bool?
-    private var validating = false
     private var searchGeneration = 0
-    private var validation: Task<Void, Never>?
     private var activation: Task<Void, Never>?
-    private var watchers: [DispatchSourceFileSystemObject] = []
-    private var validationID = 0
+    private let validator = LauncherResultValidator()
 
     deinit {
-        validation?.cancel()
         activation?.cancel()
-        watchers.forEach { $0.cancel() }
     }
 
     private func cancelValidation(clearResults: Bool = true) {
         pendingReturn = nil
-        validating = false
         searchGeneration &+= 1
-        validationID &+= 1
         activation?.cancel()
-        validation?.cancel()
-        validation = nil
-        watchers.forEach { $0.cancel() }
-        watchers.removeAll()
+        validator.cancel()
         if clearResults {
             results = []
         }
@@ -899,66 +873,14 @@ final class LauncherViewModel: ObservableObject {
 
     /// 表示中の項目のみ監視する。Spotlight の途中結果や閉じたパネルには戻さない。
     func validate(_ ranked: [LauncherResultKind]) {
-        validation?.cancel()
-        validating = true
-        validationID &+= 1
-        let id = validationID
-        let limit = maxVisibleResults
-        validation = Task.detached(priority: .userInitiated) { [weak self] in
-            var visible: [LauncherResultKind] = []
-            var watchedPaths: [String] = []
-            for var item in ranked {
-                if Task.isCancelled || visible.count >= limit { break }
-                if let path = item.filePath {
-                    guard !SpotlightQueryHelper.isExcludedSpotlightPath(path) else { continue }
-                    if item.isApplication && !LauncherAppDiscovery.isLaunchable(path) { continue }
-                    var directory: ObjCBool = false
-                    guard FileManager.default.fileExists(atPath: path, isDirectory: &directory) else {
-                        continue
-                    }
-                    if case .file(var hit) = item {
-                        hit.isDirectory = directory.boolValue && !hit.isApplication
-                        item = .file(hit)
-                    }
-                    watchedPaths.append(path)
-                }
-                visible.append(item)
+        validator.validate(ranked, limit: maxVisibleResults) { [weak self] visible in
+            guard let self else { return }
+            results = visible
+            clampSelection()
+            if let alternate = pendingReturn {
+                pendingReturn = nil
+                activateSelected(alternate: alternate)
             }
-            await self?.publish(visible, watchedPaths: watchedPaths, id: id)
-        }
-    }
-
-    private func publish(_ items: [LauncherResultKind], watchedPaths: [String], id: Int) {
-        guard !Task.isCancelled, validationID == id else { return }
-        watchers.forEach { $0.cancel() }
-        watchers.removeAll(keepingCapacity: true)
-
-        // Create and resume O_EVTONLY|O_CLOEXEC watchers on @MainActor only when publishing
-        // so cancelled tasks or deallocated view models can never leak open FDs or uncancelled sources.
-        var newWatchers: [DispatchSourceFileSystemObject] = []
-        newWatchers.reserveCapacity(watchedPaths.count)
-        for path in watchedPaths {
-            let fd = open(path, O_EVTONLY | O_CLOEXEC)
-            guard fd >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: fd, eventMask: [.delete, .rename, .revoke], queue: .main)
-            source.setCancelHandler { close(fd) }
-            source.setEventHandler { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.validationID == id else { return }
-                    self.invalidate(path)
-                }
-            }
-            source.resume()
-            newWatchers.append(source)
-        }
-        watchers = newWatchers
-        results = items
-        validating = false
-        clampSelection()
-        if let alternate = pendingReturn {
-            pendingReturn = nil
-            activateSelected(alternate: alternate)
         }
     }
 

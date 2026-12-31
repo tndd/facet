@@ -252,7 +252,6 @@ final class AppState: ObservableObject {
 
         self.appIndexService.onIndexUpdated = { [weak self] count in
             guard let self else { return }
-            self.launcherController.viewModel.clearAppIconLookupCache()
             if self.launcherStats.indexedAppCount != count {
                 self.launcherStats.indexedAppCount = count
             }
