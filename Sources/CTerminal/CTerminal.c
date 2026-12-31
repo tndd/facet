@@ -88,6 +88,24 @@ int32_t facet_pty_set_winsize(int32_t masterFD, uint16_t cols, uint16_t rows) {
     return ioctl(masterFD, TIOCSWINSZ, &ws);
 }
 
+int32_t facet_pty_reap(pid_t childPID, int32_t * _Nonnull outStatus) {
+    if (childPID <= 0) {
+        return -1;
+    }
+    int status = 0;
+    pid_t r = waitpid(childPID, &status, WNOHANG);
+    if (r == childPID) {
+        *outStatus = status;
+        return 1;
+    }
+    return (r == 0 || (r < 0 && errno == EINTR)) ? 0 : -1;
+}
+
+int32_t facet_pty_decode_status(int32_t status, int32_t * _Nonnull outExitCode) {
+    *outExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+    return WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+}
+
 int32_t facet_pty_terminate_group(pid_t childPID) {
     if (childPID <= 0) {
         return 1;

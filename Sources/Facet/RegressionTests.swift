@@ -187,6 +187,17 @@ private func testTerminal(root: URL) {
     precondition(vm.terminalSession.isCommandRunning)
     precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) != nil && vm.effectiveMode == .terminal)
     vm.returnToAllMode()
+    // 実行中にシェルが強制終了されたら、失敗として記録を残す。
+    vm.prepareForOpen(initialMode: .terminal)
+    vm.startTerminalSessionIfNeeded()
+    let session = vm.terminalSession
+    spin { session.isShellReady }
+    session.executeCommand("kill -9 $$")
+    spin { !session.isCommandRunning }
+    precondition(session.blocks.last?.shellExited == true && session.blocks.last?.exitCode == 137)
+    precondition(vm.effectiveMode == .terminal && session.hasShellExited)
+    session.executeCommand("echo")
+    precondition(vm.effectiveMode == .all, "次の入力で閉じる")
     panel.close()
 }
 

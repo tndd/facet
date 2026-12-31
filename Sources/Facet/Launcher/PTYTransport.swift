@@ -2,6 +2,22 @@ import CTerminal
 import Darwin
 import Foundation
 
+/// 子シェルの終了のしかた。`unknown` は終了状態を回収できなかった場合。
+enum ShellExitStatus: Equatable, Sendable {
+    case exited(Int)
+    case signaled(Int)
+    case unknown
+
+    /// シェルと同じ表し方の終了コード。
+    var exitCode: Int? {
+        switch self {
+        case .exited(let code): return code
+        case .signaled(let signal): return 128 + signal
+        case .unknown: return nil
+        }
+    }
+}
+
 /// PTY 上の子シェル1つ分の起動・入出力・回収を受け持つ、UI に依存しない層。
 /// `onData` と `onExit` はメインスレッドで到着順に呼ばれる。
 final class PTYTransport {
@@ -127,7 +143,7 @@ final class PTYTransport {
         cols: Int,
         rows: Int,
         onData: @escaping @MainActor @Sendable (Data) -> Void,
-        onExit: @escaping @MainActor @Sendable () -> Void
+        onExit: @escaping @MainActor @Sendable (ShellExitStatus) -> Void
     ) {
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var spawnedFD: Int32 = -1
@@ -209,8 +225,9 @@ final class PTYTransport {
             if eof {
                 backpressure.releaseBeforeCancel()
                 source.cancel()
+                let status = Self.reap(spawnedPID)
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { onExit() }
+                    MainActor.assumeIsolated { onExit(status) }
                 }
             }
         }
@@ -300,6 +317,24 @@ final class PTYTransport {
                 facet_pty_force_kill_group(pid)
             }
         }
+    }
+
+    /// EOF の直後はまだ終了処理中のことがあるため、少しだけ待つ。
+    private static func reap(_ pid: pid_t) -> ShellExitStatus {
+        for _ in 0..<50 {
+            var raw: Int32 = 0
+            switch facet_pty_reap(pid, &raw) {
+            case 1:
+                var code: Int32 = 0
+                let signal = facet_pty_decode_status(raw, &code)
+                return signal != 0 ? .signaled(Int(signal)) : .exited(Int(code))
+            case 0:
+                usleep(10_000)
+            default:
+                return .unknown
+            }
+        }
+        return .unknown
     }
 
     private static func withCStringArray<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R) -> R {

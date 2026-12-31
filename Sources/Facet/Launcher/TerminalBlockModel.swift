@@ -15,6 +15,12 @@ struct TerminalBlockModel: Identifiable, Equatable {
     var truncatedLineCount: Int
     var outputRevision: UInt64 = 0
     var isCollapsed: Bool = false
+    /// 実行中にシェル自体が終了した。`exitCode` はシェルの終了状態で、不明なら nil。
+    var shellExited: Bool = false
+
+    var failed: Bool {
+        shellExited ? exitCode != 0 : (exitCode ?? 0) != 0
+    }
 
     static func == (lhs: TerminalBlockModel, rhs: TerminalBlockModel) -> Bool {
         lhs.id == rhs.id
@@ -28,6 +34,7 @@ struct TerminalBlockModel: Identifiable, Equatable {
             && lhs.truncatedLineCount == rhs.truncatedLineCount
             && lhs.outputRevision == rhs.outputRevision
             && lhs.isCollapsed == rhs.isCollapsed
+            && lhs.shellExited == rhs.shellExited
     }
 
     var durationText: String? {
