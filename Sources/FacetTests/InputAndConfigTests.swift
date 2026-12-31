@@ -44,6 +44,10 @@ func runInputAndConfigTests() throws {
         check(policy.handle(.screenOn) == .resume && policy.handle(.screenOn) == .unchanged, "一度だけ再開")
         check(policy.handle(.sleeping) == .pause && policy.handle(.screenOn) == .unchanged && policy.handle(.awake) == .resume, "通知順序の逆転")
         check(policy.cadence(live: false, expanded: false, battery: false)?.seconds == 300, "待機中は5分間隔")
+        check(policy.cadence(live: false, expanded: true, battery: false)?.seconds == 5
+            && policy.cadence(live: false, expanded: true, battery: false, idle: true)?.seconds == 30, "拡張モードは無操作中だけ間隔を延ばす")
+        check(policy.cadence(live: true, expanded: true, battery: false, idle: true)?.seconds == 2
+            && policy.cadence(live: false, expanded: true, battery: true, idle: true)?.seconds == 10, "表示中の画面は無操作でも更新を続ける")
         let before = AppConfig()
         var config = before
         config.launcher.maxVisibleResults += 1
@@ -172,8 +176,10 @@ func runInputAndConfigTests() throws {
         check(decoded == def, "AppConfig round-trips cleanly via JSON")
 
         // Corrupt config recovery: load backs up corrupt payload and unlocks future saves
-        let suiteName = "dev.tndd.Facet.test.config.\(UUID().uuidString)"
+        // 名前を固定する。毎回変えると、消去後も空の設定ファイルが実行のたびに残る。
+        let suiteName = "dev.tndd.Facet.test.config"
         if let suite = UserDefaults(suiteName: suiteName) {
+            suite.removePersistentDomain(forName: suiteName)
             defer { suite.removePersistentDomain(forName: suiteName) }
             suite.set(Data("corrupt-json".utf8), forKey: "facet.appConfig.v1")
             let fallback = ConfigStore.load(from: suite)
@@ -186,8 +192,9 @@ func runInputAndConfigTests() throws {
         }
 
         // Read-only load (used by Staging seeding from production suite) must never mutate or delete source defaults.
-        let roSuiteName = "dev.tndd.Facet.test.config.ro.\(UUID().uuidString)"
+        let roSuiteName = "dev.tndd.Facet.test.config.ro"
         if let roSuite = UserDefaults(suiteName: roSuiteName) {
+            roSuite.removePersistentDomain(forName: roSuiteName)
             defer { roSuite.removePersistentDomain(forName: roSuiteName) }
             let raw = Data("corrupt-prod".utf8)
             roSuite.set(raw, forKey: "facet.appConfig.v1")
