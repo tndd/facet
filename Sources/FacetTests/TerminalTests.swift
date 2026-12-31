@@ -183,7 +183,9 @@ func runTerminalTests() throws {
         __facet_precmd() { printf '\\033]633;D;%d\\007' "$?"; }
         precmd_functions=(__facet_precmd)
         """ + "\n" + TerminalCommandFormatter.payload(for: "echo multi_one\necho multi_two")
-        let argv = [shell, "-f", "-c", multiScript + "printf '\\033]633;D;0\\007'"]
+        // macOS は子が終了するとき PTY の未読出力を約0.6秒しか待たずに捨てる。
+        // 読み取りが遅れても出力が残るよう、実アプリの常駐シェルと同じく子は入力待ちで残す。
+        let argv = [shell, "-f", "-c", multiScript + "printf '\\033]633;D;0\\007'; read -r _"]
         let env = ["TERM=xterm-256color", "LANG=en_US.UTF-8"]
 
         let cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
@@ -216,7 +218,8 @@ func runTerminalTests() throws {
                 }
             }
 
-            let deadline = Date().addingTimeInterval(2.0)
+            // 完了を受け取った時点で抜けるので、締め切りは高負荷時の起動遅れに備えた上限。
+            let deadline = Date().addingTimeInterval(10.0)
             var buf = [UInt8](repeating: 0, count: 4096)
             while Date() < deadline && finishedCode == nil {
                 var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
