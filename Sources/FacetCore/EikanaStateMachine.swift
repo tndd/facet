@@ -16,16 +16,22 @@ public final class EikanaStateMachine {
     public static let leftCommandKeyCode: UInt16 = 55
     public static let rightCommandKeyCode: UInt16 = 54
 
-    private var activeCandidate: EikanaSide?
-    private var pressedAt: TimeInterval = 0
-    private var cancelled = false
+    private enum State {
+        case idle
+        case armed(side: EikanaSide, pressedAt: TimeInterval)
+        case cancelledWhileHeld
+    }
+
+    private var state: State = .idle
 
     public init() {}
 
     /// Call whenever any non-modifier key, mouse button, scroll, or window drag occurs.
+    /// Only cancels an in-progress Command tap; never poisons future taps when idle.
     public func cancelCurrentTap() {
-        cancelled = true
-        activeCandidate = nil
+        if case .armed = state {
+            state = .cancelledWhileHeld
+        }
     }
 
     /// Process a `flagsChanged` event.
@@ -44,42 +50,21 @@ public final class EikanaStateMachine {
         maxTapDuration: TimeInterval,
         swapLeftRight: Bool = false
     ) -> EikanaOutput? {
-        if otherModifiersPresent {
-            cancelCurrentTap()
-            return nil
-        }
-
         let side: EikanaSide?
         if keyCode == Self.leftCommandKeyCode { side = .leftCommand }
         else if keyCode == Self.rightCommandKeyCode { side = .rightCommand }
         else { side = nil }
 
-        guard let side else {
-            cancelCurrentTap()
-            return nil
-        }
-
-        if commandFlagPresent {
-            // If already cancelled while Command stays held (e.g. both Cmd keys pressed and one released),
-            // do not re-arm a new candidate until all Command keys are released.
-            if cancelled {
+        if !commandFlagPresent {
+            // All Command keys are now released: always return to `.idle` so future taps never stall.
+            let previous = state
+            state = .idle
+            guard !otherModifiersPresent,
+                  let side,
+                  case .armed(let armedSide, let pressedAt) = previous,
+                  armedSide == side else {
                 return nil
             }
-            // If another Command was already held down, cancel (both Cmd keys pressed together)
-            if activeCandidate != nil && activeCandidate != side {
-                cancelCurrentTap()
-                return nil
-            }
-            activeCandidate = side
-            pressedAt = now
-            return nil
-        } else {
-            // Command released
-            defer {
-                activeCandidate = nil
-                cancelled = false
-            }
-            guard !cancelled, activeCandidate == side else { return nil }
             let elapsed = now - pressedAt
             guard elapsed >= 0, elapsed <= maxTapDuration else { return nil }
 
@@ -90,5 +75,33 @@ public final class EikanaStateMachine {
                 return .kana
             }
         }
+
+        // Command is currently held.
+        if otherModifiersPresent {
+            state = .cancelledWhileHeld
+            return nil
+        }
+
+        guard let side else {
+            state = .cancelledWhileHeld
+            return nil
+        }
+
+        switch state {
+        case .idle:
+            state = .armed(side: side, pressedAt: now)
+        case .armed(let existingSide, _):
+            if existingSide != side {
+                // Both Command keys pressed together -> cancel until all Command keys are released.
+                state = .cancelledWhileHeld
+            } else {
+                state = .armed(side: side, pressedAt: now)
+            }
+        case .cancelledWhileHeld:
+            // Stay cancelled while Command remains held (e.g. partial release of one Cmd key
+            // or releasing Shift while still holding Command).
+            break
+        }
+        return nil
     }
 }

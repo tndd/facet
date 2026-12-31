@@ -70,8 +70,12 @@ final class InputSourceSwitcher {
         if let ascii = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue() {
             return ascii
         }
-        // 2. Fallback: search enabled keyboard input sources for ABC / US / Roman.
-        let filter = [kTISPropertyInputSourceIsSelectCapable: true] as CFDictionary
+        // 2. Fallback: search enabled keyboard input sources for ABC / US / Roman
+        // (restrict to keyboard category so palette sources like CharacterPaletteIM are never selected).
+        let filter = [
+            kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource!,
+            kTISPropertyInputSourceIsSelectCapable: true
+        ] as [CFString: Any] as CFDictionary
         guard let cfList = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] else {
             return nil
         }

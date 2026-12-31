@@ -36,11 +36,13 @@ public final class ProtectionSwitch {
 
     public func setEnabled(_ requested: Bool) -> ProtectionSwitchState {
         restoreFailed = false
-        if !requested, let session {
-            let stopped = session.stop()
-            self.session = nil
+        if !requested {
             enabled = false
+            guard let session else { return state(nil) }
+            let stopped = session.stop()
             if !stopped {
+                // Keep `session` alive (preserving `original` & recovery handle) so a retry or shutdown
+                // can finish restoring SleepDisabled, while keeping `enabled = false` so `reconcile()` never re-arms it.
                 restoreFailed = true
                 return state(ProtectionStatus(
                     idleProtected: false,
@@ -48,9 +50,10 @@ public final class ProtectionSwitch {
                     detail: "スリープ設定の復元に失敗しました。必要に応じて再試行してください。"
                 ))
             }
+            self.session = nil
             return state(nil)
         }
-        enabled = requested
+        enabled = true
         return reconcile()
     }
 

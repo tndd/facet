@@ -478,11 +478,11 @@ final class SpotlightFileSearch {
         completion: @escaping @Sendable (Bool) -> Void
     ) {
         guard isCurrentAppSearch(expectedGeneration) else { return }
+        let scopes = resolveSearchScopes()
         mdQuerySemaphore.wait()
         defer { mdQuerySemaphore.signal() }
         guard isCurrentAppSearch(expectedGeneration) else { return }
 
-        let scopes = resolveSearchScopes()
         let escaped = SpotlightQueryHelper.escapeQueryLiteral(term)
         let predicate = "kMDItemContentType == 'com.apple.application-bundle' && (kMDItemFSName == '\(escaped)*'cdw || kMDItemDisplayName == '\(escaped)*'cdw)"
 

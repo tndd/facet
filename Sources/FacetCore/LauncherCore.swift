@@ -541,7 +541,7 @@ public struct ClipboardEntry: Codable, Equatable, Identifiable, Sendable {
                 if previewCount < 140 {
                     preview.append(isBreakOrTab ? " " : ch)
                     previewCount += 1
-                } else {
+                } else if !isBreakOrTab && !ch.isWhitespace {
                     truncated = true
                 }
             }
@@ -569,6 +569,7 @@ public final class ClipboardHistoryStore {
 
     private let fileURL: URL?
     private let ioQueue = DispatchQueue(label: "facet.launcher.clipboard.io", qos: .utility)
+    private let stateLock = NSLock()
     private var dirty = false
     public private(set) var persistenceFailed = false
     private var readBlocked = false
@@ -602,7 +603,7 @@ public final class ClipboardHistoryStore {
             at: 0
         )
         trimIfNeeded()
-        dirty = true
+        setDirty(true)
         return true
     }
 
@@ -618,7 +619,7 @@ public final class ClipboardHistoryStore {
     public func remove(id: UUID) {
         if let idx = entries.firstIndex(where: { $0.id == id }) {
             entries.remove(at: idx)
-            dirty = true
+            setDirty(true)
         }
     }
 
@@ -627,30 +628,47 @@ public final class ClipboardHistoryStore {
         guard !entries.isEmpty || hadBlocked else { return }
         entries.removeAll()
         readBlocked = false
-        dirty = true
+        setDirty(true)
         flush()
+    }
+
+    private func isDirty() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return dirty
+    }
+
+    private func setDirty(_ value: Bool) {
+        stateLock.lock()
+        dirty = value
+        stateLock.unlock()
     }
 
     /// Asynchronous off-main-thread flush for periodic/debounced saves so up to 50 MB JSON never stalls UI.
     public func flushAsync() {
-        guard dirty, let fileURL, !readBlocked else { return }
+        guard isDirty(), let fileURL, !readBlocked else { return }
         let snapshot = entries
-        dirty = false
-        ioQueue.async {
+        setDirty(false)
+        ioQueue.async { [weak self] in
             do {
                 try AtomicJSONStore.write(snapshot, to: fileURL)
+                self?.stateLock.lock()
+                self?.persistenceFailed = false
+                self?.stateLock.unlock()
             } catch {
+                self?.stateLock.lock()
+                self?.dirty = true
+                self?.persistenceFailed = true
+                self?.stateLock.unlock()
                 NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
             }
         }
     }
 
     public func flush() {
-        guard dirty, let fileURL else {
-            ioQueue.sync {}
-            return
-        }
-        guard !readBlocked else { return }
+        // Wait for any in-flight async flush so failed writes restore `dirty = true` before checking.
+        ioQueue.sync {}
+        guard isDirty(), let fileURL, !readBlocked else { return }
         let snapshot = entries
         var failed = false
         ioQueue.sync {
@@ -661,10 +679,12 @@ public final class ClipboardHistoryStore {
                 NSLog("履歴の保存失敗 (%ld)", (error as NSError).code)
             }
         }
+        stateLock.lock()
         if !failed {
             dirty = false
         }
         persistenceFailed = failed
+        stateLock.unlock()
     }
 
     private func trimIfNeeded() {

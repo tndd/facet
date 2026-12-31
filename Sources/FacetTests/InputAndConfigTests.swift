@@ -75,6 +75,35 @@ func runInputAndConfigTests() throws {
         _ = sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 6.02, maxTapDuration: 0.4)
         _ = sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 6.05, maxTapDuration: 0.4)
         check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 6.08, maxTapDuration: 0.4) == nil, "Both Cmd keys pressed together never re-arm on partial release")
+
+        // Regression (#49): normal typing/click/scroll calls cancelCurrentTap() while idle;
+        // the very first Command tap afterwards must still fire on the 1st press (never require 2 presses).
+        sm.cancelCurrentTap()
+        sm.cancelCurrentTap()
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 7.0, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 7.08, maxTapDuration: 0.4) == .eisu, "Left Cmd fires on first tap immediately after idle cancelCurrentTap()")
+        sm.cancelCurrentTap()
+        _ = sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 7.5, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: false, otherModifiersPresent: false, now: 7.58, maxTapDuration: 0.4) == .kana, "Right Cmd fires on first tap immediately after idle cancelCurrentTap()")
+
+        // Standalone Shift press/release or Cmd+Shift releasing Cmd first must never poison the next Command tap.
+        _ = sm.handleFlagsChanged(keyCode: 56, commandFlagPresent: false, otherModifiersPresent: true, now: 8.0, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 56, commandFlagPresent: false, otherModifiersPresent: false, now: 8.05, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 8.1, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 8.16, maxTapDuration: 0.4) == .eisu, "First Cmd tap fires after standalone Shift press/release")
+
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 9.0, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 56, commandFlagPresent: true, otherModifiersPresent: true, now: 9.02, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: true, now: 9.05, maxTapDuration: 0.4) == nil, "Cmd+Shift releasing Cmd first cancels tap")
+        _ = sm.handleFlagsChanged(keyCode: 56, commandFlagPresent: false, otherModifiersPresent: false, now: 9.08, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: true, otherModifiersPresent: false, now: 9.2, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 54, commandFlagPresent: false, otherModifiersPresent: false, now: 9.26, maxTapDuration: 0.4) == .kana, "First Cmd tap fires after Cmd+Shift released Cmd first")
+
+        // Cmd+Shift releasing Shift first while still holding Cmd must NOT fire on final Cmd release.
+        _ = sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: true, otherModifiersPresent: false, now: 10.0, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 56, commandFlagPresent: true, otherModifiersPresent: true, now: 10.02, maxTapDuration: 0.4)
+        _ = sm.handleFlagsChanged(keyCode: 56, commandFlagPresent: true, otherModifiersPresent: false, now: 10.05, maxTapDuration: 0.4)
+        check(sm.handleFlagsChanged(keyCode: 55, commandFlagPresent: false, otherModifiersPresent: false, now: 10.08, maxTapDuration: 0.4) == nil, "Cmd+Shift releasing Shift first does not fire on Cmd release")
     }
 
     // 2. WindowResizeGeometry tests
@@ -154,6 +183,17 @@ func runInputAndConfigTests() throws {
             updated.menuBarMode = .expanded
             check(ConfigStore.save(updated, to: suite), "ConfigStore saves cleanly after corrupt backup")
             check(ConfigStore.load(from: suite).menuBarMode == .expanded, "Saved config persists after recovery")
+        }
+
+        // Read-only load (used by Staging seeding from production suite) must never mutate or delete source defaults.
+        let roSuiteName = "dev.tndd.Facet.test.config.ro.\(UUID().uuidString)"
+        if let roSuite = UserDefaults(suiteName: roSuiteName) {
+            defer { roSuite.removePersistentDomain(forName: roSuiteName) }
+            let raw = Data("corrupt-prod".utf8)
+            roSuite.set(raw, forKey: "facet.appConfig.v1")
+            _ = ConfigStore.load(from: roSuite, recoverOnFailure: false)
+            check(roSuite.data(forKey: "facet.appConfig.v1") == raw && roSuite.object(forKey: "facet.appConfig.v1.corruptBackup") == nil,
+                  "Read-only ConfigStore.load leaves source UserDefaults untouched on decode failure")
         }
     }
 }

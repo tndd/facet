@@ -215,10 +215,6 @@ private struct KeyRuleEditorSheet: View {
     let ruleID: UUID
     let onDismiss: () -> Void
 
-    private var ruleIndex: Int? {
-        state.config.keyBindings.firstIndex(where: { $0.id == ruleID })
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             HStack {

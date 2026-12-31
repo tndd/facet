@@ -55,6 +55,16 @@ final class LiveTelemetryStore: ObservableObject {
         }
     }
 
+    func updateBatteryOnly(_ battery: BatteryReading, date: Date, publishToSwiftUI: Bool) {
+        if publishToSwiftUI {
+            objectWillChange.send()
+        }
+        var updated = snapshot
+        updated.date = date
+        updated.battery = battery
+        snapshot = updated
+    }
+
     func updateTopMemoryProcesses(_ procs: [TopMemoryProcess], publishToSwiftUI: Bool) {
         guard procs != topMemoryProcesses else { return }
         if publishToSwiftUI { objectWillChange.send() }
@@ -154,8 +164,14 @@ final class TrackpadTelemetryStore: ObservableObject {
 final class DrawerStore: ObservableObject {
     private(set) var icons: [MenuIcon] = []
     private(set) var hiddenIDs: Set<CGWindowID> = []
-    @Published var isBusy: Bool = false
+    private(set) var isBusy: Bool = false
     @Published var statusMessage: String?
+
+    func setBusy(_ busy: Bool) {
+        guard isBusy != busy else { return }
+        objectWillChange.send()
+        isBusy = busy
+    }
 
     func update(icons newIcons: [MenuIcon], hiddenIDs newHidden: Set<CGWindowID>, isBusy newBusy: Bool) {
         guard newIcons != icons || newHidden != hiddenIDs || newBusy != isBusy else { return }

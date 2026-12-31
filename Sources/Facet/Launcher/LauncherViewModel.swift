@@ -477,10 +477,13 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func activateSelected(alternate: Bool = false) {
-        guard let item = selectedResult else {
-            if validating { pendingReturn = alternate }
+        // When an async validate() is in flight for the latest query, queue the Return press
+        // instead of launching a stale candidate still displayed from the previous query.
+        if validating {
+            pendingReturn = alternate
             return
         }
+        guard let item = selectedResult else { return }
         activate(item, alternate: alternate)
     }
 
@@ -557,6 +560,11 @@ final class LauncherViewModel: ObservableObject {
     private var bundleAppPathCache: [String: String] = [:]
     private var bundleAppMissing: Set<String> = []
 
+    func clearAppIconLookupCache() {
+        bundleAppPathCache.removeAll()
+        bundleAppMissing.removeAll()
+    }
+
     func icon(for item: LauncherResultKind) -> NSImage? {
         switch item {
         case .app(let app):
@@ -572,9 +580,11 @@ final class LauncherViewModel: ObservableObject {
                 return nil
             }
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                if bundleAppPathCache.count >= 256 { bundleAppPathCache.removeAll() }
                 bundleAppPathCache[bid] = url.path
                 return appIndex.icon(forPath: url.path)
             }
+            if bundleAppMissing.count >= 256 { bundleAppMissing.removeAll() }
             bundleAppMissing.insert(bid)
             return nil
         case .command:
@@ -869,6 +879,7 @@ final class LauncherViewModel: ObservableObject {
         pendingReturn = nil
         validating = false
         searchGeneration &+= 1
+        validationID &+= 1
         activation?.cancel()
         validation?.cancel()
         validation = nil

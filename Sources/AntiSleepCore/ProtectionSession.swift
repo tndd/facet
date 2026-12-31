@@ -72,15 +72,20 @@ public final class ProtectionSession {
     }
 
     public func stop() -> Bool {
+        var sleepRestored = true
         if changedSetting, let original {
             if backend.readSleepDisabled() != original {
                 _ = backend.setSleepDisabled(original)
-                guard backend.readSleepDisabled() == original else { return false }
+                sleepRestored = (backend.readSleepDisabled() == original)
             }
-            changedSetting = false
+            if sleepRestored {
+                changedSetting = false
+            }
         }
-        // Always attempt both teardown operations (avoid short-circuiting disarmRecovery if idle release fails).
+        // Always release the idle assertion even if SleepDisabled restoration failed.
         let releasedIdle = backend.releaseIdleAssertion()
+        // Keep the recovery monitor armed if SleepDisabled could not be restored yet so a crash still restores `original`.
+        guard sleepRestored else { return false }
         let disarmed = backend.disarmRecovery()
         return releasedIdle && disarmed
     }

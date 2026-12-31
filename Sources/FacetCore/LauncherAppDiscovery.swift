@@ -11,17 +11,54 @@ public enum LauncherAppDiscovery {
     ]
 
     /// アップデートや削除でディレクトリだけ残ったバンドルを候補にしない。
-    /// Avoids `Bundle(path:)` to prevent process-global CFBundle leaks and stale executable caches.
+    /// Avoids `Bundle(path:)` to prevent process-global CFBundle leaks and stale executable caches,
+    /// while supporting standard macOS bundles, Apple Silicon wrapped iOS apps, and omitted `CFBundleExecutable`.
     public static func isLaunchable(_ path: String) -> Bool {
-        let plistPath = (path as NSString).appendingPathComponent("Contents/Info.plist")
-        guard let data = FileManager.default.contents(atPath: plistPath),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-              let execName = plist["CFBundleExecutable"] as? String,
-              !execName.isEmpty else {
-            return false
+        let fm = FileManager.default
+        let nsPath = path as NSString
+        let fallbackExecName = (nsPath.lastPathComponent as NSString).deletingPathExtension
+
+        func readExecName(plistPath: String) -> String? {
+            guard let data = fm.contents(atPath: plistPath),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+                return nil
+            }
+            if let execName = plist["CFBundleExecutable"] as? String, !execName.isEmpty {
+                return execName
+            }
+            return fallbackExecName.isEmpty ? nil : fallbackExecName
         }
-        let execPath = ((path as NSString).appendingPathComponent("Contents/MacOS") as NSString).appendingPathComponent(execName)
-        return FileManager.default.isExecutableFile(atPath: execPath)
+
+        // 1. Standard macOS bundle: Contents/Info.plist -> Contents/MacOS/<exec>
+        let macPlist = nsPath.appendingPathComponent("Contents/Info.plist")
+        if let execName = readExecName(plistPath: macPlist) {
+            let execPath = (nsPath.appendingPathComponent("Contents/MacOS") as NSString).appendingPathComponent(execName)
+            if fm.isExecutableFile(atPath: execPath) {
+                return true
+            }
+        }
+
+        // 2. Wrapped iOS / iPadOS app on Apple Silicon: WrappedBundle/Info.plist -> WrappedBundle/<exec>
+        let wrappedRoot = nsPath.appendingPathComponent("WrappedBundle")
+        if fm.fileExists(atPath: wrappedRoot) {
+            let resolved = URL(fileURLWithPath: wrappedRoot).resolvingSymlinksInPath().path as NSString
+            let wrappedPlist = resolved.appendingPathComponent("Info.plist")
+            if let execName = readExecName(plistPath: wrappedPlist) {
+                if fm.isExecutableFile(atPath: resolved.appendingPathComponent(execName)) {
+                    return true
+                }
+            }
+        }
+
+        // 3. Flat / non-Contents bundle: Info.plist -> <exec>
+        let flatPlist = nsPath.appendingPathComponent("Info.plist")
+        if let execName = readExecName(plistPath: flatPlist) {
+            if fm.isExecutableFile(atPath: nsPath.appendingPathComponent(execName)) {
+                return true
+            }
+        }
+
+        return false
     }
 
     public static func watchDirectories(in roots: [String]) -> Set<String> {

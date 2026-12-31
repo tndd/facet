@@ -235,4 +235,35 @@ func runTerminalTests() throws {
             facet_pty_force_kill_group(pid)
         }
     }
+
+    // Wide-character boundary preservation in ICH (insert), DCH (delete), and ECH (erase)
+    do {
+        // 1. Delete 1 char before a wide character ('Bあ'): 'あ' must remain intact (width 2 + width 0).
+        let emuDch = TerminalEmulator(cols: 10, rows: 2)
+        emuDch.feed(Data("BあZ\u{1B}[1;1H\u{1B}[1P".utf8))
+        let rowDch = emuDch.snapshot().grid[0]
+        check(rowDch[0].character == "あ" && rowDch[0].width == 2 && rowDch[1].width == 0 && rowDch[2].character == "Z",
+              "DCH deleting cell before wide char keeps wide char pair intact")
+
+        // 2. Insert 1 char at the start of a wide character ('あ'): shifted wide char must remain intact.
+        let emuIch = TerminalEmulator(cols: 10, rows: 2)
+        emuIch.feed(Data("あZ\u{1B}[1;1H\u{1B}[1@".utf8))
+        let rowIch = emuIch.snapshot().grid[0]
+        check(rowIch[0].character == " " && rowIch[1].character == "あ" && rowIch[1].width == 2 && rowIch[2].width == 0 && rowIch[3].character == "Z",
+              "ICH inserting before wide char shifts intact wide char pair without breaking continuation cell")
+
+        // 3. Insert 1 char at the trailing continuation cell (col 1 of 'あ'): no orphaned width==0 cell remains.
+        let emuIchMid = TerminalEmulator(cols: 10, rows: 2)
+        emuIchMid.feed(Data("あZ\u{1B}[1;2H\u{1B}[1@".utf8))
+        let rowIchMid = emuIchMid.snapshot().grid[0]
+        check(!rowIchMid.contains(where: { $0.width == 0 }),
+              "ICH splitting a wide char leaves no orphaned width==0 continuation cell")
+
+        // 4. Erase 1 char right before a wide character ('Bあ'): 'あ' outside erased span stays intact.
+        let emuEch = TerminalEmulator(cols: 10, rows: 2)
+        emuEch.feed(Data("Bあ\u{1B}[1;1H\u{1B}[1X".utf8))
+        let rowEch = emuEch.snapshot().grid[0]
+        check(rowEch[0].character == " " && rowEch[1].character == "あ" && rowEch[1].width == 2 && rowEch[2].width == 0,
+              "ECH erasing cell immediately before wide char preserves the adjacent wide char")
+    }
 }

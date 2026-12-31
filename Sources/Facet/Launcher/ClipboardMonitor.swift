@@ -92,6 +92,9 @@ final class ClipboardMonitor {
     /// Gives the target app 90ms to write to NSPasteboard, then checks once.
     func notifyPotentialCopy() {
         guard enabled && !asleep else { return }
+        if currentTimerInterval >= 20.0 {
+            updateTimer()
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
             self?.checkNow()
         }
@@ -140,11 +143,13 @@ final class ClipboardMonitor {
         lastChangeCount = pb.changeCount
 
         // Move selected item to the top of history too
-        _ = store.record(
+        if store.record(
             text: entry.text,
             sourceAppName: entry.sourceAppName,
             sourceBundleID: entry.sourceBundleID
-        )
+        ) {
+            scheduleAsyncFlush()
+        }
         onChanged?()
     }
 
@@ -191,6 +196,9 @@ final class ClipboardMonitor {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self, !self.asleep else { return }
+                        if self.currentTimerInterval >= 20.0 {
+                            self.updateTimer()
+                        }
                         self.checkNow()
                     }
                 }
@@ -202,7 +210,10 @@ final class ClipboardMonitor {
     }
 
     private func desiredPollingInterval() -> TimeInterval {
-        let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+        // kCGAnyInputEventType (~0 / UInt32.max) tracks elapsed time since any keyboard/mouse/tablet input;
+        // `.null` (0) is never updated by user input and stays permanently idle.
+        let anyInput = CGEventType(rawValue: UInt32.max) ?? .null
+        let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
         if idleSeconds >= 60.0 {
             return 30.0
         }

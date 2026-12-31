@@ -92,27 +92,34 @@ final class TerminalSession: ObservableObject {
 
     let emulator = TerminalEmulator(cols: 96, rows: 28)
 
-    /// Shared thread-safe holder for the active PTY master file descriptor so read/write queues,
-    /// resize ioctls, cancel handlers, and deinit never double-close or write to a closed/recycled FD.
+    /// Shared thread-safe holder for the active PTY master file descriptor using a reader-writer lock:
+    /// read(), write()/poll(), and ioctl(TIOCSWINSZ) run concurrently under shared read locks,
+    /// while closeIfOpen() takes an exclusive write lock so the FD is never closed/recycled mid-use.
     private final class PTYFDHolder: @unchecked Sendable {
-        private let lock = NSLock()
+        private var rwlock = pthread_rwlock_t()
         private var fd: Int32
 
         init(_ fd: Int32) {
             self.fd = fd
+            pthread_rwlock_init(&rwlock, nil)
+        }
+
+        deinit {
+            closeIfOpen()
+            pthread_rwlock_destroy(&rwlock)
         }
 
         func withFD<R>(_ body: (Int32) -> R) -> R {
-            lock.lock()
-            defer { lock.unlock() }
+            pthread_rwlock_rdlock(&rwlock)
+            defer { pthread_rwlock_unlock(&rwlock) }
             return body(fd)
         }
 
         func closeIfOpen() {
-            lock.lock()
+            pthread_rwlock_wrlock(&rwlock)
             let current = fd
             fd = -1
-            lock.unlock()
+            pthread_rwlock_unlock(&rwlock)
             if current >= 0 {
                 Darwin.close(current)
             }
@@ -121,12 +128,14 @@ final class TerminalSession: ObservableObject {
 
     /// Backpressure gate between readQueue and @MainActor so fast PTY producers (`yes`, `cat huge.log`)
     /// pause kernel reads instead of flooding MainActor memory and freezing UI input.
+    /// All suspend()/resume() calls are serialized inside `lock` to prevent libdispatch over-resume crashes.
     private final class ReadBackpressure: @unchecked Sendable {
         private let lock = NSLock()
         private let highWaterBytes = 512 * 1024
         private let lowWaterBytes = 128 * 1024
         private var pendingBytes = 0
         private var suspended = false
+        private var cancelled = false
         private weak var source: DispatchSourceRead?
 
         init(source: DispatchSourceRead) {
@@ -135,42 +144,33 @@ final class TerminalSession: ObservableObject {
 
         func recordEnqueued(_ bytes: Int) {
             lock.lock()
+            defer { lock.unlock() }
+            guard !cancelled, let src = source else { return }
             pendingBytes += bytes
-            var shouldSuspend = false
             if !suspended && pendingBytes >= highWaterBytes {
                 suspended = true
-                shouldSuspend = true
-            }
-            let src = source
-            lock.unlock()
-            if shouldSuspend {
-                src?.suspend()
+                src.suspend()
             }
         }
 
         func recordConsumed(_ bytes: Int) {
             lock.lock()
+            defer { lock.unlock() }
             pendingBytes = max(0, pendingBytes - bytes)
-            var shouldResume = false
-            if suspended && pendingBytes <= lowWaterBytes {
-                suspended = false
-                shouldResume = true
-            }
-            let src = source
-            lock.unlock()
-            if shouldResume {
-                src?.resume()
-            }
+            guard !cancelled, suspended, pendingBytes <= lowWaterBytes, let src = source else { return }
+            suspended = false
+            src.resume()
         }
 
         func releaseBeforeCancel() {
             lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
             let wasSuspended = suspended
             suspended = false
             pendingBytes = 0
             let src = source
             source = nil
-            lock.unlock()
             // libdispatch requires a suspended source to be resumed before final deallocation.
             if wasSuspended {
                 src?.resume()
@@ -200,21 +200,28 @@ final class TerminalSession: ObservableObject {
 
     private final class PathExecutablesCache: @unchecked Sendable {
         static let shared = PathExecutablesCache()
+        private static let ttlSeconds: TimeInterval = 60.0
         private let lock = NSLock()
-        private var entries: [String: Set<String>] = [:]
+        private var entries: [String: (fetchedAt: TimeInterval, executables: Set<String>)] = [:]
 
         func get(_ pathEnv: String) -> Set<String>? {
+            let now = ProcessInfo.processInfo.systemUptime
             lock.lock()
             defer { lock.unlock() }
-            return entries[pathEnv]
+            guard let entry = entries[pathEnv], (now - entry.fetchedAt) <= Self.ttlSeconds else {
+                entries.removeValue(forKey: pathEnv)
+                return nil
+            }
+            return entry.executables
         }
 
         func set(_ pathEnv: String, executables: Set<String>) {
+            let now = ProcessInfo.processInfo.systemUptime
             lock.lock()
             if entries.count >= 8 {
                 entries.removeAll()
             }
-            entries[pathEnv] = executables
+            entries[pathEnv] = (now, executables)
             lock.unlock()
         }
     }
@@ -269,9 +276,11 @@ final class TerminalSession: ObservableObject {
             holder?.closeIfOpen()
         }
         if pid > 0 {
-            _ = facet_pty_terminate_group(pid)
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
-                facet_pty_force_kill_group(pid)
+            let reaped = facet_pty_terminate_group(pid)
+            if reaped == 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+                    facet_pty_force_kill_group(pid)
+                }
             }
         }
         if let dir {
@@ -423,19 +432,24 @@ final class TerminalSession: ObservableObject {
                 }
                 let byteCount = combined.count
                 backpressure.recordEnqueued(byteCount)
-                Task { @MainActor [weak self] in
+                // Use DispatchQueue.main.async for strict FIFO ordering across chunks and EOF.
+                DispatchQueue.main.async { [weak self] in
                     defer { backpressure.recordConsumed(byteCount) }
-                    guard let self, self.sessionGeneration == gen else { return }
-                    self.consumePTYData(combined)
+                    MainActor.assumeIsolated {
+                        guard let self, self.sessionGeneration == gen else { return }
+                        self.consumePTYData(combined)
+                    }
                 }
             }
 
             if eof {
                 backpressure.releaseBeforeCancel()
                 source.cancel()
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionGeneration == gen else { return }
-                    self.handleShellExited()
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.sessionGeneration == gen else { return }
+                        self.handleShellExited()
+                    }
                 }
             }
         }
@@ -821,7 +835,7 @@ final class TerminalSession: ObservableObject {
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 var offset = 0
-                let deadline = Date().addingTimeInterval(2.0)
+                let deadline = ProcessInfo.processInfo.systemUptime + 2.0
                 while offset < data.count {
                     let step = holder.withFD { fd -> (written: Int, err: Int32, closed: Bool) in
                         guard fd >= 0 else { return (0, 0, true) }
@@ -835,15 +849,18 @@ final class TerminalSession: ObservableObject {
                     }
                     if step.err == EINTR { continue }
                     if step.err == EAGAIN || step.err == EWOULDBLOCK {
-                        let remainingMs = Int32(max(0, (deadline.timeIntervalSinceNow * 1000.0).rounded()))
+                        let remainingDouble = max(0.0, (deadline - ProcessInfo.processInfo.systemUptime) * 1000.0).rounded()
+                        let remainingMs = Int32(min(Double(Int32.max), remainingDouble))
                         guard remainingMs > 0 else { break }
+                        // Shared rdlock allows readQueue & resize() to run concurrently; cap slice to 20ms
+                        // so closeIfOpen()'s exclusive wrlock never stalls.
                         let ready = holder.withFD { fd -> Bool in
                             guard fd >= 0 else { return false }
                             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                            let r = poll(&pfd, 1, min(remainingMs, 100))
+                            let r = poll(&pfd, 1, min(remainingMs, 20))
                             return r > 0 && (pfd.revents & Int16(POLLOUT)) != 0
                         }
-                        if !ready && Date() >= deadline { break }
+                        if !ready && ProcessInfo.processInfo.systemUptime >= deadline { break }
                         continue
                     }
                     break

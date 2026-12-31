@@ -131,8 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         case .singleIcon, .expanded:
             lastExpandedKey = nil
             lastSingleIconAntiSleep = nil
-            updateStatusItemAppearance()
             item.isVisible = true
+            updateStatusItemAppearance()
         }
     }
 
@@ -149,8 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             button.image = MenuBarRenderer.consoleIcon(antiSleepActive: antiSleepActive)
         case .expanded:
             let snap = state.telemetry.snapshot
-            let isDarkBar = button.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .darkAqua
-                || button.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight]) == .vibrantDark
+            let matched = button.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight])
+            let isDarkBar = (matched == .darkAqua || matched == .vibrantDark)
             let key = MenuBarRenderer.expandedRenderKey(
                 snapshot: snap,
                 antiSleepActive: antiSleepActive,
