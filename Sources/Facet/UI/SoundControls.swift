@@ -145,6 +145,7 @@ struct SoundPopoverCard: View {
 
     private static let rowHeight: CGFloat = 24
     private static let visibleRows = 4
+    private static let chevronWidth: CGFloat = 14
 
     private var sound: SoundConfig { state.config.sound }
 
@@ -157,7 +158,6 @@ struct SoundPopoverCard: View {
         VStack(alignment: .leading, spacing: 4) {
             masterRow
             if processing {
-                detailsHeader
                 if expanded {
                     apps
                     equalizer
@@ -183,28 +183,18 @@ struct SoundPopoverCard: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private var detailsHeader: some View {
+    /// アプリとイコライザの開閉。全体音量の行の右端に置く。
+    private var expandButton: some View {
         Button { expanded.toggle() } label: {
-            HStack(spacing: 6) {
-                Text("詳細").fontWeight(.semibold)
-                Spacer()
-                Text(summary).foregroundStyle(.secondary).lineLimit(1)
-                Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .font(.system(size: 11))
-            .frame(height: 20)
-            .contentShape(Rectangle())
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: Self.chevronWidth, height: Self.rowHeight)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(expanded ? "展開中" : "折りたたみ中")
-    }
-
-    private var summary: String {
-        var parts: [String] = []
-        if !store.apps.isEmpty { parts.append("\(store.apps.count)アプリ") }
-        parts.append(sound.eqEnabled ? (sound.matchingPreset?.name ?? "カスタム") : "EQオフ")
-        return parts.joined(separator: "・")
+        .help(expanded ? "アプリとイコライザを閉じる" : "アプリとイコライザを開く")
+        .accessibilityLabel(expanded ? "アプリとイコライザを閉じる" : "アプリとイコライザを開く")
     }
 
     private var masterRow: some View {
@@ -222,6 +212,7 @@ struct SoundPopoverCard: View {
                 Text("この出力先は調整できません").foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
+            if processing { expandButton }
         }
         .font(.system(size: 11))
         .controlSize(.mini)
@@ -262,6 +253,8 @@ struct SoundPopoverCard: View {
                 }
             }
             percent(muted ? nil : volume)
+            // 全体音量の行とスライダーの幅をそろえる。
+            Color.clear.frame(width: Self.chevronWidth, height: 1)
         }
         .font(.system(size: 11))
         .controlSize(.mini)
