@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import FacetCore
+import ServiceManagement
 
 struct OverviewSettingsPane: View {
     @ObservedObject var state: AppState
@@ -28,6 +29,26 @@ struct OverviewSettingsPane: View {
                         buttonTitle: "設定を開く…"
                     ) {
                         state.promptAccessibilityPermission()
+                    }
+                }
+            }
+
+            if let notice = state.recoveryNotice {
+                Section {
+                    InlineAlertCard(
+                        icon: "externaldrive.badge.exclamationmark",
+                        tint: .orange,
+                        title: "読み込めないデータを退避しました",
+                        message: notice.message,
+                        buttonTitle: "確認した"
+                    ) {
+                        state.acknowledgeRecoveryNotice()
+                    }
+                    if !notice.files.isEmpty {
+                        Button("退避先を Finder で表示") {
+                            NSWorkspace.shared.activateFileViewerSelecting(notice.files)
+                        }
+                        .controlSize(.small)
                     }
                 }
             }
@@ -160,6 +181,18 @@ struct OverviewSettingsPane: View {
                     set: { state.setLaunchAtLogin($0) }
                 ))
                 .disabled(state.isStaging)
+
+                if let issue = state.launchAtLoginIssue {
+                    InlineAlertCard(
+                        icon: "exclamationmark.triangle.fill",
+                        tint: .orange,
+                        title: issue.needsApproval ? "ログイン項目の許可が必要です" : "ログイン時起動を変更できません",
+                        message: issue.message,
+                        buttonTitle: "ログイン項目を開く…"
+                    ) {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                }
 
                 HStack(spacing: 12) {
                     StatusPill(

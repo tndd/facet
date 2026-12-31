@@ -185,10 +185,49 @@ func runInputAndConfigTests() throws {
             let fallback = ConfigStore.load(from: suite)
             check(fallback.menuBarMode == .singleIcon && fallback.keyBindings.count == 4, "Corrupt config falls back to defaults")
             check(suite.data(forKey: "facet.appConfig.v1.corruptBackup") == Data("corrupt-json".utf8), "Corrupt config is backed up before clearing")
+            check(ConfigStore.recoveredItems(in: suite) == [""], "Whole-config recovery is reported")
+            ConfigStore.acknowledgeRecovery(in: suite)
             var updated = fallback
             updated.menuBarMode = .expanded
             check(ConfigStore.save(updated, to: suite), "ConfigStore saves cleanly after corrupt backup")
             check(ConfigStore.load(from: suite).menuBarMode == .expanded, "Saved config persists after recovery")
+        }
+
+        // 解釈できない項目があっても、他の設定は残す。
+        if let suite = UserDefaults(suiteName: suiteName) {
+            suite.removePersistentDomain(forName: suiteName)
+            defer { suite.removePersistentDomain(forName: suiteName) }
+            var custom = AppConfig()
+            custom.menuBarMode = .expanded
+            custom.eikana.maxTapDurationMs = 250
+            custom.scroll.scrollLines = 7
+            var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(custom)) as! [String: Any]
+            var rules = json["keyBindings"] as! [[String: Any]]
+            rules[0]["action"] = ["actionFromNewerVersion": [String: Any]()]
+            json["keyBindings"] = rules
+            var scroll = json["scroll"] as! [String: Any]
+            scroll["scrollUnitMode"] = "byMagic"
+            json["scroll"] = scroll
+            json["windowControl"] = "broken"
+            let raw = try JSONSerialization.data(withJSONObject: json)
+            suite.set(raw, forKey: "facet.appConfig.v1")
+
+            let readOnly = ConfigStore.load(from: suite, recoverOnFailure: false)
+            check(readOnly.eikana.maxTapDurationMs == 250 && suite.data(forKey: "facet.appConfig.v1") == raw,
+                  "Read-only partial load leaves the source untouched")
+
+            let loaded = ConfigStore.load(from: suite)
+            check(loaded.menuBarMode == .expanded && loaded.eikana.maxTapDurationMs == 250 && loaded.scroll.scrollLines == 7,
+                  "Readable settings survive a partial failure")
+            check(loaded.keyBindings == Array(custom.keyBindings.dropFirst()), "Only the unreadable key rule is dropped")
+            check(loaded.scroll.scrollUnitMode == .byLines && loaded.windowControl == WindowControlConfig(),
+                  "Unreadable field and section fall back to defaults")
+            check(Set(ConfigStore.recoveredItems(in: suite)) == ["keyBindings", "scroll.scrollUnitMode", "windowControl"],
+                  "Recovered items are reported")
+            check(suite.data(forKey: ConfigStore.corruptBackupKey) == raw, "Original payload is backed up")
+            ConfigStore.acknowledgeRecovery(in: suite)
+            _ = ConfigStore.load(from: suite)
+            check(ConfigStore.recoveredItems(in: suite).isEmpty, "Cleaned config is not reported again")
         }
 
         // Read-only load (used by Staging seeding from production suite) must never mutate or delete source defaults.

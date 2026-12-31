@@ -69,6 +69,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         applyMenuBarMode()
         state.startServices()
+        // 履歴は起動直後に読み込むものと遅れて読み込むものがあるため、少し待ってから知らせる。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self else { return }
+            self.state.refreshRecoveryNotice()
+            guard self.state.recoveryNotice != nil else { return }
+            self.noteWarning.show(message: "読み込めないデータを退避しました。設定の概要で確認できます",
+                                  symbol: "exclamationmark.triangle", duration: 5)
+        }
 
         // Open menu window on direct launch (e.g. from Alfred or Finder), but stay in the background
         // when started as a login item or with --background.

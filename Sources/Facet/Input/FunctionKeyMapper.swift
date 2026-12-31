@@ -156,6 +156,13 @@ final class FunctionKeyMapper {
         }
     }
 
+    /// Facet が割り当てていた場合だけ、非同期で解除する。
+    func clear() {
+        var config = AppConfig()
+        config.remapTopRowWithoutFn = false
+        apply(config: config)
+    }
+
     func resetSync() {
         lock.lock()
         let hadApplied = mayHaveMapping || isApplying || pendingPayload != nil

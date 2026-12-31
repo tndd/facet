@@ -42,6 +42,9 @@ final class AppState: ObservableObject {
 
     @Published var capturingRuleID: UUID?
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    /// ログイン時起動の登録・解除がうまくいかなかった理由。
+    @Published var launchAtLoginIssue: LaunchAtLoginIssue?
+    @Published private(set) var recoveryNotice: RecoveryNotice?
 
     /// Environment holding staging flag, isolated UserDefaults suite, and storage paths.
     let environment: AppEnvironment
@@ -221,6 +224,17 @@ final class AppState: ObservableObject {
             return
         }
 
+        // 許可の取り消しはポーリングしていないため、TCC の変更通知で確認し直す。反映は通知より少し遅れる。
+        workspaceObservers.append(
+            DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main
+            ) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    MainActor.assumeIsolated { self?.refreshPermissionsAndEngines() }
+                }
+            }
+        )
+
         // Start AntiSleep protection only if configured; powerTimer runs on demand while active.
         if config.antiSleepOnLaunch {
             setAntiSleepEnabled(true)
@@ -293,6 +307,7 @@ final class AppState: ObservableObject {
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             NotificationCenter.default.removeObserver(obs)
+            DistributedNotificationCenter.default().removeObserver(obs)
         }
         workspaceObservers.removeAll()
         forceTouchMonitor.stop()
@@ -304,6 +319,20 @@ final class AppState: ObservableObject {
         inputEngine.stop()
         try? await menuDrawer.engine.restoreAll(keepSelection: true)
         await antiSleep.shutdown()
+    }
+
+    // MARK: - Recovered Data
+
+    func refreshRecoveryNotice() {
+        recoveryNotice = RecoveryNotice.pending(
+            historyFiles: [environment.clipboardHistoryURL, environment.frecencyURL, environment.batteryHistoryURL],
+            defaults: environment.defaults
+        )
+    }
+
+    func acknowledgeRecoveryNotice() {
+        recoveryNotice?.acknowledge(in: environment.defaults)
+        recoveryNotice = nil
     }
 
     // MARK: - Permissions & Conflicts
@@ -328,6 +357,8 @@ final class AppState: ObservableObject {
     func refreshPermissionsAndEngines() {
         let trusted = AXIsProcessTrusted()
         antiSleep.refreshHelperAvailability(force: false)
+        refreshLaunchAtLogin()
+        refreshRecoveryNotice()
         applyAccessibilityTrust(trusted)
     }
 
@@ -345,7 +376,8 @@ final class AppState: ObservableObject {
             launcher.clipboardMonitor.setHasTapCopyDetector(false)
             return
         }
-        tapActive = trusted ? inputEngine.start() : false
+        // 権限がないときも呼び、残っているタップとキー割当を解除させる。
+        tapActive = inputEngine.start()
         if tapActive {
             inputEngine.resumeTaps()
             forceTouchMonitor.refreshPermissionsIfNeeded()
@@ -498,15 +530,26 @@ final class AppState: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
+        var failure: Error?
         do {
             if enabled {
                 try SMAppService.mainApp.register()
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
         } catch {
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            failure = error
+            NSLog("ログイン時起動の%@に失敗: %@", enabled ? "登録" : "解除", String(describing: error))
         }
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        launchAtLoginIssue = LaunchAtLoginIssue(enabling: enabled, status: status, error: failure)
+    }
+
+    /// システム設定側で許可・無効化された場合に表示を合わせる。
+    func refreshLaunchAtLogin() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        if launchAtLoginIssue?.isResolved(by: status) == true { launchAtLoginIssue = nil }
     }
 }

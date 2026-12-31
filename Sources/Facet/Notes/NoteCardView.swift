@@ -27,8 +27,8 @@ struct NoteCardView: View {
     let actions: NoteCardActions
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.notesUIScale) private var s
-    @Environment(\.notesFontScale) private var fs
+    @Environment(\.notesUIScale) var s
+    @Environment(\.notesFontScale) var fs
     @State private var isHovered: Bool = false
     @State private var showColorPopover: Bool = false
     @State private var showLabelPopover: Bool = false

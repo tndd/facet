@@ -144,7 +144,7 @@ struct InlineHashtagSuggestionStrip: View {
     var fontScale: CGFloat? = nil
     let onPick: (String) -> Void
 
-    private var fs: CGFloat { fontScale ?? scale }
+    var fs: CGFloat { fontScale ?? scale }
 
     private var matches: [String] {
         if prefix.isEmpty {
