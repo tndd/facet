@@ -44,6 +44,7 @@ final class AppState: ObservableObject {
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
     /// ログイン時起動の登録・解除がうまくいかなかった理由。
     @Published var launchAtLoginIssue: LaunchAtLoginIssue?
+    @Published private(set) var recoveryNotice: RecoveryNotice?
 
     /// Environment holding staging flag, isolated UserDefaults suite, and storage paths.
     let environment: AppEnvironment
@@ -320,6 +321,20 @@ final class AppState: ObservableObject {
         await antiSleep.shutdown()
     }
 
+    // MARK: - Recovered Data
+
+    func refreshRecoveryNotice() {
+        recoveryNotice = RecoveryNotice.pending(
+            historyFiles: [environment.clipboardHistoryURL, environment.frecencyURL, environment.batteryHistoryURL],
+            defaults: environment.defaults
+        )
+    }
+
+    func acknowledgeRecoveryNotice() {
+        recoveryNotice?.acknowledge(in: environment.defaults)
+        recoveryNotice = nil
+    }
+
     // MARK: - Permissions & Conflicts
 
     func refreshConflicts() {
@@ -343,6 +358,7 @@ final class AppState: ObservableObject {
         let trusted = AXIsProcessTrusted()
         antiSleep.refreshHelperAvailability(force: false)
         refreshLaunchAtLogin()
+        refreshRecoveryNotice()
         applyAccessibilityTrust(trusted)
     }
 

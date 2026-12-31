@@ -33,6 +33,26 @@ struct OverviewSettingsPane: View {
                 }
             }
 
+            if let notice = state.recoveryNotice {
+                Section {
+                    InlineAlertCard(
+                        icon: "externaldrive.badge.exclamationmark",
+                        tint: .orange,
+                        title: "読み込めないデータを退避しました",
+                        message: notice.message,
+                        buttonTitle: "確認した"
+                    ) {
+                        state.acknowledgeRecoveryNotice()
+                    }
+                    if !notice.files.isEmpty {
+                        Button("退避先を Finder で表示") {
+                            NSWorkspace.shared.activateFileViewerSelecting(notice.files)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
             if !state.conflictingApps.isEmpty {
                 Section {
                     InlineAlertCard(
