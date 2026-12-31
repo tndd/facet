@@ -474,7 +474,7 @@ private struct TerminalBlockCard: View, Equatable {
     }
 
     private var cardBorderColor: Color {
-        if (block.exitCode ?? 0) != 0 {
+        if block.failed {
             return Color.red.opacity(0.32)
         }
         return Color.primary.opacity(isDark ? 0.11 : 0.09)
@@ -482,7 +482,7 @@ private struct TerminalBlockCard: View, Equatable {
 
     private var statusColor: Color {
         if block.isRunning { return accent }
-        if let code = block.exitCode, code != 0 { return Color.red }
+        if block.failed { return Color.red }
         return Color.green
     }
 
@@ -606,19 +606,25 @@ private struct TerminalBlockCard: View, Equatable {
         )
     }
 
+    private var statusText: String {
+        let code = block.exitCode.map { "exit \($0)" }
+        guard block.shellExited else { return code ?? "" }
+        return "シェル終了 " + (code ?? "（状態不明）")
+    }
+
     @ViewBuilder
     private var statusBadge: some View {
         if block.isRunning {
             ProgressView()
                 .controlSize(.mini)
                 .scaleEffect(0.72)
-        } else if let code = block.exitCode {
-            if code == 0 {
+        } else if block.exitCode != nil || block.shellExited {
+            if !block.failed {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: round(11 * scale)))
                     .foregroundStyle(Color.green.opacity(0.85))
             } else {
-                Text("exit \(code)")
+                Text(statusText)
                     .font(.system(size: round(9.5 * scale), weight: .semibold, design: .monospaced))
                     .foregroundStyle(Color.red)
                     .padding(.horizontal, round(5.5 * scale))

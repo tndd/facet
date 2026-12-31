@@ -39,10 +39,10 @@ struct NotesBoardTopBar: View {
 
     @State private var showColorFilterPopover: Bool = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.notesUIScale) private var s
-    @Environment(\.notesFontScale) private var fs
+    @Environment(\.notesUIScale) var s
+    @Environment(\.notesFontScale) var fs
 
-    private var layoutMode: NotesBoardLayoutMode {
+    var layoutMode: NotesBoardLayoutMode {
         NotesBoardLayoutMode(rawValue: layoutModeRaw) ?? .grid
     }
 

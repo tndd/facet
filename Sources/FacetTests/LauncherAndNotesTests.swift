@@ -5,6 +5,32 @@ func runLauncherAndNotesTests() throws {
     do {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        // 名前を固定して、実行のたびに設定ファイルが増えないようにする。
+        let suiteName = "dev.tndd.Facet.test.recovery"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        let clips = root.appendingPathComponent("clipboard.json")
+        let ranking = root.appendingPathComponent("frecency.json")
+        func pending() -> RecoveryNotice? { RecoveryNotice.pending(historyFiles: [clips, ranking], defaults: suite) }
+        check(pending() == nil, "退避がなければ知らせない")
+        try Data("broken".utf8).write(to: ranking)
+        _ = FrecencyStore(url: ranking)
+        let notice = pending()
+        check(notice?.files.count == 1 && notice?.message.contains("起動履歴") == true
+              && notice?.message.contains(notice!.files[0].lastPathComponent) == true, "起動履歴の退避先を知らせる")
+        notice?.acknowledge(in: suite)
+        check(pending() == nil && AtomicJSONStore.quarantinedFiles(of: ranking).count == 1, "確認後は知らせず、ファイルは残す")
+        try Data("broken".utf8).write(to: clips)
+        _ = AtomicJSONStore.quarantine(clips)
+        check(pending()?.message.contains("クリップボード履歴") == true && pending()?.files.count == 1, "新しい退避だけを知らせる")
+    }
+
+    do {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let system = root.appendingPathComponent("Cryptexes/App/System/Applications")
         let apps = root.appendingPathComponent("Applications")

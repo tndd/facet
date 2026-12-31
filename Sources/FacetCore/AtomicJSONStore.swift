@@ -12,13 +12,18 @@ public enum AtomicJSONStore {
         return (try? FileManager.default.moveItem(at: url, to: backup)) != nil
     }
 
-    /// `quarantine` で退避したファイルを消す。
-    public static func removeQuarantined(_ url: URL) {
+    /// `quarantine` で退避したファイル。
+    public static func quarantinedFiles(of url: URL) -> [URL] {
         let directory = url.deletingLastPathComponent()
         let prefix = url.lastPathComponent + ".corrupt-"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasPrefix(prefix) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        return names.filter { $0.hasPrefix(prefix) }.sorted().map { directory.appendingPathComponent($0) }
+    }
+
+    /// `quarantine` で退避したファイルを消す。
+    public static func removeQuarantined(_ url: URL) {
+        for file in quarantinedFiles(of: url) {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 

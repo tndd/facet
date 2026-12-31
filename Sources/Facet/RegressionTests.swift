@@ -1,12 +1,13 @@
 #if DEBUG
 import AppKit
 import FacetCore
+import ServiceManagement
 
 /// 本番の設定・履歴を使わず、アプリ層の非同期処理を実際のファイルで検証する。
 @MainActor
 func runRegressionTests() throws {
     let suites: [(String, @MainActor (URL) throws -> Void)] = [
-        ("input", { _ in testInput(); testKeyMapping(); testLoginLaunch(); testMouseMonitor() }),
+        ("input", { _ in testInput(); testKeyMapping(); testKeyMappingNeedsTap(); testLoginLaunch(); testLoginItemIssue(); testMouseMonitor() }),
         ("clipboard", testClipboard),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
@@ -66,6 +67,32 @@ private func testKeyMapping() {
     precondition(calls.all.count == 3)
 }
 
+/// アクセシビリティ未許可（タップなし）では割り当てず、失ったら解除する。
+@MainActor
+private func testKeyMappingNeedsTap() {
+    final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        func set(_ json: String) -> Bool { lock.withLock { list.append(json); return true } }
+        var all: [String] { lock.withLock { list } }
+    }
+    let calls = Calls()
+    let mapper = FunctionKeyMapper(setMapping: { json, _ in calls.set(json) })
+    var trusted = false
+    let engine = InputEngine(config: AppConfig(), actions: SystemActions(),
+                             functionKeyMapper: mapper, canRemap: { trusted })
+    engine.update(config: AppConfig())
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    precondition(calls.all.isEmpty, "未許可ではキー割当を適用しない")
+    trusted = true
+    engine.update(config: AppConfig())
+    spin { calls.all.count == 1 && !mapper.hardwareHandledKeyCodes.isEmpty }
+    trusted = false
+    engine.update(config: AppConfig())
+    spin { calls.all.count == 2 && mapper.hardwareHandledKeyCodes.isEmpty }
+    precondition(calls.all.last == "{\"UserKeyMapping\":[]}", "許可を失ったら解除する")
+}
+
 @MainActor
 private func testLoginLaunch() {
     func launchEvent(_ reason: Int?) -> NSAppleEventDescriptor {
@@ -78,6 +105,18 @@ private func testLoginLaunch() {
     }
     precondition(AppDelegate.isLoginItemLaunch(launchEvent(Int(keyAELaunchedAsLogInItem))))
     precondition(!AppDelegate.isLoginItemLaunch(launchEvent(nil)) && !AppDelegate.isLoginItemLaunch(nil))
+}
+
+@MainActor
+private func testLoginItemIssue() {
+    let failure = CocoaError(.featureUnsupported)
+    precondition(LaunchAtLoginIssue(enabling: true, status: .enabled, error: nil) == nil)
+    precondition(LaunchAtLoginIssue(enabling: false, status: .notRegistered, error: nil) == nil)
+    let approval = LaunchAtLoginIssue(enabling: true, status: .requiresApproval, error: failure)
+    precondition(approval?.needsApproval == true && approval?.isResolved(by: .enabled) == true)
+    let failed = LaunchAtLoginIssue(enabling: true, status: .notRegistered, error: failure)
+    precondition(failed?.needsApproval == false && failed?.message.contains(failure.localizedDescription) == true)
+    precondition(LaunchAtLoginIssue(enabling: false, status: .enabled, error: failure) != nil)
 }
 
 /// 接続台数は環境で変わるため、開始・停止・再開で結果が変わらないことだけを確認する。
@@ -161,6 +200,17 @@ private func testTerminal(root: URL) {
     precondition(vm.terminalSession.isCommandRunning)
     precondition(keyHandler.handleKeyDown(deleteEvent(), in: panel) != nil && vm.effectiveMode == .terminal)
     vm.returnToAllMode()
+    // 実行中にシェルが強制終了されたら、失敗として記録を残す。
+    vm.prepareForOpen(initialMode: .terminal)
+    vm.startTerminalSessionIfNeeded()
+    let session = vm.terminalSession
+    spin { session.isShellReady }
+    session.executeCommand("kill -9 $$")
+    spin { !session.isCommandRunning }
+    precondition(session.blocks.last?.shellExited == true && session.blocks.last?.exitCode == 137)
+    precondition(vm.effectiveMode == .terminal && session.hasShellExited)
+    session.executeCommand("echo")
+    precondition(vm.effectiveMode == .all, "次の入力で閉じる")
     panel.close()
 }
 

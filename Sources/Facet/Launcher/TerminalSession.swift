@@ -41,6 +41,8 @@ final class TerminalSession: ObservableObject {
     private var launchSpec: ShellLaunchSpec?
     private var pendingCommand: String?
     private var activeBlockID: UUID?
+    /// 異常終了の記録を見せるために画面を残している状態。
+    private(set) var hasShellExited = false
     private var hasReceivedInitialReady = false
     private var sessionGeneration: UInt64 = 0
 
@@ -89,6 +91,7 @@ final class TerminalSession: ObservableObject {
         hasReceivedInitialReady = false
         pendingCommand = nil
         activeBlockID = nil
+        hasShellExited = false
         shellAliases = []
         scheduleCommandNamesRefresh(delay: 0.12)
 
@@ -118,9 +121,9 @@ final class TerminalSession: ObservableObject {
                 guard let self, self.sessionGeneration == gen else { return }
                 self.consumePTYData(data)
             },
-            onExit: { [weak self] in
+            onExit: { [weak self] status in
                 guard let self, self.sessionGeneration == gen else { return }
-                self.handleShellExited()
+                self.handleShellExited(status)
             }
         )
         guard transport != nil else {
@@ -156,6 +159,7 @@ final class TerminalSession: ObservableObject {
         emulator.activeBlockBuffer = nil
         emulator.reset()
         activeBlockID = nil
+        hasShellExited = false
         pendingCommand = nil
         isShellReady = false
         isCommandRunning = false
@@ -200,7 +204,7 @@ final class TerminalSession: ObservableObject {
             clearBlocks()
             return
         }
-        if trimmed == "exit" || trimmed == "logout" {
+        if trimmed == "exit" || trimmed == "logout" || hasShellExited {
             onRequestExit?()
             return
         }
@@ -383,7 +387,7 @@ final class TerminalSession: ObservableObject {
         sendRawInput(TerminalCommandFormatter.payload(for: cmd))
     }
 
-    private func finishActiveBlock(exitCode: Int) {
+    private func finishActiveBlock(exitCode: Int?) {
         needsBlockSync = false
         syncActiveBlockFromBuffer(includePlainText: true)
         if let activeID = activeBlockID,
@@ -400,11 +404,25 @@ final class TerminalSession: ObservableObject {
         flushUINow()
     }
 
-    private func handleShellExited() {
-        if isCommandRunning {
-            finishActiveBlock(exitCode: 0)
+    /// コマンドの実行中にシェルが強制終了された場合は、結果が分かるように画面を残す。
+    /// 次のコマンドを入力すると閉じる。
+    private func handleShellExited(_ status: ShellExitStatus) {
+        let interrupted = isCommandRunning
+        if interrupted {
+            if let activeID = activeBlockID, let idx = blocks.firstIndex(where: { $0.id == activeID }) {
+                blocks[idx].shellExited = true
+            }
+            finishActiveBlock(exitCode: status.exitCode)
         }
-        onRequestExit?()
+        if case .exited = status {
+            onRequestExit?()
+        } else if interrupted {
+            hasShellExited = true
+            transport?.terminate()
+            transport = nil
+        } else {
+            onRequestExit?()
+        }
     }
 
     private func scheduleUIFlush() {

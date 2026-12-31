@@ -33,7 +33,9 @@ final class InputEngine {
     private let hoverDrag = HoverWindowDragController()
     private let eikana = EikanaStateMachine()
     private let scrollHandler = ScrollEventHandler()
-    let functionKeyMapper = FunctionKeyMapper()
+    let functionKeyMapper: FunctionKeyMapper
+    /// 回帰テスト用の差し替え。通常はタップと権限の状態で判断する。
+    private let canRemapOverride: (() -> Bool)?
     var onLauncherHotKey: (() -> Void)?
     var onClipboardHotKey: (() -> Void)?
     var onPotentialCopy: (() -> Void)?
@@ -64,7 +66,10 @@ final class InputEngine {
         eventTap.map { CFMachPortIsValid($0) } ?? false
     }
 
-    init(config: AppConfig, actions: SystemActions) {
+    init(config: AppConfig, actions: SystemActions,
+         functionKeyMapper: FunctionKeyMapper = FunctionKeyMapper(), canRemap: (() -> Bool)? = nil) {
+        self.functionKeyMapper = functionKeyMapper
+        self.canRemapOverride = canRemap
         self.config = config
         self.inputSnapshot = InputConfigSnapshot(config)
         self.actions = actions
@@ -80,7 +85,7 @@ final class InputEngine {
         self.config = config
         self.inputSnapshot = snapshot
         lock.unlock()
-        functionKeyMapper.apply(config: config)
+        syncKeyMapping()
         let wantsMouseMoved = config.windowControl.moveEnabled || config.windowControl.resizeEnabled
         if !wantsMouseMoved {
             setMouseMoveTapEnabled(false)
@@ -123,18 +128,17 @@ final class InputEngine {
 
     @discardableResult
     func start() -> Bool {
-        lock.lock()
-        let currentConfig = config
-        lock.unlock()
-        functionKeyMapper.apply(config: currentConfig)
-
+        guard AXIsProcessTrusted() else {
+            deactivate()
+            return false
+        }
         if let tap = eventTap, CFMachPortIsValid(tap) {
+            syncKeyMapping()
             return true
         }
         if eventTap != nil {
             tearDownTapsOnly()
         }
-        guard AXIsProcessTrusted() else { return false }
 
         // Keep mouseMoved, leftMouseDragged and scrollWheel OUT of the primary defaultTap mask so normal
         // 120Hz+ cursor motion, app drags (text selection, scrollbars, file drags) and trackpad scrolls never wake Facet.
@@ -161,7 +165,10 @@ final class InputEngine {
             eventsOfInterest: mask, callback: callback, userInfo: context
         )
 
-        guard let tap else { return false }
+        guard let tap else {
+            functionKeyMapper.clear()
+            return false
+        }
         eventTap = tap
 
         // Prepare disabled listen-only mouseMoved tap lazily for zero-cost idle cursor movement.
@@ -263,7 +270,20 @@ final class InputEngine {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
         CGEvent.tapEnable(tap: tap, enable: true)
+        syncKeyMapping()
         return true
+    }
+
+    /// 割り当てた操作を実行するのはイベントタップなので、タップが使えない間はキーを置き換えない。
+    private func syncKeyMapping(force: Bool = false) {
+        lock.lock()
+        let currentConfig = config
+        lock.unlock()
+        if canRemapOverride?() ?? (isTapActive && AXIsProcessTrusted()) {
+            functionKeyMapper.apply(config: currentConfig, force: force)
+        } else {
+            functionKeyMapper.clear()
+        }
     }
 
     func suspendTaps() {
@@ -293,7 +313,7 @@ final class InputEngine {
         }
         // Re-apply HID top-row mappings on wake in case macOS/Bluetooth reset UserKeyMapping.
         if currentConfig.remapTopRowWithoutFn {
-            functionKeyMapper.apply(config: currentConfig, force: true)
+            syncKeyMapping(force: true)
         }
     }
 
@@ -347,6 +367,18 @@ final class InputEngine {
     }
 
     func stop() {
+        releaseInput()
+        functionKeyMapper.resetSync()
+    }
+
+    /// 実行中に権限を失ったとき用。終了時と違い、割当の解除を待たない。
+    func deactivate() {
+        releaseInput()
+        commandHeld = false
+        functionKeyMapper.clear()
+    }
+
+    private func releaseInput() {
         tearDownTapsOnly()
         mouseMonitor.stop()
         if let obs = appActivationObserver {
@@ -356,7 +388,6 @@ final class InputEngine {
         hoverDrag.reset()
         eikana.cancelCurrentTap()
         swallowedKeyCodes.removeAll()
-        functionKeyMapper.resetSync()
     }
 
     private func setMouseMoveTapEnabled(_ enable: Bool) {
