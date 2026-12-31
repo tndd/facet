@@ -6,7 +6,8 @@ import FacetCore
 @MainActor
 func runRegressionTests() throws {
     let suites: [(String, @MainActor (URL) throws -> Void)] = [
-        ("input", { _ in testInput(); testKeyMapping() }),
+        ("input", { _ in testInput(); testKeyMapping(); testLoginLaunch(); testMouseMonitor() }),
+        ("clipboard", testClipboard),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
         ("notes", testNotes),
@@ -63,6 +64,67 @@ private func testKeyMapping() {
     mapper.apply(config: config)
     mapper.resetSync()
     precondition(calls.all.count == 3)
+}
+
+@MainActor
+private func testLoginLaunch() {
+    func launchEvent(_ reason: Int?) -> NSAppleEventDescriptor {
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        if let reason {
+            event.setParam(NSAppleEventDescriptor(enumCode: OSType(reason)), forKeyword: AEKeyword(keyAEPropData))
+        }
+        return event
+    }
+    precondition(AppDelegate.isLoginItemLaunch(launchEvent(Int(keyAELaunchedAsLogInItem))))
+    precondition(!AppDelegate.isLoginItemLaunch(launchEvent(nil)) && !AppDelegate.isLoginItemLaunch(nil))
+}
+
+/// 接続台数は環境で変わるため、開始・停止・再開で結果が変わらないことだけを確認する。
+@MainActor
+private func testMouseMonitor() {
+    let monitor = ExternalMouseMonitor()
+    monitor.start()
+    let connected = monitor.isConnected
+    monitor.stop()
+    precondition(!monitor.isConnected)
+    monitor.start()
+    precondition(monitor.isConnected == connected)
+    monitor.stop()
+    print("外付けマウス: \(connected ? "あり" : "なし")")
+}
+
+/// 利用者のクリップボードに触れないよう、専用のペーストボードで検証する。
+@MainActor
+private func testClipboard(root: URL) {
+    let pb = NSPasteboard(name: NSPasteboard.Name("dev.tndd.Facet.regression.\(UUID().uuidString)"))
+    defer { pb.releaseGlobally() }
+    let monitor = ClipboardMonitor(maxItems: 5, url: root.appendingPathComponent("clips"), pasteboard: pb)
+    var texts: [String] { monitor.store.entries.map(\.text) }
+    func copy(_ text: String, concealed: Bool = false) {
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        if concealed { pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) }
+        monitor.checkNow()
+    }
+    copy("first")
+    spin { texts == ["first"] }
+    // 秘匿指定と上限超えは残さず、その後のコピーは記録する。
+    copy("secret", concealed: true)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    copy(String(repeating: "a", count: ClipboardHistoryStore.maxStoredBytes + 1))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    copy("second")
+    spin { texts == ["second", "first"] }
+    // 読み取り中に内容が変わっても、最後の内容は取りこぼさない。
+    for i in 0..<50 { copy("burst \(i)") }
+    spin { texts.first == "burst 49" }
+    // 読み取り中に消去したら、その内容を履歴へ戻さない。
+    copy("pending")
+    monitor.clearHistory()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    precondition(texts.isEmpty)
+    monitor.stop()
 }
 
 @MainActor

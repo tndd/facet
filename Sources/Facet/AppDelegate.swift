@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var lastSingleIconAntiSleep: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 起動時の Apple Event はこの通知の処理中だけ参照できる。
+        let launchedAsLoginItem = Self.isLoginItemLaunch(NSAppleEventManager.shared().currentAppleEvent)
         NSApp.setActivationPolicy(.accessory)
         setupMainMenuAndShortcuts()
 
@@ -68,10 +70,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         applyMenuBarMode()
         state.startServices()
 
-        // Open menu window on direct launch (e.g. from Alfred or Finder) unless launched with --background
-        if !CommandLine.arguments.contains("--background") {
+        // Open menu window on direct launch (e.g. from Alfred or Finder), but stay in the background
+        // when started as a login item or with --background.
+        if !launchedAsLoginItem && !CommandLine.arguments.contains("--background") {
             openSettingsWindow(tab: state.isStaging ? .launcher : .dashboard)
         }
+    }
+
+    static func isLoginItemLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
     }
 
     @objc private func handleReopenAppleEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {

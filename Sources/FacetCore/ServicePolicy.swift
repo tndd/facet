@@ -37,11 +37,12 @@ public struct ServicePolicy {
         return paused ? .pause : .resume
     }
 
-    public func cadence(live: Bool, expanded: Bool, battery: Bool) -> (seconds: Double, tolerance: Double)? {
+    public func cadence(live: Bool, expanded: Bool, battery: Bool, idle: Bool = false) -> (seconds: Double, tolerance: Double)? {
         guard !paused else { return nil }
         if live { return (2, 0.4) }
-        if expanded { return (5, 1) }
+        if expanded && !idle { return (5, 1) }
         if battery { return (10, 2) }
+        if expanded { return (30, 5) }
         return (300, 30)
     }
 }

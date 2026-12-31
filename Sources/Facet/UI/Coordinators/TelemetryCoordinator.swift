@@ -81,7 +81,8 @@ final class TelemetryCoordinator {
         guard let cadence = context.policy.cadence(
             live: (context.settingsVisible && context.selectedTab == .performance) || context.popoverVisible,
             expanded: context.menuBarMode == .expanded,
-            battery: context.settingsVisible && context.selectedTab == .battery
+            battery: context.settingsVisible && context.selectedTab == .battery,
+            idle: context.menuBarMode == .expanded && UserIdle.isIdle
         ) else {
             monitorTimer?.invalidate()
             monitorTimer = nil
@@ -106,6 +107,8 @@ final class TelemetryCoordinator {
     private func onMonitorTick() {
         let context = context()
         guard !context.policy.paused else { return }
+        // 無操作になったら間隔を延ばし、操作が戻ったら次の更新で元へ戻す。
+        updateSamplingCadence()
         sampleTickCounter += 1
         onTick?()
 
