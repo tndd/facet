@@ -244,6 +244,18 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
     public var autoPasteClipboard: Bool = false
     public var includeSystemSettings: Bool = true
 
+    public static let uiScaleRange: ClosedRange<Double> = 0.75...1.4
+    public static let widthScaleRange: ClosedRange<Double> = 0.7...1.5
+    public static let scaleStepPercent = 5
+
+    /// 百分率の整数で増減し、範囲内に収める（小数の誤差を溜めない）。
+    public static func steppedScale(from current: Double, deltaPercent: Int, in range: ClosedRange<Double>) -> Double {
+        let next = Int((current * 100).rounded()) + deltaPercent
+        let lower = Int((range.lowerBound * 100).rounded())
+        let upper = Int((range.upperBound * 100).rounded())
+        return Double(max(lower, min(upper, next))) / 100
+    }
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -252,9 +264,9 @@ public struct LauncherConfig: Codable, Equatable, Sendable {
         hotkey = try c.decodeIfPresent(LauncherHotkey.self, forKey: .hotkey) ?? .optionSpace
         maxVisibleResults = max(3, min(12, try c.decodeIfPresent(Int.self, forKey: .maxVisibleResults) ?? 5))
         let rawScale = try c.decodeIfPresent(Double.self, forKey: .uiScale) ?? 1.0
-        uiScale = max(0.75, min(1.4, rawScale))
+        uiScale = max(Self.uiScaleRange.lowerBound, min(Self.uiScaleRange.upperBound, rawScale))
         let rawWidth = try c.decodeIfPresent(Double.self, forKey: .widthScale) ?? 1.0
-        widthScale = max(0.7, min(1.5, rawWidth))
+        widthScale = max(Self.widthScaleRange.lowerBound, min(Self.widthScaleRange.upperBound, rawWidth))
         let rawBackdrop = try c.decodeIfPresent(Double.self, forKey: .backdropOpacity) ?? 0.45
         backdropOpacity = max(0.0, min(0.85, rawBackdrop))
         let rawTermW = try c.decodeIfPresent(Double.self, forKey: .terminalWidth) ?? 820

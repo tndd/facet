@@ -96,51 +96,9 @@ struct LauncherSettingsPane: View {
                 )
                 .disabled(!state.config.launcher.enabled)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("ウィンドウサイズ")
-                        Spacer()
-                        Text("\(Int((state.config.launcher.uiScale * 100).rounded()))%")
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        if abs(state.config.launcher.uiScale - 1.0) > 0.01 {
-                            Button("標準 (100%)") {
-                                state.config.launcher.uiScale = 1.0
-                            }
-                            .buttonStyle(.link)
-                            .font(.system(size: 11))
-                        }
-                    }
-                    Slider(
-                        value: $state.config.launcher.uiScale,
-                        in: 0.75...1.4,
-                        step: 0.05
-                    )
-                    .disabled(!state.config.launcher.enabled)
-                }
+                scaleRow("ウィンドウサイズ", value: $state.config.launcher.uiScale, range: LauncherConfig.uiScaleRange)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("横幅")
-                        Spacer()
-                        Text("\(Int((state.config.launcher.widthScale * 100).rounded()))%")
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        if abs(state.config.launcher.widthScale - 1.0) > 0.01 {
-                            Button("標準 (100%)") {
-                                state.config.launcher.widthScale = 1.0
-                            }
-                            .buttonStyle(.link)
-                            .font(.system(size: 11))
-                        }
-                    }
-                    Slider(
-                        value: $state.config.launcher.widthScale,
-                        in: 0.7...1.5,
-                        step: 0.05
-                    )
-                    .disabled(!state.config.launcher.enabled)
-                }
+                scaleRow("横幅", value: $state.config.launcher.widthScale, range: LauncherConfig.widthScaleRange)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -284,6 +242,36 @@ struct LauncherSettingsPane: View {
             }
             Button("キャンセル", role: .cancel) {}
         }
+    }
+
+    private func scaleRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        let percent = Int((value.wrappedValue * 100).rounded())
+        let step = LauncherConfig.scaleStepPercent
+        return HStack(spacing: 10) {
+            Text(title)
+            Spacer()
+            if percent != 100 {
+                Button("標準 (100%)") {
+                    value.wrappedValue = 1.0
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11))
+            }
+            SettingsStepAdjuster(
+                valueLabel: "\(percent)%",
+                canDecrement: percent > Int((range.lowerBound * 100).rounded()),
+                canIncrement: percent < Int((range.upperBound * 100).rounded()),
+                decrementHelp: "\(step)% 小さくする",
+                incrementHelp: "\(step)% 大きくする",
+                onDecrement: {
+                    value.wrappedValue = LauncherConfig.steppedScale(from: value.wrappedValue, deltaPercent: -step, in: range)
+                },
+                onIncrement: {
+                    value.wrappedValue = LauncherConfig.steppedScale(from: value.wrappedValue, deltaPercent: step, in: range)
+                }
+            )
+        }
+        .disabled(!state.config.launcher.enabled)
     }
 
     private var launcherFooterText: String {

@@ -712,6 +712,62 @@ struct InlineAlertCard: View {
     }
 }
 
+/// 値を挟んで − と + を並べる、刻み幅の決まった設定用の操作部品。
+struct SettingsStepAdjuster: View {
+    let valueLabel: String
+    let canDecrement: Bool
+    let canIncrement: Bool
+    let decrementHelp: String
+    let incrementHelp: String
+    let onDecrement: () -> Void
+    let onIncrement: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onDecrement) {
+                Image(systemName: "minus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canDecrement)
+            .foregroundStyle(canDecrement ? .primary : .tertiary)
+            .help(decrementHelp)
+
+            Divider()
+                .frame(height: 14)
+                .opacity(0.45)
+
+            Text(valueLabel)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(.primary)
+                .frame(minWidth: 52)
+                .padding(.horizontal, 6)
+
+            Divider()
+                .frame(height: 14)
+                .opacity(0.45)
+
+            Button(action: onIncrement) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canIncrement)
+            .foregroundStyle(canIncrement ? .primary : .tertiary)
+            .help(incrementHelp)
+        }
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
+    }
+}
+
 enum SettingsStyle {
     static let rowInset: CGFloat = 2
 }
