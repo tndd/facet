@@ -343,6 +343,12 @@ public enum TerminalEmulatorEvent: Equatable, Sendable {
 // MARK: - Command Formatting & Shell Completion Token Helpers
 
 public enum TerminalCommandFormatter {
+    /// bracketed paste で送る文字列。本文の ESC を残すと終端シーケンスを偽装して
+    /// 貼り付けの外へ抜け、そのままコマンドが実行されるため取り除く。
+    public static func bracketedPaste(_ text: String) -> String {
+        "\u{1B}[200~" + text.replacingOccurrences(of: "\u{1B}", with: "") + "\u{1B}[201~"
+    }
+
     /// Formats a command string for PTY submission.
     /// Single-line commands are sent directly; multi-line commands (entered via `Shift+Enter`)
     /// are wrapped in a current-shell `{ ... }` group so `preexec`/`precmd` (`OSC 633;C`/`D`)
