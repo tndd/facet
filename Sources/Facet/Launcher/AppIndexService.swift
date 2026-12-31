@@ -103,44 +103,8 @@ final class AppIndexService {
             return cached
         }
         let raw = NSWorkspace.shared.icon(forFile: path)
-        let thumb = Self.rasterizeThumbnail(raw, pointSize: 32)
+        let thumb = raw.rasterizedThumbnail(pointSize: 32)
         iconCache.setObject(thumb, forKey: key)
-        return thumb
-    }
-
-    private static func rasterizeThumbnail(_ raw: NSImage, pointSize: CGFloat) -> NSImage {
-        let pixels = Int((pointSize * 2).rounded())
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixels,
-            pixelsHigh: pixels,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            let fallback = raw.copy() as? NSImage ?? raw
-            fallback.size = NSSize(width: pointSize, height: pointSize)
-            return fallback
-        }
-        rep.size = NSSize(width: pointSize, height: pointSize)
-        NSGraphicsContext.saveGraphicsState()
-        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.current = ctx
-            ctx.imageInterpolation = .high
-            raw.draw(
-                in: NSRect(x: 0, y: 0, width: pointSize, height: pointSize),
-                from: .zero,
-                operation: .copy,
-                fraction: 1.0
-            )
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        let thumb = NSImage(size: NSSize(width: pointSize, height: pointSize))
-        thumb.addRepresentation(rep)
         return thumb
     }
 
