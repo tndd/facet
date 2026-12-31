@@ -221,6 +221,17 @@ final class AppState: ObservableObject {
             return
         }
 
+        // 許可の取り消しはポーリングしていないため、TCC の変更通知で確認し直す。反映は通知より少し遅れる。
+        workspaceObservers.append(
+            DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main
+            ) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    MainActor.assumeIsolated { self?.refreshPermissionsAndEngines() }
+                }
+            }
+        )
+
         // Start AntiSleep protection only if configured; powerTimer runs on demand while active.
         if config.antiSleepOnLaunch {
             setAntiSleepEnabled(true)
@@ -293,6 +304,7 @@ final class AppState: ObservableObject {
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             NotificationCenter.default.removeObserver(obs)
+            DistributedNotificationCenter.default().removeObserver(obs)
         }
         workspaceObservers.removeAll()
         forceTouchMonitor.stop()
@@ -345,7 +357,8 @@ final class AppState: ObservableObject {
             launcher.clipboardMonitor.setHasTapCopyDetector(false)
             return
         }
-        tapActive = trusted ? inputEngine.start() : false
+        // 権限がないときも呼び、残っているタップとキー割当を解除させる。
+        tapActive = inputEngine.start()
         if tapActive {
             inputEngine.resumeTaps()
             forceTouchMonitor.refreshPermissionsIfNeeded()

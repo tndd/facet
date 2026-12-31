@@ -6,7 +6,7 @@ import FacetCore
 @MainActor
 func runRegressionTests() throws {
     let suites: [(String, @MainActor (URL) throws -> Void)] = [
-        ("input", { _ in testInput(); testKeyMapping(); testLoginLaunch(); testMouseMonitor() }),
+        ("input", { _ in testInput(); testKeyMapping(); testKeyMappingNeedsTap(); testLoginLaunch(); testMouseMonitor() }),
         ("clipboard", testClipboard),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
@@ -64,6 +64,32 @@ private func testKeyMapping() {
     mapper.apply(config: config)
     mapper.resetSync()
     precondition(calls.all.count == 3)
+}
+
+/// アクセシビリティ未許可（タップなし）では割り当てず、失ったら解除する。
+@MainActor
+private func testKeyMappingNeedsTap() {
+    final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        func set(_ json: String) -> Bool { lock.withLock { list.append(json); return true } }
+        var all: [String] { lock.withLock { list } }
+    }
+    let calls = Calls()
+    let mapper = FunctionKeyMapper(setMapping: { json, _ in calls.set(json) })
+    var trusted = false
+    let engine = InputEngine(config: AppConfig(), actions: SystemActions(),
+                             functionKeyMapper: mapper, canRemap: { trusted })
+    engine.update(config: AppConfig())
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    precondition(calls.all.isEmpty, "未許可ではキー割当を適用しない")
+    trusted = true
+    engine.update(config: AppConfig())
+    spin { calls.all.count == 1 && !mapper.hardwareHandledKeyCodes.isEmpty }
+    trusted = false
+    engine.update(config: AppConfig())
+    spin { calls.all.count == 2 && mapper.hardwareHandledKeyCodes.isEmpty }
+    precondition(calls.all.last == "{\"UserKeyMapping\":[]}", "許可を失ったら解除する")
 }
 
 @MainActor
