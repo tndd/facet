@@ -23,8 +23,8 @@ struct NoteComposerView: View {
 
     @FocusState private var focusedField: ComposerField?
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.notesUIScale) private var s
-    @Environment(\.notesFontScale) private var fs
+    @Environment(\.notesUIScale) var s
+    @Environment(\.notesFontScale) var fs
 
     private enum ComposerField: Hashable {
         case title

@@ -189,7 +189,7 @@ struct NoteLabelChip: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
-    private var fs: CGFloat { fontScale ?? scale }
+    var fs: CGFloat { fontScale ?? scale }
 
     var body: some View {
         HStack(spacing: round(4 * scale)) {
