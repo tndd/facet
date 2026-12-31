@@ -20,7 +20,7 @@ private final class InputConfigSnapshot {
     }
 }
 
-/// Single unified CGEventTap handling:
+/// Unified CGEventTap handling (taps that are not needed at the moment stay disabled):
 /// 1. Hover-based Ctrl window move & Alt window resize (`HoverWindowDragController`)
 /// 2. ⌘英かな (Left/Right Command single tap -> EISUU/KANA via `EikanaStateMachine`)
 /// 3. Custom F-key & Launcher/Clipboard hotkeys (`HotkeyRouter`)
@@ -47,6 +47,12 @@ final class InputEngine {
     private var dragTap: CFMachPort?
     private var dragRunLoopSource: CFRunLoopSource?
     private var dragTapEnabled = false
+    /// トラックパッドだけの間は全スクロールで起こされないよう、外付けマウスの接続中だけ有効にする。
+    private var scrollTap: CFMachPort?
+    private var scrollRunLoopSource: CFRunLoopSource?
+    private var scrollTapEnabled = false
+    private let mouseMonitor = ExternalMouseMonitor()
+    private var commandHeld = false
     private var swallowedKeyCodes: Set<UInt16> = []
     private var bypassForDrawer = false
     private var captureHandler: ((UInt16) -> Void)?
@@ -130,8 +136,8 @@ final class InputEngine {
         }
         guard AXIsProcessTrusted() else { return false }
 
-        // Keep both mouseMoved and leftMouseDragged OUT of the primary defaultTap mask so normal
-        // 120Hz+ cursor motion and normal app drags (text selection, scrollbars, file drags) never wake Facet.
+        // Keep mouseMoved, leftMouseDragged and scrollWheel OUT of the primary defaultTap mask so normal
+        // 120Hz+ cursor motion, app drags (text selection, scrollbars, file drags) and trackpad scrolls never wake Facet.
         var mask: CGEventMask = 0
         mask |= (1 << CGEventType.flagsChanged.rawValue)
         mask |= (1 << CGEventType.keyDown.rawValue)
@@ -140,7 +146,6 @@ final class InputEngine {
         mask |= (1 << CGEventType.leftMouseUp.rawValue)
         mask |= (1 << CGEventType.rightMouseDown.rawValue)
         mask |= (1 << CGEventType.otherMouseDown.rawValue)
-        mask |= (1 << CGEventType.scrollWheel.rawValue)
         let context = Unmanaged.passUnretained(self).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else { return Unmanaged.passUnretained(event) }
@@ -211,6 +216,34 @@ final class InputEngine {
             CGEvent.tapEnable(tap: dTap, enable: false)
         }
 
+        let scrollCallback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let engine = Unmanaged<InputEngine>.fromOpaque(userInfo).takeUnretainedValue()
+            return engine.handleScrollEvent(type: type, event: event)
+        }
+        let scrollMask: CGEventMask = (1 << CGEventType.scrollWheel.rawValue)
+        if let sTap = CGEvent.tapCreate(
+            tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: scrollMask, callback: scrollCallback, userInfo: context
+        ) ?? CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: scrollMask, callback: scrollCallback, userInfo: context
+        ) {
+            lock.lock()
+            scrollTap = sTap
+            scrollTapEnabled = false
+            lock.unlock()
+            let sSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, sTap, 0)
+            scrollRunLoopSource = sSource
+            if let sSource {
+                CFRunLoopAddSource(CFRunLoopGetMain(), sSource, .commonModes)
+            }
+            CGEvent.tapEnable(tap: sTap, enable: false)
+        }
+        mouseMonitor.onChange = { [weak self] _ in self?.refreshScrollTap() }
+        mouseMonitor.start()
+        refreshScrollTap()
+
         // Track frontmost app via notification (O(1) cached read in CGEventTap, zero per-event IPC)
         updateFrontmostApp(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         if appActivationObserver == nil {
@@ -239,6 +272,8 @@ final class InputEngine {
         lock.unlock()
         setMouseMoveTapEnabled(false)
         setDragTapEnabled(false)
+        commandHeld = false
+        refreshScrollTap()
         if let tap = eventTap, CFMachPortIsValid(tap) { CGEvent.tapEnable(tap: tap, enable: false) }
         eikana.cancelCurrentTap()
         hoverDrag.reset()
@@ -252,6 +287,7 @@ final class InputEngine {
         lock.unlock()
         if let tap = eventTap, CFMachPortIsValid(tap) {
             CGEvent.tapEnable(tap: tap, enable: true)
+            refreshScrollTap()
         } else {
             _ = start()
         }
@@ -269,6 +305,9 @@ final class InputEngine {
         let dTap = dragTap
         dragTap = nil
         dragTapEnabled = false
+        let sTap = scrollTap
+        scrollTap = nil
+        scrollTapEnabled = false
         let tap = eventTap
         eventTap = nil
         lock.unlock()
@@ -289,6 +328,14 @@ final class InputEngine {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), dSource, .commonModes)
             dragRunLoopSource = nil
         }
+        if let sTap {
+            CGEvent.tapEnable(tap: sTap, enable: false)
+            CFMachPortInvalidate(sTap)
+        }
+        if let sSource = scrollRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), sSource, .commonModes)
+            scrollRunLoopSource = nil
+        }
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -301,6 +348,7 @@ final class InputEngine {
 
     func stop() {
         tearDownTapsOnly()
+        mouseMonitor.stop()
         if let obs = appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             appActivationObserver = nil
@@ -331,6 +379,47 @@ final class InputEngine {
         dragTapEnabled = enable
         lock.unlock()
         CGEvent.tapEnable(tap: dTap, enable: enable)
+    }
+
+    /// Command 押下中は、スクロールを英数／かなの単押し取り消しに使うため、マウスがなくても受け取る。
+    private func refreshScrollTap() {
+        lock.lock()
+        let enable = !suspended && (mouseMonitor.isConnected || (commandHeld && inputSnapshot.eikana.enabled))
+        guard let sTap = scrollTap, CFMachPortIsValid(sTap), scrollTapEnabled != enable else {
+            lock.unlock()
+            return
+        }
+        scrollTapEnabled = enable
+        lock.unlock()
+        CGEvent.tapEnable(tap: sTap, enable: enable)
+    }
+
+    private func handleScrollEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        lock.lock()
+        let passThrough = suspended || bypassForDrawer
+        let snap = inputSnapshot
+        let isGecko = frontmostIsGecko
+        let sTap = scrollTap
+        let expectedEnabled = scrollTapEnabled
+        lock.unlock()
+
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let sTap, expectedEnabled { CGEvent.tapEnable(tap: sTap, enable: true) }
+            return Unmanaged.passUnretained(event)
+        }
+        guard type == .scrollWheel, !passThrough,
+              event.getIntegerValueField(.eventSourceUserData) != SystemActions.syntheticEventTag else {
+            return Unmanaged.passUnretained(event)
+        }
+        eikana.cancelCurrentTap()
+        return scrollHandler.handle(
+            event: event,
+            config: snap.scroll,
+            now: { ProcessInfo.processInfo.systemUptime },
+            targetIsGecko: isGecko
+        ) { [weak self] action in
+            DispatchQueue.main.async { self?.actions.perform(action) }
+        }
     }
 
     private func handleMouseMovedEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -406,7 +495,6 @@ final class InputEngine {
         let snap = inputSnapshot
         let capture = captureHandler
         let frontBundle = frontmostBundleID
-        let isGecko = frontmostIsGecko
         let tap = eventTap
         lock.unlock()
 
@@ -431,6 +519,8 @@ final class InputEngine {
 
         switch type {
         case .flagsChanged:
+            commandHeld = event.flags.contains(.maskCommand)
+            refreshScrollTap()
             let now = ProcessInfo.processInfo.systemUptime
             handleFlagsChanged(event: event, config: snap.eikana, frontmostBundleID: frontBundle, now: now)
             hoverDrag.updateIntent(for: event.flags, config: snap.windowControl)
@@ -481,17 +571,6 @@ final class InputEngine {
         case .rightMouseDown, .otherMouseDown:
             eikana.cancelCurrentTap()
             return Unmanaged.passUnretained(event)
-
-        case .scrollWheel:
-            eikana.cancelCurrentTap()
-            return scrollHandler.handle(
-                event: event,
-                config: snap.scroll,
-                now: { ProcessInfo.processInfo.systemUptime },
-                targetIsGecko: isGecko
-            ) { [weak self] action in
-                DispatchQueue.main.async { self?.actions.perform(action) }
-            }
 
         default:
             return Unmanaged.passUnretained(event)
