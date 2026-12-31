@@ -12,6 +12,8 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
     let endDate: Date
     var chartHeight: CGFloat = 88
     var spacing: CGFloat = 6
+    /// 指定すると、残量の下に1時間ごとの画面オン時間を濃淡の帯で重ねる（時間軸は残量と共通）。
+    var screenOnHours: [ScreenOnHourBucket]? = nil
     @ViewBuilder let trailingHeader: () -> TrailingHeader
 
     @State private var hoveredBucket: BatteryBucket?
@@ -19,6 +21,10 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
     var body: some View {
         let visibleBuckets = buckets.filter { $0.start >= startDate && $0.start < endDate }
         let xTicks = (0...4).map { startDate.addingTimeInterval(Double($0) * 21_600) }
+        let stripSlots = screenOnSlots()
+        // 帯を重ねるときは 0% より下を広げ、棒の高さは変えずに描く。
+        let stripDepth = stripSlots.isEmpty ? 0.0 : 14.0
+        let plotHeight = chartHeight * CGFloat((100 + stripDepth) / 100)
 
         VStack(alignment: .leading, spacing: spacing) {
             HStack(alignment: .firstTextBaseline) {
@@ -32,11 +38,32 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if hoveredBucket == nil, let total = screenOnTotalText(stripSlots) {
+                    Text(total)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 6)
+                }
                 trailingHeader()
             }
 
             ZStack {
                 Chart {
+                    ForEach(stripSlots, id: \.hourStart) { slot in
+                        RectangleMark(
+                            xStart: .value("開始", slot.hourStart.addingTimeInterval(120)),
+                            xEnd: .value("終了", slot.hourStart.addingTimeInterval(3480)),
+                            yStart: .value("帯の下限", -stripDepth),
+                            yEnd: .value("帯の上限", -5.0)
+                        )
+                        .foregroundStyle(
+                            slot.minutes < 0.5
+                                ? Color.primary.opacity(0.08)
+                                : Color.blue.opacity(0.18 + 0.82 * min(60.0, slot.minutes) / 60.0)
+                        )
+                        .cornerRadius(2)
+                    }
+
                     ForEach(visibleBuckets, id: \.start) { bucket in
                         let barEnd = bucket.start.addingTimeInterval(780)
                         let isHovered = (hoveredBucket?.start == bucket.start)
@@ -69,7 +96,7 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
                     }
                 }
                 .chartXScale(domain: startDate...endDate)
-                .chartYScale(domain: 0...100)
+                .chartYScale(domain: -stripDepth...100)
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
@@ -129,8 +156,27 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(height: chartHeight)
+            .frame(height: plotHeight)
         }
+    }
+
+    /// 帯に表示する24時間分の枠。記録のない時間は0分で埋める。
+    private func screenOnSlots() -> [ScreenOnHourBucket] {
+        guard screenOnHours != nil else { return [] }
+        return stride(from: startDate.timeIntervalSince1970, to: endDate.timeIntervalSince1970, by: 3600).map {
+            ScreenOnHourBucket(hourStart: Date(timeIntervalSince1970: $0), minutes: screenOnMinutes(at: Date(timeIntervalSince1970: $0)))
+        }
+    }
+
+    private func screenOnMinutes(at date: Date) -> Double {
+        let hourStart = floor(date.timeIntervalSince1970 / 3600) * 3600
+        return screenOnHours?.first { abs($0.hourStart.timeIntervalSince1970 - hourStart) < 1800 }?.minutes ?? 0
+    }
+
+    private func screenOnTotalText(_ slots: [ScreenOnHourBucket]) -> String? {
+        let total = slots.reduce(0.0) { $0 + $1.minutes }
+        guard total >= 1 else { return nil }
+        return "画面オン \(TelemetryFormatting.duration(minutes: total))"
     }
 
     private func hoveredDescription(_ bucket: BatteryBucket) -> String {
@@ -141,7 +187,8 @@ struct BatteryHistoryChartCard<TrailingHeader: View>: View {
         } else {
             slopeSuffix = ""
         }
-        return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)\(slopeSuffix)）"
+        let screenSuffix = screenOnHours == nil ? "" : " · 画面オン \(Int(screenOnMinutes(at: bucket.start).rounded()))分/時"
+        return "\(TelemetryFormatting.timeHM(bucket.start)) · 残量 \(Int((bucket.level * 100).rounded()))%（\(stateStr)\(slopeSuffix)）\(screenSuffix)"
     }
 }
 

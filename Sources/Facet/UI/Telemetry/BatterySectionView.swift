@@ -27,7 +27,8 @@ struct BatteryCompactSummaryCardView: View {
                 startDate: startDate,
                 endDate: endDate,
                 chartHeight: 74,
-                spacing: 5
+                spacing: 5,
+                screenOnHours: screenOnHours
             ) {
                 Button(action: onOpenBatteryDetails) {
                     HStack(spacing: 2) {
@@ -44,14 +45,6 @@ struct BatteryCompactSummaryCardView: View {
             if slopeStats.recentRatePerHour != nil {
                 DrainSlopeStripView(slopeStats: slopeStats, compact: true)
             }
-
-            ScreenOnChartCard(
-                hours: screenOnHours,
-                startDate: startDate,
-                endDate: endDate,
-                chartHeight: 58,
-                spacing: 5
-            )
         }
         .padding(.vertical, 4)
     }
