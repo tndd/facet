@@ -212,7 +212,8 @@ public final class FrecencyStore {
         if let legacy = try? JSONDecoder().decode([String: FrecencyRecord].self, from: data) {
             records = legacy
             latches = []
-        } else {
+        } else if !AtomicJSONStore.quarantine(fileURL) {
+            // 退避できなければ原本を上書きしない。
             readBlocked = true
             persistenceFailed = true
         }

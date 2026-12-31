@@ -160,6 +160,8 @@ public final class ClipboardHistoryStore {
     }
 
     public func clear() {
+        // 退避した破損ファイルにもコピー内容が残るため、消去の対象にする。
+        if let fileURL { AtomicJSONStore.removeQuarantined(fileURL) }
         let hadBlocked = readBlocked
         guard !entries.isEmpty || hadBlocked else { return }
         entries.removeAll()
@@ -231,11 +233,18 @@ public final class ClipboardHistoryStore {
 
     private func load() {
         guard let fileURL else { return }
+        let data: Data
         do {
-            guard let data = try AtomicJSONStore.read(fileURL) else { return }
-            let decoded = try JSONDecoder().decode([ClipboardEntry].self, from: data)
-            entries = Array(decoded.prefix(maxItems))
+            guard let value = try AtomicJSONStore.read(fileURL) else { return }
+            data = value
         } catch {
+            readBlocked = true
+            persistenceFailed = true
+            return
+        }
+        if let decoded = try? JSONDecoder().decode([ClipboardEntry].self, from: data) {
+            entries = Array(decoded.prefix(maxItems))
+        } else if !AtomicJSONStore.quarantine(fileURL) {
             readBlocked = true
             persistenceFailed = true
         }
