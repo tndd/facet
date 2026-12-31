@@ -462,6 +462,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var keyBindings: [KeyBindingRule] = AppConfig.defaultKeyBindings()
     public var launcher: LauncherConfig = LauncherConfig()
     public var notes: NotesConfig = NotesConfig()
+    public var sound: SoundConfig = SoundConfig()
 
     public init() {}
 
@@ -477,6 +478,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         keyBindings = c.array(.keyBindings, AppConfig.defaultKeyBindings())
         launcher = c.value(.launcher, LauncherConfig())
         notes = c.value(.notes, NotesConfig())
+        sound = c.value(.sound, SoundConfig())
     }
 
     public static func defaultKeyBindings() -> [KeyBindingRule] {
