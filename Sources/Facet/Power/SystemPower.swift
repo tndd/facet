@@ -1,80 +1,8 @@
 import AppKit
 import AntiSleepCore
+import MonitorCore
 import IOKit.pwr_mgt
 import Darwin
-
-struct CommandResult {
-    let status: Int32
-    let output: String
-}
-
-enum ShellCommand {
-    private final class DataBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var data = Data()
-        func set(_ newData: Data) {
-            lock.lock()
-            data = newData
-            lock.unlock()
-        }
-        func get() -> Data {
-            lock.lock()
-            defer { lock.unlock() }
-            return data
-        }
-    }
-
-    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 8) -> CommandResult {
-        let process = Process()
-        let pipe = Pipe()
-        let finished = DispatchSemaphore(value: 0)
-        let readDone = DispatchSemaphore(value: 0)
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = pipe
-        process.terminationHandler = { _ in finished.signal() }
-        do { try process.run() } catch { return CommandResult(status: -1, output: "") }
-        // Close parent's copy of write end so EOF arrives immediately when the child exits.
-        try? pipe.fileHandleForWriting.close()
-
-        // Drain pipe concurrently using POSIX read() so outputs >64KB never deadlock the child
-        // and cancellation/EOF never triggers an uncaught NSFileHandleOperationException.
-        let readHandle = pipe.fileHandleForReading
-        let readFD = readHandle.fileDescriptor
-        let box = DataBox()
-        DispatchQueue.global(qos: .utility).async {
-            defer {
-                try? readHandle.close()
-                readDone.signal()
-            }
-            var collected = Data()
-            var buffer = [UInt8](repeating: 0, count: 16_384)
-            while true {
-                let n = Darwin.read(readFD, &buffer, buffer.count)
-                if n > 0 {
-                    collected.append(contentsOf: buffer[0..<n])
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-            box.set(collected)
-        }
-
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            if finished.wait(timeout: .now() + 1) == .timedOut { kill(process.processIdentifier, SIGKILL) }
-            _ = readDone.wait(timeout: .now() + 1.0)
-            return CommandResult(status: -2, output: "")
-        }
-        if readDone.wait(timeout: .now() + 2) == .timedOut {
-            return CommandResult(status: -2, output: "")
-        }
-        return CommandResult(status: process.terminationStatus, output: String(decoding: box.get(), as: UTF8.self))
-    }
-}
 
 enum PowerHelper {
     static let ownPath = "/Library/PrivilegedHelperTools/anti-sleep-pmset"
@@ -104,7 +32,7 @@ enum PowerHelper {
 
         var found: String?
         for path in [ownPath, legacyPath] where isTrusted(path) {
-            if ShellCommand.run("/usr/bin/sudo", ["-n", "-l", path, "on"]).status == 0 {
+            if CommandRunner.run("/usr/bin/sudo", ["-n", "-l", path, "on"]).status == 0 {
                 found = path
                 break
             }
@@ -117,7 +45,7 @@ enum PowerHelper {
 
     static func run(_ path: String, disabled: Bool) -> Bool {
         guard isTrusted(path) else { return false }
-        return ShellCommand.run("/usr/bin/sudo", ["-n", path, disabled ? "on" : "off"]).status == 0
+        return CommandRunner.run("/usr/bin/sudo", ["-n", path, disabled ? "on" : "off"]).status == 0
     }
 }
 
@@ -201,7 +129,7 @@ final class SystemPower: PowerBackend {
         if let direct = readRootDomainBool("SleepDisabled") {
             return direct
         }
-        let r = ShellCommand.run("/usr/bin/pmset", ["-g"])
+        let r = CommandRunner.run("/usr/bin/pmset", ["-g"])
         return r.status == 0 ? SleepSettingParser.parse(r.output) : nil
     }
 
@@ -345,7 +273,7 @@ final class SystemPower: PowerBackend {
     }
 
     func turnDisplaysOff() -> Bool {
-        ShellCommand.run("/usr/bin/pmset", ["displaysleepnow"]).status == 0
+        CommandRunner.run("/usr/bin/pmset", ["displaysleepnow"]).status == 0
     }
 }
 

@@ -2,72 +2,9 @@ import Foundation
 
 /// Shared `pmset` execution and log-line parsing utilities used by both `PowerlogReader` and `SleepDiagnostics`.
 internal enum PmsetUtilities {
-    private final class DataBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var data = Data()
-        func set(_ newData: Data) {
-            lock.lock()
-            data = newData
-            lock.unlock()
-        }
-        func get() -> Data {
-            lock.lock()
-            defer { lock.unlock() }
-            return data
-        }
-    }
-
     static func run(_ arguments: [String], timeout: TimeInterval = 12) -> String? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        proc.arguments = arguments
-        let pipe = Pipe()
-        let finished = DispatchSemaphore(value: 0)
-        let readDone = DispatchSemaphore(value: 0)
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        proc.terminationHandler = { _ in finished.signal() }
-        do {
-            try proc.run()
-        } catch {
-            return nil
-        }
-        try? pipe.fileHandleForWriting.close()
-
-        let readHandle = pipe.fileHandleForReading
-        let readFD = readHandle.fileDescriptor
-        let box = DataBox()
-        DispatchQueue.global(qos: .utility).async {
-            defer {
-                try? readHandle.close()
-                readDone.signal()
-            }
-            var collected = Data()
-            var buffer = [UInt8](repeating: 0, count: 16_384)
-            while true {
-                let n = Darwin.read(readFD, &buffer, buffer.count)
-                if n > 0 {
-                    collected.append(contentsOf: buffer[0..<n])
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-            box.set(collected)
-        }
-
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            proc.terminate()
-            if finished.wait(timeout: .now() + 1) == .timedOut { kill(proc.processIdentifier, SIGKILL) }
-            _ = readDone.wait(timeout: .now() + 1.0)
-            return nil
-        }
-        if readDone.wait(timeout: .now() + 2) == .timedOut {
-            return nil
-        }
-        guard proc.terminationStatus == 0 else { return nil }
-        return String(decoding: box.get(), as: UTF8.self)
+        let result = CommandRunner.run("/usr/bin/pmset", arguments, timeout: timeout, mergeStderr: false)
+        return result.status == 0 ? result.output : nil
     }
 
     enum Event {

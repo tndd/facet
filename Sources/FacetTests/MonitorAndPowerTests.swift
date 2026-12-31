@@ -3,6 +3,7 @@ import MonitorCore
 import AntiSleepCore
 
 func runMonitorAndPowerTests() {
+    runCommandRunnerTests()
     for hours in [12.0, 48.0] {
         let report = PowerlogReader.fixedBatteryReport(selected: IdleDrainReport(windowHours: hours),
             now: 172800, initialBacklight: false, events: [], points: [(86400, 80, false), (172800, 75, false)],
@@ -429,4 +430,15 @@ func runMonitorAndPowerTests() {
         let summary2 = SleepDiagnostics.parseLog(shortAndAC, now: refNow, hours: 24.0)
         check(summary2.intervals.isEmpty, "log parser drops short stretches and stretches ending on AC")
     }
+}
+
+func runCommandRunnerTests() {
+    let ok = CommandRunner.run("/bin/sh", ["-c", "echo out; echo err >&2"])
+    check(ok.status == 0 && ok.output.contains("out") && ok.output.contains("err"), "標準エラーを併合して回収")
+    let split = CommandRunner.run("/bin/sh", ["-c", "echo out; echo err >&2; exit 3"], mergeStderr: false)
+    check(split == CommandRunner.run("/bin/sh", ["-c", "echo out; exit 3"]) && split.status == 3, "標準エラーの除外と終了コード")
+    let large = CommandRunner.run("/bin/sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' a"])
+    check(large.status == 0 && large.output.utf8.count == 300_000, "パイプ容量を超える出力を読み切る")
+    check(CommandRunner.run("/nonexistent", []).status == CommandResult.launchFailed, "起動失敗")
+    check(CommandRunner.run("/bin/sleep", ["5"], timeout: 0.2).status == CommandResult.timedOut, "時間切れで打ち切る")
 }

@@ -1,5 +1,6 @@
 import Foundation
 import FacetCore
+import MonitorCore
 
 /// Maps Apple Silicon top-row special keys (Spotlight F4, Focus F6, Rewind F7, FastForward F9, etc.)
 /// via macOS `hidutil` (`UserKeyMapping`) so pressing them WITHOUT `Fn` triggers bound actions cleanly.
@@ -117,7 +118,7 @@ final class FunctionKeyMapper {
             pendingPayload = nil
             lock.unlock()
 
-            let result = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", work.json], timeout: 3)
+            let result = CommandRunner.run("/usr/bin/hidutil", ["property", "--set", work.json], timeout: 3)
 
             lock.lock()
             if work.generation == applyGeneration {
@@ -155,7 +156,7 @@ final class FunctionKeyMapper {
         // Run with a bounded semaphore wait so shutdown never stalls the main thread for 7s.
         let done = DispatchSemaphore(value: 0)
         applyQueue.async {
-            _ = ShellCommand.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 2)
+            _ = CommandRunner.run("/usr/bin/hidutil", ["property", "--set", "{\"UserKeyMapping\":[]}"], timeout: 2)
             done.signal()
         }
         _ = done.wait(timeout: .now() + 2.2)
