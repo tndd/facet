@@ -6,7 +6,7 @@ import FacetCore
 @MainActor
 func runRegressionTests() throws {
     let suites: [(String, @MainActor (URL) throws -> Void)] = [
-        ("input", { _ in testInput() }),
+        ("input", { _ in testInput(); testKeyMapping() }),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
         ("notes", testNotes),
@@ -35,6 +35,34 @@ private func testInput() {
     for symbol in ["+", "=", "＋", "＝"] { precondition(BoardZoom.step(symbol) == 5) }
     for symbol in ["-", "−", "－"] { precondition(BoardZoom.step(symbol) == -5) }
     precondition(BoardZoom.step("f") == nil && BoardZoom.percent(1.15) == 115)
+}
+
+/// `hidutil` を実行せず、適用が失敗した後でも終了時に割当を解除することを確認する。
+@MainActor
+private func testKeyMapping() {
+    final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        var succeeds = true
+        func set(_ json: String) -> Bool { lock.withLock { list.append(json); return succeeds } }
+        var all: [String] { lock.withLock { list } }
+    }
+    let calls = Calls()
+    let mapper = FunctionKeyMapper(setMapping: { json, _ in calls.set(json) })
+    var config = AppConfig()
+    mapper.apply(config: config)
+    spin { calls.all.count == 1 && !mapper.hardwareHandledKeyCodes.isEmpty }
+    calls.succeeds = false
+    mapper.apply(config: config, force: true)
+    spin { calls.all.count == 2 && mapper.hardwareHandledKeyCodes.isEmpty }
+    calls.succeeds = true
+    mapper.resetSync()
+    precondition(calls.all.count == 3 && calls.all.last == "{\"UserKeyMapping\":[]}", "失敗後も割当を解除する")
+    // 解除できた後は、何も割り当てない設定で OS の割当を上書きしない。
+    config.remapTopRowWithoutFn = false
+    mapper.apply(config: config)
+    mapper.resetSync()
+    precondition(calls.all.count == 3)
 }
 
 @MainActor
