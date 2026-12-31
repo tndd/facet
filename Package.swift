@@ -53,6 +53,8 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("CoreAudio"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("Charts"),
                 .linkedFramework("IOKit"),

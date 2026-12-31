@@ -56,6 +56,8 @@ cat > "$app_dir/Contents/Info.plist" <<PLIST
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>アプリ別の音量とイコライザを適用するために、再生中の音声を読み取ります。音声は保存も送信もしません。</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>

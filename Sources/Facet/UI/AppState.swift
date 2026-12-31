@@ -12,6 +12,7 @@ final class AppState: ObservableObject {
             guard config != oldValue else { return }
             scheduleConfigSave()
             notes.apply(config.notes, from: oldValue.notes)
+            sound.apply(config.sound)
             if config.notes.quickNotePrefixes != oldValue.notes.quickNotePrefixes {
                 launcher.viewModel.quickNotePrefixes = config.notes.quickNotePrefixes
             }
@@ -59,6 +60,7 @@ final class AppState: ObservableObject {
     private let menuDrawer: DrawerCoordinator
     private let launcher: LauncherCoordinator
     private let notes: NotesCoordinator
+    let sound: SoundCoordinator
     private let keyCapture: KeyCaptureController
 
     /// Isolated observable stores so 2s telemetry ticks, 60Hz trackpad updates, and clipboard copies
@@ -69,6 +71,7 @@ final class AppState: ObservableObject {
     var drawer: DrawerStore { menuDrawer.store }
     var launcherStats: LauncherSettingsStore { launcher.stats }
     var noteStore: NoteStore { notes.store }
+    var soundStore: SoundStore { sound.store }
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var isSettingsWindowVisible = false
@@ -119,6 +122,7 @@ final class AppState: ObservableObject {
 
         self.monitoring = TelemetryCoordinator(batteryHistoryURL: environment.batteryHistoryURL)
         self.antiSleep = AntiSleepCoordinator(isStaging: staging)
+        self.sound = SoundCoordinator(processingAllowed: !staging)
         self.menuDrawer = DrawerCoordinator(engine: StorageEngine(defaults: environment.defaults))
         self.launcher = LauncherCoordinator(environment: environment, config: loaded, inputEngine: inputEngine, actions: actions)
         weak var weakSelf: AppState?
@@ -197,6 +201,7 @@ final class AppState: ObservableObject {
         multitouchDevices = forceTouchMonitor.attachedDeviceCount
         notes.start()
         launcher.start()
+        sound.start(config: config.sound)
 
         // Initial sample + Powerlog backfill for pre-launch 24h battery history & per-app energy
         monitoring.sampleOnce()
@@ -268,6 +273,7 @@ final class AppState: ObservableObject {
     private func handlePowerEvent(_ event: ServicePolicy.Event) {
         guard servicesRunning else { return }
         if event == .sleeping { needsBackfill = true }
+        if event == .awake { sound.restart() }
         switch servicePolicy.handle(event) {
         case .unchanged: return
         case .pause:
@@ -302,6 +308,7 @@ final class AppState: ObservableObject {
         wakeRefresh?.cancel()
         menuDrawer.stop()
         monitoring.stop()
+        sound.stop()
         antiSleep.stopMonitoring()
         flushConfig()
         for obs in workspaceObservers {

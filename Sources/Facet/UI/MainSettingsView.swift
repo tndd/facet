@@ -60,6 +60,7 @@ struct MainSettingsView: View {
                 case .menuBar:     MenuBarDrawerPane(state: state, drawer: state.drawer)
                 case .launcher:    LauncherSettingsPane(state: state, launcherStats: state.launcherStats)
                 case .notes:       NotesSettingsPane(store: state.noteStore, detailUIScale: $state.config.notes.detailUIScale, bodyFontSizePx: $state.config.notes.bodyFontSizePx, quickNotePrefixes: $state.config.notes.quickNotePrefixes, onOpenBoard: { state.openNotesBoard() })
+                case .sound:       SoundSettingsPane(state: state, store: state.soundStore)
                 }
             }
             .navigationTitle(state.selectedTab.title)

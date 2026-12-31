@@ -187,7 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let controller = NSViewController()
         controller.view = dashboardView
         popover.contentViewController = controller
-        popover.contentSize = DashboardPopoverView.size
+        dashboardView.installSoundCard(state: state)
+        dashboardView.onSizeChange = { [weak self] in
+            guard let self else { return }
+            self.popover.contentSize = self.dashboardView.size
+        }
+        popover.contentSize = dashboardView.size
         popover.behavior = .transient
         popover.delegate = self
 
@@ -216,7 +221,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         dashboardView.update(
             snapshot: state.telemetry.snapshot,
             filledBuckets: state.telemetry.filledBatteryBuckets,
-            screenOnHours: state.telemetry.screenOnHours,
             slopeStats: state.analytics.batterySlopeStats
         )
         dashboardView.updateControls(
@@ -242,12 +246,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             popover.performClose(nil)
         } else {
             updatePopoverData()
+            state.sound.refresh()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             // Make ONLY the popover window key — do NOT call activateAllWindows,
             // otherwise a background settingsWindow would unexpectedly jump to the front!
             popover.contentViewController?.view.window?.makeKey()
         }
     }
+
+    private func addSoundMenu(to menu: NSMenu) {
+        let sound = state.config.sound
+        guard sound.enabled else { return }
+        let submenu = NSMenu()
+        func add(_ title: String, _ action: Selector, checked: Bool = false, id: String? = nil) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.state = checked ? .on : .off
+            item.representedObject = id
+            submenu.addItem(item)
+        }
+        add("イコライザ", #selector(menuToggleEqualizer), checked: sound.eqEnabled)
+        submenu.addItem(.separator())
+        for preset in sound.presets {
+            add(preset.name, #selector(menuSelectPreset(_:)),
+                checked: sound.eqEnabled && sound.matchingPreset?.id == preset.id, id: preset.id)
+        }
+        submenu.addItem(.separator())
+        add("すべて元の音に戻す", #selector(menuResetSound))
+        let root = NSMenuItem(title: "サウンド", action: nil, keyEquivalent: "")
+        root.submenu = submenu
+        menu.addItem(root)
+    }
+
+    @objc private func menuToggleEqualizer() { state.config.sound.eqEnabled.toggle() }
+
+    @objc private func menuSelectPreset(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let preset = state.config.sound.preset(id: id) else { return }
+        state.selectPreset(preset)
+    }
+
+    @objc private func menuResetSound() { state.resetSound() }
 
     private func showContextMenu(anchor: NSStatusBarButton) {
         let menu = NSMenu()
@@ -285,6 +323,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let sleepItem = NSMenuItem(title: sleepTitle, action: #selector(menuToggleAntiSleep), keyEquivalent: "")
         sleepItem.target = self
         menu.addItem(sleepItem)
+
+        addSoundMenu(to: menu)
 
         menu.addItem(.separator())
 
