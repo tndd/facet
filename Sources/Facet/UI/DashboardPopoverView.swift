@@ -446,7 +446,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
 }
 
 /// Control Center–styled compact click popover:
-/// Compact horizontal bars + sound card + Battery card (Remaining Time / Drain Slope + 24h Battery) + capsule footer toggles.
+/// Compact horizontal bars + sound card + Battery card (Remaining Time / Drain Slope + 24h Battery) with capsule toggles on top and the equalizer at the bottom.
 final class DashboardPopoverView: FlippedNSView {
     static let width: CGFloat = 282
     private var soundHeight: CGFloat = 40
@@ -532,21 +532,21 @@ final class DashboardPopoverView: FlippedNSView {
         titleLabel.frame = NSRect(x: 13, y: 11, width: 140, height: 16)
         settingsButton.frame = NSRect(x: bounds.width - 32, y: 7, width: 24, height: 24)
 
-        metricsSurface.frame = NSRect(x: 10, y: 34, width: bounds.width - 20, height: 89)
+        let pillY: CGFloat = 34
+        let pillH: CGFloat = 30
+        antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
+        drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
+
+        metricsSurface.frame = NSRect(x: 10, y: pillY + pillH + 8, width: bounds.width - 20, height: 89)
         metricsBars.frame = metricsSurface.bounds
 
-        soundSurface.frame = NSRect(x: 10, y: 131, width: bounds.width - 20, height: soundHeight)
+        soundSurface.frame = NSRect(x: 10, y: metricsSurface.frame.maxY + 8, width: bounds.width - 20, height: soundHeight)
         soundHost?.frame = soundSurface.bounds
 
         chartSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8, width: bounds.width - 20, height: 150)
         dualChart.frame = chartSurface.bounds
 
-        let pillY: CGFloat = chartSurface.frame.maxY + 8
-        let pillH: CGFloat = 30
-        antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
-        drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
-
-        equalizerSurface.frame = NSRect(x: 10, y: pillY + pillH + 8, width: bounds.width - 20, height: equalizerHeight)
+        equalizerSurface.frame = NSRect(x: 10, y: chartSurface.frame.maxY + 8, width: bounds.width - 20, height: equalizerHeight)
         equalizerHost?.frame = equalizerSurface.bounds
     }
 
