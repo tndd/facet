@@ -12,6 +12,15 @@ public struct EQPreset: Codable, Equatable, Sendable, Identifiable {
         self.name = name
         self.gains = Equalizer.sanitize(gains)
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            name: try c.decode(String.self, forKey: .name),
+            gains: try c.decode([Double].self, forKey: .gains)
+        )
+    }
 }
 
 public enum Equalizer {
