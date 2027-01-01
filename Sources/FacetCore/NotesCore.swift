@@ -115,6 +115,11 @@ public enum NoteTagParser {
         var cleanedLines: [String] = []
 
         for line in lines {
+            // 段落の空行や字下げは残し、タグだけだった行を取り除く。
+            guard !extractTags(from: line).isEmpty else {
+                cleanedLines.append(line)
+                continue
+            }
             let stripped = stripInlineHashtags(from: line)
             if !stripped.isEmpty {
                 cleanedLines.append(stripped)
@@ -614,9 +619,13 @@ public struct NotesDocument: Equatable, Sendable {
         return true
     }
 
+    /// アーカイブやゴミ箱への移動を取り消す。その後に編集した本文やラベルは巻き戻さない。
     public mutating func restoreState(_ snapshot: NoteItem) {
         if let idx = notes.firstIndex(where: { $0.id == snapshot.id }) {
-            notes[idx] = snapshot
+            notes[idx].isPinned = snapshot.isPinned
+            notes[idx].isFloating = snapshot.isFloating
+            notes[idx].isArchived = snapshot.isArchived
+            notes[idx].trashedAt = snapshot.trashedAt
         } else {
             notes.insert(snapshot, at: 0)
         }

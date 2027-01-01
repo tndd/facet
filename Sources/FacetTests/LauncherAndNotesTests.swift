@@ -187,6 +187,15 @@ func runLauncherAndNotesTests() throws {
         frec.recordUse(id: "app:Safari", now: t0.addingTimeInterval(60))
         check(frec.bonus(for: "app:Safari", now: t0.addingTimeInterval(120)) > frec.bonus(for: "app:OldApp", now: t0.addingTimeInterval(120)), "Global recency favors recently used apps over stale entries")
 
+        let trimmedURL = FileManager.default.temporaryDirectory.appendingPathComponent("facet-trim-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: trimmedURL) }
+        let trimmed = ClipboardHistoryStore(maxItems: 20, url: trimmedURL)
+        for i in 0..<20 { trimmed.record(text: "item \(i)") }
+        trimmed.flush()
+        trimmed.maxItems = 10
+        trimmed.flush()
+        check(ClipboardHistoryStore(maxItems: 20, url: trimmedURL).entries.count == 10, "Lowering the clipboard limit also trims the saved file")
+
         let cb = ClipboardHistoryStore(maxItems: 10)
         check(!cb.record(text: "   \n\t  "), "Clipboard skips whitespace-only strings")
         check(!cb.record(text: String(repeating: "a", count: ClipboardHistoryStore.maxStoredBytes + 1)), "Clipboard skips oversized >256KB text")
@@ -466,5 +475,18 @@ func runLauncherAndNotesTests() throws {
         check(archOutcome?.archiving == true && doc.archivedCount == 1 && doc.note(id: created.id)?.isPinned == false, "Archiving unpins and updates archivedCount")
         let trashedPrev = doc.moveToTrash(id: created.id, now: t2)
         check(trashedPrev != nil && doc.trashedCount == 1 && doc.restoreFromTrash(id: created.id) && doc.trashedCount == 0, "Trash and restore lifecycle preserves note state")
+
+        let paragraphs = NoteTagParser.parseQuickNote("段落1\n\n  字下げ\n#仕事\n段落2 #tag")
+        check(paragraphs.body == "段落1\n\n  字下げ\n段落2" && paragraphs.tags == ["仕事", "tag"], "parseQuickNote keeps blank lines and indentation")
+
+        var undo = NotesDocument()
+        let draft = undo.createNote(body: "before", isPinned: true, now: t1)
+        let beforeTrash = undo.moveToTrash(id: draft.id, now: t2)
+        undo.updateNote(draft.id) { $0.body = "after" }
+        undo.addLabel("tag", to: draft.id)
+        if let beforeTrash { undo.restoreState(beforeTrash) }
+        let undone = undo.note(id: draft.id)
+        check(undone?.isTrashed == false && undone?.isPinned == true, "Undo restores the note lifecycle")
+        check(undone?.body == "after" && undone?.labels == ["tag"], "Undo keeps edits made after the action")
     }
 }

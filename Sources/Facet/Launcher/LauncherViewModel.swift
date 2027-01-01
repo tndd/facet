@@ -314,12 +314,22 @@ final class LauncherViewModel: ObservableObject {
     func validate(_ ranked: [LauncherResultKind]) {
         validator.validate(ranked, limit: maxVisibleResults) { [weak self] visible in
             guard let self else { return }
-            results = visible
-            clampSelection()
+            publishKeepingSelection(visible)
             if let alternate = pendingReturn {
                 pendingReturn = nil
                 activateSelected(alternate: alternate)
             }
+        }
+    }
+
+    /// 遅れて届いた結果で順位が変わっても、矢印キーで選んだ項目から選択を移さない。
+    private func publishKeepingSelection(_ visible: [LauncherResultKind]) {
+        let chosen = selectedIndex > 0 ? selectedResult?.id : nil
+        results = visible
+        if let chosen, let index = visible.firstIndex(where: { $0.id == chosen }) {
+            selectedIndex = index
+        } else {
+            clampSelection()
         }
     }
 

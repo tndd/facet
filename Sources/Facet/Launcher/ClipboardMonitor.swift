@@ -57,12 +57,15 @@ final class ClipboardMonitor {
     }
 
     func update(enabled: Bool, maxItems: Int) {
+        let wasEnabled = self.enabled
         self.enabled = enabled
         self.store.maxItems = maxItems
-        if enabled {
-            lastChangeCount = pasteboard.changeCount
-        } else {
+        scheduleAsyncFlush()
+        if !enabled {
             readGeneration &+= 1
+        } else if !wasEnabled {
+            // 無効だった間のコピーは記録しない。有効のままなら、未確認のコピーを取りこぼさない。
+            lastChangeCount = pasteboard.changeCount
         }
         updateAppSwitchObserver()
         updateTimer()
