@@ -25,20 +25,41 @@ extension AppState {
     }
 }
 
-/// EQ の形を示す小さな折れ線。
-struct EQCurve: Shape {
+/// EQ の形を LED 風の目盛りで示す。低音から高音へ色を変え、`active` でなければ灰色にする。
+struct EQMeter: View {
     let gains: [Double]
+    let active: Bool
+    var size = CGSize(width: 68, height: 18)
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        for (index, gain) in gains.enumerated() {
-            let point = CGPoint(
-                x: rect.minX + rect.width * CGFloat(index) / CGFloat(max(1, gains.count - 1)),
-                y: rect.midY - rect.height / 2 * CGFloat(gain / Equalizer.maxGain)
-            )
-            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+    private static let blocks = 5
+
+    var body: some View {
+        Canvas { context, size in
+            guard !gains.isEmpty else { return }
+            let block = CGSize(width: size.width * 5 / 68, height: size.height * 2.8 / 18)
+            let columnStep = (size.width - block.width) / CGFloat(max(1, gains.count - 1))
+            let rowStep = (size.height - block.height) / CGFloat(Self.blocks - 1)
+            for (band, gain) in gains.enumerated() {
+                // 中央の 3 段が 0 dB。下げ切っても 1 段は残す。
+                let lit = max(1, min(Self.blocks, Int((3 + gain / 2.5).rounded())))
+                for level in 0..<Self.blocks {
+                    let rect = CGRect(
+                        origin: CGPoint(x: CGFloat(band) * columnStep,
+                                        y: size.height - block.height - CGFloat(level) * rowStep),
+                        size: block
+                    )
+                    let color = level >= lit ? Color.primary.opacity(0.16)
+                        : active ? Self.color(band) : Color.secondary
+                    context.fill(Path(roundedRect: rect, cornerRadius: 0.8), with: .color(color))
+                }
+            }
         }
-        return path
+        .frame(width: size.width, height: size.height)
+        .accessibilityHidden(true)
+    }
+
+    private static func color(_ band: Int) -> Color {
+        Color(hue: Double(265 - band * 11) / 360, saturation: 0.55, brightness: 0.94)
     }
 }
 
@@ -97,9 +118,7 @@ struct EQPresetTiles: View {
                 let selected = preset.id == selectedID
                 Button { onSelect(preset) } label: {
                     VStack(spacing: 3) {
-                        EQCurve(gains: preset.gains)
-                            .stroke(selected ? Color.accentColor : Color.secondary, lineWidth: 1.4)
-                            .frame(height: 18)
+                        EQMeter(gains: preset.gains, active: selected && preset.id != "off")
                         Text(preset.name)
                             .font(.system(size: 9.5))
                             .lineLimit(1)
@@ -317,15 +336,13 @@ struct SoundPopoverCard: View {
                 if !choosingPreset { state.config.sound.eqEnabled = true }
                 choosingPreset.toggle()
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 5) {
                     Image(systemName: "slider.vertical.3").frame(width: 15)
-                    Text("イコライザ")
-                    Spacer()
-                    if sound.eqEnabled {
-                        EQCurve(gains: sound.gains)
-                            .stroke(Color.accentColor, lineWidth: 1.2)
-                            .frame(width: 30, height: 14)
-                    }
+                    Text("イコライザ").fixedSize()
+                    Spacer(minLength: 0)
+                    // モード名が切れないよう、見出しの目盛りはタイルより小さくする。
+                    EQMeter(gains: sound.eqEnabled ? sound.gains : Equalizer.flat, active: sound.eqEnabled,
+                            size: CGSize(width: 48, height: 14))
                     Text(modeName)
                         .foregroundStyle(sound.eqEnabled ? Color.accentColor : Color.secondary)
                     Image(systemName: choosingPreset ? "chevron.up" : "chevron.down")
