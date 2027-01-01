@@ -12,7 +12,7 @@ func runRegressionTests() throws {
         ("clipboard", testClipboard),
         ("terminal", testTerminal),
         ("launcher", testLauncher),
-        ("notes", testNotes),
+        ("notes", { try testNotes(root: $0); try testNoteConflict(root: $0) }),
         ("board", testNotesBoard),
         ("drawer", testDrawer),
         ("telemetry", testTelemetry)
@@ -471,6 +471,58 @@ private func testTelemetry(root: URL) throws {
     release.signal()
     spin { coordinator.analytics.idleDrainReport.windowHours == 7 }
     coordinator.stop()
+}
+
+/// 保存先がほかで変更されても、どちらの内容も失わずに保存を再開できる。
+@MainActor
+private func testNoteConflict(root: URL) throws {
+    let url = root.appendingPathComponent("conflict.json")
+    func titles(_ file: URL) -> Set<String> { Set(NoteStore(fileURL: file).notes.map(\.title)) }
+    func changeExternally(_ title: String) {
+        let other = NoteStore(fileURL: url)
+        other.createNote(title: title)
+        other.flush()
+        precondition(!other.saveFailed)
+    }
+    let store = NoteStore(fileURL: url)
+    store.createNote(title: "元")
+    store.flush()
+
+    changeExternally("外1")
+    store.createNote(title: "手元1")
+    store.flush()
+    store.retry()
+    precondition(store.saveFailed && store.conflict?.externalIsReadable == true, "上書きせずに止める")
+    precondition(titles(url) == ["元", "外1"])
+    store.resolveConflictKeepingCurrent()
+    precondition(!store.saveFailed && store.conflict == nil && titles(url) == ["元", "手元1"])
+    precondition(titles(store.setAsideFile!) == ["元", "外1"])
+
+    changeExternally("外2")
+    store.createNote(title: "手元2")
+    store.flush()
+    store.resolveConflictAdoptingExternal()
+    precondition(!store.saveFailed && Set(store.notes.map(\.title)) == ["元", "手元1", "外2"])
+    precondition(titles(store.setAsideFile!) == ["元", "手元1", "手元2"])
+    store.createNote(title: "続き")
+    store.flush()
+    precondition(!store.saveFailed && titles(url) == ["元", "手元1", "外2", "続き"], "解消後は普通に保存できる")
+
+    let broken = Data("broken".utf8)
+    try broken.write(to: url)
+    store.createNote(title: "手元3")
+    store.flush()
+    precondition(store.conflict?.externalIsReadable == false)
+    store.resolveConflictAdoptingExternal()
+    precondition(store.saveFailed && store.notes.count == 5, "読めない内容には置き換えない")
+    store.resolveConflictKeepingCurrent()
+    let aside = try Data(contentsOf: store.setAsideFile!)
+    precondition(!store.saveFailed && titles(url).count == 5 && aside == broken)
+
+    try FileManager.default.removeItem(at: url)
+    store.createNote(title: "手元4")
+    store.flush()
+    precondition(!store.saveFailed && titles(url).count == 6, "消されただけなら書き直す")
 }
 
 @MainActor

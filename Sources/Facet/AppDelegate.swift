@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         setupPopover()
         state.noteStore.onSaveFailure = { [weak self] in
-            self?.noteWarning.show(message: "メモが未保存です。メモボードで再試行してください",
+            self?.noteWarning.show(message: "メモが未保存です。メモボードで確認してください",
                                    symbol: "exclamationmark.triangle", duration: 5)
         }
         state.onConfigChanged = { [weak self] oldCfg, newCfg in
@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if state.noteStore.saveFailed {
             let alert = NSAlert()
             alert.messageText = "未保存のメモがあります"
-            alert.informativeText = "メモボードで保存を再試行してください。"
+            alert.informativeText = "メモボードで原因を確認し、保存し直してください。"
             alert.addButton(withTitle: "終了を取り消す")
             alert.addButton(withTitle: "変更を破棄して終了")
             if alert.runModal() == .alertFirstButtonReturn {

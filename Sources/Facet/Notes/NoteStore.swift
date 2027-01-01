@@ -302,6 +302,10 @@ final class NoteStore: ObservableObject {
         didSet { if saveFailed && !oldValue { onSaveFailure?() } }
     }
     @Published private(set) var recovered = false
+    /// 保存先がほかで書き換えられ、どちらの内容を使うか選ぶまで保存を止めている。
+    @Published private(set) var conflict: NoteConflict?
+    /// 競合を解消したとき、選ばれなかった内容を残したファイル。
+    @Published private(set) var setAsideFile: URL?
 
     func retry() {
         if readBlocked { load() } else { flush() }
@@ -313,12 +317,62 @@ final class NoteStore: ObservableObject {
         guard !readBlocked else { return }
         revision &+= 1
         let snapshot = document.snapshot
-        let (success, stillRecovered) = ioQueue.sync { () -> (Bool, Bool) in
-            let ok = archive.save(snapshot, forceBackup: true)
-            return (ok, archive.recovered)
+        let (result, stillRecovered) = ioQueue.sync {
+            (archive.save(snapshot, forceBackup: true), archive.recovered)
         }
-        saveFailed = !success
-        if success && !stillRecovered { recovered = false }
+        apply(result)
+        if result == .saved && !stillRecovered { recovered = false }
+    }
+
+    private func apply(_ result: NoteSaveResult) {
+        if case .conflict(let found) = result { conflict = found } else { conflict = nil }
+        saveFailed = result != .saved
+    }
+
+    /// 競合したファイルを別名で残し、この画面の内容で保存する。
+    func resolveConflictKeepingCurrent() {
+        resolveConflict { archive, snapshot in
+            (nil, try archive.overwriteExternal(with: snapshot))
+        }
+    }
+
+    /// この画面の内容を別名で残し、書き換えられた内容を読み込む。
+    func resolveConflictAdoptingExternal() {
+        resolveConflict { archive, snapshot in
+            let adopted = try archive.adoptExternal(settingAside: snapshot)
+            return (adopted.document, adopted.aside)
+        }
+    }
+
+    func dismissSetAsideFile() { setAsideFile = nil }
+
+    private func resolveConflict(_ resolve: (NoteArchive, NotesSnapshot) throws -> (NotesDocument?, URL?)) {
+        guard conflict != nil else { return }
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        revision &+= 1
+        let snapshot = document.snapshot
+        do {
+            let (adopted, aside) = try ioQueue.sync { try resolve(archive, snapshot) }
+            if let adopted {
+                // 読み込む前の状態へ戻す操作は、読み込んだ内容には当てはまらない。
+                dismissUndoToast()
+                replaceDocument(adopted)
+            }
+            apply(.saved)
+            recovered = false
+            setAsideFile = aside
+        } catch {
+            // 選ぶ間にまた変わった場合などは、いまの状態を確かめ直す。
+            flush()
+        }
+    }
+
+    private func replaceDocument(_ next: NotesDocument) {
+        document = next
+        rebuildDerivedCache()
+        notes = document.notes
+        managedLabels = document.managedLabels
     }
 
     private func load() {
@@ -327,11 +381,8 @@ final class NoteStore: ObservableObject {
                 let d = try archive.load()
                 return (d, archive.recovered)
             }
-            document = doc
+            replaceDocument(doc)
             recovered = rec
-            rebuildDerivedCache()
-            notes = document.notes
-            managedLabels = document.managedLabels
             readBlocked = false
         } catch {
             readBlocked = true
@@ -348,11 +399,11 @@ final class NoteStore: ObservableObject {
             let snapshot = self.document.snapshot
             let archive = self.archive
             self.ioQueue.async {
-                let success = archive.save(snapshot, forceBackup: false)
+                let result = archive.save(snapshot, forceBackup: false)
                 let recovered = archive.recovered
                 DispatchQueue.main.async {
                     guard expected == self.revision else { return }
-                    self.saveFailed = !success
+                    self.apply(result)
                     self.recovered = recovered
                 }
             }
