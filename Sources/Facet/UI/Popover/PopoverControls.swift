@@ -152,7 +152,7 @@ final class ControlCenterPillButton: FlippedNSView {
         let img: NSImage?
         switch symbol {
         case .system(let name):
-            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
             img = NSImage(systemSymbolName: name, accessibilityDescription: title)?.withSymbolConfiguration(config)
         case .mug(let filled):
@@ -192,7 +192,7 @@ final class ControlCenterPillButton: FlippedNSView {
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let titleAttr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
         let textSize = (title as NSString).size(withAttributes: titleAttr)
-        let iconW: CGFloat = img == nil ? 0 : 19
+        let iconW: CGFloat = img == nil ? 0 : 16
         let gap: CGFloat = img != nil ? 5 : 0
         let totalW = iconW + gap + textSize.width
         let startX = max(8, (bounds.width - totalW) / 2)
