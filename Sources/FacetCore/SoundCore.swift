@@ -241,6 +241,12 @@ public enum AudioAppIdentity {
         guard let index = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
         return parts[...index].joined(separator: "/")
     }
+
+    /// 音声入力の開始・終了音のように、短い合図だけを鳴らす macOS のプロセス。
+    /// 再生が始まってからタップを作ると音が消え、音声入力の開始も不安定になるため加工しない。
+    public static func isSystemCue(_ id: String) -> Bool {
+        id.hasPrefix("/System/") && id.hasSuffix("/corespeechd")
+    }
 }
 
 // MARK: - どの音を加工するか
@@ -326,6 +332,11 @@ public enum TapPlanner {
         var othersPlaying = false
 
         for app in apps {
+            // 全体のタップからも外し、鳴っていても全体タップを作る理由にしない。
+            if AudioAppIdentity.isSystemCue(app.id) {
+                adjustedProcesses += app.processIDs
+                continue
+            }
             let setting = config.setting(for: app.id)
             let ownGains = setting?.presetID.flatMap { config.preset(id: $0)?.gains }
             let usesDefault = app.outputUIDs.contains { $0 == defaultOutputUID || defaultSubOutputUIDs.contains($0) }

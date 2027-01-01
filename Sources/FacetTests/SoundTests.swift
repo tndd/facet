@@ -27,6 +27,15 @@ func runSoundTests() throws {
     check(plan([music]).map(\.key) == ["music"], "他に鳴る音がなければ全体タップは作らない")
     check(plan([chat], own: []).isEmpty, "自分を除外できないときは全体タップを作らない")
 
+
+    // 音声入力の起動音は短く、鳴ってからタップを作ると聞こえないため、OS の経路のままにする。
+    let speech = AudioAppState(id: "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd",
+                               processIDs: [40], isPlaying: true)
+    check(plan([speech]).isEmpty, "起動音だけなら全体タップを作らない")
+    check(plan([chat, speech]).last?.target == .allExcept([40, 99]), "起動音は全体タップから外す")
+    let idleSpeech = AudioAppState(id: speech.id, processIDs: [40], isPlaying: false)
+    check(plan([chat, idleSpeech]).last?.target == plan([chat, speech]).last?.target, "鳴る前後で全体タップを作り直さない")
+
     config.update(app: "music", name: "Music") { $0.presetID = "voice"; $0.muted = true }
     check(plan([music]).first?.parameters == TapParameters(volume: 0, gains: Equalizer.builtInPresets[2].gains), "ミュートと個別プリセット")
     config.update(app: "music", name: "Music") { $0 = AppSoundSetting(id: "music", name: "Music", outputDeviceUID: "gone") }

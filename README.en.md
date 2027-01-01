@@ -76,6 +76,7 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
 ### 6. Sound (macOS 14.2+)
 - **Per-app volume (0–150%), mute and output device**, using Core Audio process taps (no virtual audio driver)
 - **10-band equalizer**, system-wide or per app, with built-in and custom presets
+- Dictation start and stop sounds are left unprocessed and played by macOS directly
 - Requires the **System Audio Recording** permission, which macOS shows with a recording indicator. Audio is never stored or sent. Only audio that needs processing is tapped, and only while it is playing
 - Browsers are adjusted as a whole app, not per tab
 
