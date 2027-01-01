@@ -71,24 +71,49 @@ func runSoundTests() throws {
     check(grace.update(running: [], at: begin + 604) == ["music"], "猶予は止まった時刻から数える")
     check(grace.update(running: [], at: begin + 606).isEmpty && !grace.isWaiting, "猶予が過ぎたら停止とみなす")
 
-    config.addPreset(name: "自分用", gains: Equalizer.flat, id: "mine")
-    check(config.selectedPresetID == "mine" && !config.hasUnsavedGains, "追加したプリセットを選ぶ")
+    config = SoundConfig()
+    config.createPreset()
+    let mine = config.selectedPresetID!
+    check(!config.hasUnsavedChanges, "新規プリセットを選ぶ")
     config.gains[0] = 3
-    check(config.hasUnsavedGains && config.preset(id: "mine")?.gains == Equalizer.flat, "保存するまでプリセットは変えない")
+    config.draftName = "  夜用 "
+    check(config.hasUnsavedChanges && config.selectedPreset?.gains == Equalizer.flat, "保存前は元の値を保つ")
     config.saveSelectedPreset()
-    check(!config.hasUnsavedGains && config.preset(id: "mine")?.gains.first == 3, "選んでいるプリセットへ上書きする")
-    config.renamePreset(id: "mine", name: "  夜用 ")
-    config.renamePreset(id: "mine", name: "   ")
-    check(config.preset(id: "mine")?.name == "夜用", "名前を変え、空の名前は受け付けない")
-    config.addPreset(name: "夜用", gains: Equalizer.flat, id: "second")
-    check(config.preset(id: "second")?.name == "夜用 2", "追加する名前が重なれば番号を付ける")
-    config.removePreset(id: "second")
+    check(!config.hasUnsavedChanges && config.selectedPreset?.name == "夜用" && config.selectedPreset?.gains.first == 3, "名前と調整をまとめて保存する")
+    config.draftName = "   "
+    config.saveSelectedPreset()
+    check(config.selectedPreset?.name == "夜用", "空の名前で上書きしない")
+    config.revertPreset()
+    config.savePresetAsCopy()
+    check(config.selectedPreset?.name == "夜用 のコピー", "変更のない名前にはコピーを付ける")
+    config.removePreset(id: config.selectedPresetID!)
 
     let original = Equalizer.builtInPresets[1]
     config.selectPreset(id: original.id)
+    config.gains[0] = 10
+    config.draftName = "夜用"
+    config.eqEnabled = false
+    config.selectPreset(id: original.id)
+    check(config.eqEnabled && config.gains[0] == 10 && config.draftName == "夜用", "再選択や再有効化で下書きを消さない")
+    let draft = config
+    config.selectPreset(id: "voice")
+    config.createPreset()
+    check(config == draft, "破棄の承認なしで切り替えや追加をしない")
+    config = try JSONDecoder().decode(SoundConfig.self, from: JSONEncoder().encode(draft))
+    check(config == draft, "下書きを読み戻せる")
+    config.savePresetAsCopy()
+    check(config.preset(id: original.id) == original && config.selectedPreset?.name == "夜用 2" && config.gains[0] == 10, "別名保存は元を変えず、重複に番号を付ける")
+    config = draft
+    config.revertPreset()
+    check(config.gains == original.gains && config.draftName == nil && !config.hasUnsavedChanges, "名前と値をまとめて戻す")
+    config.draftName = "重低音"
+    check(config.hasUnsavedChanges, "名前だけでも未保存")
+    config.selectPreset(id: "voice", discardingChanges: true)
+    check(config.selectedPresetID == "voice" && !config.hasUnsavedChanges, "明示的な破棄で移動する")
+    config.selectPreset(id: original.id)
     config.gains[9] = -6
+    config.draftName = "重低音"
     config.saveSelectedPreset()
-    config.renamePreset(id: original.id, name: "重低音")
     check(config.isModifiedBuiltIn(id: original.id) && config.presets.map(\.id)[1] == original.id, "標準プリセットは同じ位置で書き換える")
     check(config.presets.count == Equalizer.builtInPresets.count + 1, "書き換えた標準プリセットを重ねて並べない")
     let reloaded = try JSONDecoder().decode(SoundConfig.self, from: JSONEncoder().encode(config))
@@ -96,8 +121,8 @@ func runSoundTests() throws {
     config.removePreset(id: original.id)
     check(config.selectedPreset == original && config.gains == original.gains, "標準プリセットを初期状態に戻す")
 
-    config.update(app: "chat", name: "Chat") { $0.presetID = "mine" }
-    config.removePreset(id: "mine")
+    config.update(app: "chat", name: "Chat") { $0.presetID = mine }
+    config.removePreset(id: mine)
     check(config.setting(for: "chat") == nil, "削除したプリセットの指定は解除する")
 
     let legacy = try JSONDecoder().decode(SoundConfig.self, from: Data(#"{"gains":[5,6,4,2,0,0,0,0,0,0]}"#.utf8))

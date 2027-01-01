@@ -90,7 +90,9 @@ public struct SoundConfig: Codable, Equatable, Sendable {
     /// 追加したプリセットと、標準プリセットを書き換えた内容（同じ ID）。
     public var customPresets: [EQPreset] = []
     /// 全体のイコライザで選んでいるプリセット。`gains` は保存前の調整で食い違うことがある。
-    public var selectedPresetID: String?
+    public private(set) var selectedPresetID: String?
+    /// 編集中の名前。保存するまではアプリ別設定や元のプリセットに反映しない。
+    public var draftName: String?
     public var apps: [AppSoundSetting] = []
 
     public init() {}
@@ -102,6 +104,7 @@ public struct SoundConfig: Codable, Equatable, Sendable {
         gains = Equalizer.sanitize(c.value(.gains, Equalizer.flat))
         customPresets = c.array(.customPresets, [])
         apps = c.array(.apps, []).filter { !$0.id.isEmpty }
+        draftName = c.value(.draftName, nil)
         // 以前の設定は選択を持たないので、値が一致するプリセットを選んでいたとみなす。
         selectedPresetID = c.value(.selectedPresetID, nil) ?? presets.first { $0.gains == gains }?.id
     }
@@ -123,10 +126,26 @@ public struct SoundConfig: Codable, Equatable, Sendable {
         Equalizer.builtInPreset(id: id) != nil && customPresets.contains { $0.id == id }
     }
 
-    public mutating func selectPreset(id: String) {
-        guard let preset = preset(id: id) else { return }
-        selectedPresetID = id
-        gains = preset.gains
+    public var editedName: String {
+        (draftName ?? selectedPreset?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var hasUnsavedChanges: Bool {
+        hasUnsavedGains || editedName != (selectedPreset?.name ?? "")
+    }
+
+    public mutating func revertPreset() {
+        draftName = nil
+        gains = selectedPreset?.gains ?? Equalizer.flat
+    }
+
+    public mutating func selectPreset(id: String, discardingChanges: Bool = false) {
+        guard preset(id: id) != nil else { return }
+        if selectedPresetID != id {
+            guard discardingChanges || !hasUnsavedChanges else { return }
+            selectedPresetID = id
+            revertPreset()
+        }
         eqEnabled = true
     }
 
@@ -149,13 +168,33 @@ public struct SoundConfig: Codable, Equatable, Sendable {
 
     /// いまの調整を、選んでいるプリセットへ上書きする。
     public mutating func saveSelectedPreset() {
-        guard var preset = selectedPreset else { return }
+        guard var preset = selectedPreset, !editedName.isEmpty else { return }
+        preset.name = editedName
+        draftName = nil
         preset.gains = gains
         store(preset)
     }
 
+    public mutating func createPreset(discardingChanges: Bool = false) {
+        guard discardingChanges || !hasUnsavedChanges else { return }
+        addPreset(name: "新しいプリセット", gains: Equalizer.flat)
+    }
+
+    public mutating func savePresetAsCopy() {
+        let name: String
+        if !editedName.isEmpty, editedName != selectedPreset?.name {
+            name = editedName
+        } else if let preset = selectedPreset {
+            name = "\(preset.name) のコピー"
+        } else {
+            name = "新しいプリセット"
+        }
+        addPreset(name: name, gains: gains)
+    }
+
     /// プリセットを追加して選ぶ。名前が重なるときは番号を付ける。
-    public mutating func addPreset(name: String, gains: [Double], id: String = UUID().uuidString) {
+    private mutating func addPreset(name: String, gains: [Double]) {
+        let id = UUID().uuidString
         let names = Set(presets.map(\.name))
         var unique = name
         var number = 2
@@ -164,15 +203,7 @@ public struct SoundConfig: Codable, Equatable, Sendable {
             number += 1
         }
         customPresets.append(EQPreset(id: id, name: unique, gains: gains))
-        selectPreset(id: id)
-    }
-
-    /// 空の名前は受け付けず、直前の名前を残す。
-    public mutating func renamePreset(id: String, name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, var preset = preset(id: id) else { return }
-        preset.name = trimmed
-        store(preset)
+        selectPreset(id: id, discardingChanges: true)
     }
 
     /// 追加したプリセットは削除し、標準プリセットは初期状態に戻す。
@@ -180,7 +211,7 @@ public struct SoundConfig: Codable, Equatable, Sendable {
         customPresets.removeAll { $0.id == id }
         if selectedPresetID == id, let next = preset(id: id) ?? presets.first {
             selectedPresetID = next.id
-            gains = next.gains
+            revertPreset()
         }
         guard preset(id: id) == nil else { return }
         for app in apps where app.presetID == id {

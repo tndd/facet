@@ -68,7 +68,7 @@ struct SoundSettingsPane: View {
             if equalizing {
                 VStack(spacing: 10) {
                     EQPresetTiles(presets: sound.presets, selectedID: sound.selectedPresetID, columns: 5, onAdd: {
-                        state.config.sound.addPreset(name: "新しいプリセット", gains: Equalizer.flat)
+                        state.createPreset()
                     }, colorsFlat: true) {
                         state.selectPreset($0)
                     }
@@ -86,29 +86,29 @@ struct SoundSettingsPane: View {
         .disabled(!sound.enabled)
     }
 
-    /// 選んでいるプリセットの名前と保存を1行に置く。名前は入力した時点で反映する。
+    /// 選んでいるプリセットの名前と保存を1行に置く。名前とゲインはまとめて確定する。
     private var presetEditor: some View {
         let preset = sound.selectedPreset
         return HStack(spacing: 8) {
             if let preset {
-                PresetNameField(name: preset.name) { state.config.sound.renamePreset(id: preset.id, name: $0) }
-                    .id(preset.id)
+                TextField("プリセット名", text: Binding(
+                    get: { sound.draftName ?? preset.name },
+                    set: { state.config.sound.draftName = $0 }
+                )).id(preset.id)
             }
-            if sound.hasUnsavedGains {
+            if sound.hasUnsavedChanges {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
                 Text("未保存").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             Spacer(minLength: 0)
-            if sound.hasUnsavedGains {
-                if let preset {
-                    Button("元に戻す") { state.config.sound.gains = preset.gains }
+            if sound.hasUnsavedChanges {
+                if preset != nil {
+                    Button("元に戻す") { state.config.sound.revertPreset() }
                 }
-                Button("別名で保存") {
-                    let name = preset.map { "\($0.name) のコピー" } ?? "新しいプリセット"
-                    state.config.sound.addPreset(name: name, gains: sound.gains)
-                }
+                Button("別名で保存") { state.config.sound.savePresetAsCopy() }
                 if preset != nil {
                     Button("保存") { state.config.sound.saveSelectedPreset() }
+                        .disabled(sound.editedName.isEmpty)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut("s")
                 }
@@ -205,40 +205,6 @@ struct SoundSettingsPane: View {
                 }
             }
             .controlSize(.small)
-        }
-    }
-}
-
-/// 入力中の文字を手元に持ち、日本語の変換中に値を書き戻さないようにする。
-private struct PresetNameField: View {
-    let name: String
-    let onRename: (String) -> Void
-    @State private var draft: String
-    @FocusState private var focused: Bool
-
-    init(name: String, onRename: @escaping (String) -> Void) {
-        self.name = name
-        self.onRename = onRename
-        _draft = State(initialValue: name)
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "pencil").font(.system(size: 11)).foregroundStyle(.secondary)
-            TextField("プリセット名", text: $draft)
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.leading)
-                .frame(width: 150)
-                .focused($focused)
-                .accessibilityLabel("プリセット名")
-        }
-        .onChange(of: draft) { onRename(draft) }
-        // 空欄や前後の空白は、入力を終えたときに保存されている名前へそろえる。
-        .onChange(of: focused) { if !focused { draft = name } }
-        .onSubmit { draft = name }
-        .onChange(of: name) {
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines) != name && !focused { draft = name }
         }
     }
 }

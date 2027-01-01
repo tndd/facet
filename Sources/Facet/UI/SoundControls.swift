@@ -14,7 +14,23 @@ extension AppState {
     }
 
     func selectPreset(_ preset: EQPreset) {
-        config.sound.selectPreset(id: preset.id)
+        if config.sound.selectedPresetID != preset.id, !confirmPresetChange() { return }
+        config.sound.selectPreset(id: preset.id, discardingChanges: true)
+    }
+
+    func createPreset() {
+        guard confirmPresetChange() else { return }
+        config.sound.createPreset(discardingChanges: true)
+    }
+
+    private func confirmPresetChange() -> Bool {
+        guard config.sound.hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "イコライザの未保存の変更を破棄しますか？"
+        alert.informativeText = "編集中の名前と帯域の調整が失われます。"
+        alert.addButton(withTitle: "キャンセル").keyEquivalent = "\r"
+        alert.addButton(withTitle: "破棄して続ける").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// すべてのアプリを OS の音量・出力先へ戻し、全体のイコライザを切る。
