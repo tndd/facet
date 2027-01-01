@@ -67,10 +67,21 @@ struct SoundSettingsPane: View {
             }
             if equalizing {
                 VStack(spacing: 10) {
-                    EQPresetTiles(presets: sound.presets, selectedID: sound.selectedPresetID, columns: 5, onAdd: {
-                        state.createPreset()
-                    }, colorsFlat: true) {
-                        state.selectPreset($0)
+                    HStack(alignment: .top, spacing: 6) {
+                        EQPresetTiles(presets: sound.presets, selectedID: sound.selectedPresetID,
+                                      columns: 5, activeGains: sound.gains, onSelect: state.selectPreset)
+                            .frame(maxWidth: .infinity)
+                        Button(action: state.createPreset) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 36, height: 45)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .accessibilityLabel("新規追加")
+                        .help("プリセットを新規追加")
                     }
                     EqualizerBandsView(gains: sound.gains) { index, gain in
                         state.config.sound.gains[index] = gain
@@ -89,38 +100,50 @@ struct SoundSettingsPane: View {
     /// 選んでいるプリセットの名前と保存を1行に置く。名前とゲインはまとめて確定する。
     private var presetEditor: some View {
         let preset = sound.selectedPreset
-        return HStack(spacing: 8) {
-            if let preset {
-                TextField("プリセット名", text: Binding(
-                    get: { sound.draftName ?? preset.name },
-                    set: { state.config.sound.draftName = $0 }
-                )).id(preset.id)
-            }
+        return HStack(spacing: 6) {
+            Image(systemName: "pencil").foregroundStyle(.secondary)
+            TextField("プリセット名", text: Binding(
+                get: { sound.draftName ?? preset?.name ?? "" },
+                set: { state.config.sound.draftName = $0 }
+            ))
+            .textFieldStyle(.plain)
+            .labelsHidden()
+            .multilineTextAlignment(.leading)
+            .font(.system(size: 12, weight: .semibold))
+            .frame(minWidth: 72, maxWidth: 146)
+            .id(preset?.id)
             if sound.hasUnsavedChanges {
-                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Circle().fill(.orange).frame(width: 6, height: 6)
                 Text("未保存").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             Spacer(minLength: 0)
             if sound.hasUnsavedChanges {
-                if preset != nil {
-                    Button("元に戻す") { state.config.sound.revertPreset() }
+                Button { state.config.sound.revertPreset() } label: {
+                    Label("元に戻す", systemImage: "arrow.uturn.backward")
                 }
-                Button("別名で保存") { state.config.sound.savePresetAsCopy() }
-                if preset != nil {
-                    Button("保存") { state.config.sound.saveSelectedPreset() }
-                        .disabled(sound.editedName.isEmpty)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut("s")
-                }
+                .buttonStyle(PresetButtonStyle(.plain))
             } else if let preset {
                 if sound.isModifiedBuiltIn(id: preset.id) {
                     Button("初期状態に戻す") { confirmingRemoval = true }
+                        .buttonStyle(PresetButtonStyle(.plain))
                 } else if Equalizer.builtInPreset(id: preset.id) == nil {
                     Button("削除", role: .destructive) { confirmingRemoval = true }
+                        .buttonStyle(PresetButtonStyle(.plain))
                 }
             }
+            Button("別名で保存") { state.config.sound.savePresetAsCopy() }
+                .buttonStyle(PresetButtonStyle(.secondary))
+                .disabled(preset != nil && sound.editedName.isEmpty)
+            if preset != nil {
+                Button("保存") { state.config.sound.saveSelectedPreset() }
+                    .buttonStyle(PresetButtonStyle(.primary))
+                    .disabled(!sound.hasUnsavedChanges || sound.editedName.isEmpty)
+                    .keyboardShortcut("s")
+            }
         }
-        .frame(height: 24)
+        .padding(.horizontal, 10)
+        .frame(height: 50)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 11))
         .confirmationDialog(removalTitle, isPresented: $confirmingRemoval) {
             if let preset {
                 Button(sound.isModifiedBuiltIn(id: preset.id) ? "初期状態に戻す" : "削除", role: .destructive) {
@@ -206,5 +229,28 @@ struct SoundSettingsPane: View {
             }
             .controlSize(.small)
         }
+    }
+}
+
+private struct PresetButtonStyle: ButtonStyle {
+    enum Kind { case plain, secondary, primary }
+    let kind: Kind
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let primary = kind == .primary
+        let fill = primary ? Color(red: 0.47, green: 0.84, blue: 1)
+            : Color.primary.opacity(kind == .secondary ? 0.08 : 0)
+        return configuration.label
+            .font(.system(size: 11.5, weight: primary ? .semibold : .medium))
+            .foregroundStyle(primary ? Color(red: 0.06, green: 0.14, blue: 0.2) : Color.primary)
+            .fixedSize()
+            .padding(.horizontal, primary ? 17 : 9)
+            .frame(height: 30)
+            .background(fill, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.6 : 1) : 0.42)
     }
 }

@@ -3,10 +3,11 @@ import SwiftUI
 
 /// 10 帯域の操作盤。つまみを結ぶ曲線で形を示し、上下の ± で 1 dB ずつ調整する。
 struct EqualizerBandsView: View {
+    @Environment(\.colorScheme) private var scheme
     let gains: [Double]
     let onChange: (_ band: Int, _ gain: Double) -> Void
 
-    private static let trackHeight: CGFloat = 132
+    private static let trackHeight: CGFloat = 140
     private static let knob = CGSize(width: 18, height: 10)
     private static let scaleWidth: CGFloat = 26
 
@@ -22,7 +23,7 @@ struct EqualizerBandsView: View {
                 let gain = gains[index]
                 Text(gain > 0 ? "+\(Int(gain))" : "\(Int(gain))")
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(gain == 0 ? Color.secondary : Color.primary)
+                    .foregroundStyle(gain == 0 || scheme == .light ? Color.secondary : EQMeter.color(index))
             }
             row { step($0, by: 1) }
             HStack(spacing: 0) {
@@ -44,7 +45,8 @@ struct EqualizerBandsView: View {
         }
         .padding(.vertical, 10)
         .padding(.trailing, 6)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(scheme == .dark
+            ? Color(red: 0.137, green: 0.149, blue: 0.161) : Color.black.opacity(0.045)))
     }
 
     /// 目盛りの分だけ左を空けて、帯域を等幅に並べる。
@@ -72,7 +74,7 @@ struct EqualizerBandsView: View {
         Canvas { context, size in
             let column = size.width / CGFloat(Equalizer.bandCount)
             let zero = Self.position(0)
-            for gain in [Equalizer.maxGain, 0, -Equalizer.maxGain] {
+            for gain in [Equalizer.maxGain, 6, 0, -6, -Equalizer.maxGain] {
                 var line = Path()
                 line.move(to: CGPoint(x: 0, y: Self.position(gain)))
                 line.addLine(to: CGPoint(x: size.width, y: Self.position(gain)))
@@ -84,10 +86,19 @@ struct EqualizerBandsView: View {
             guard let first = points.first, let last = points.last else { return }
             var path = Path()
             path.move(to: first)
-            // 制御点を隣との中央に水平に置き、帯域の値より行き過ぎないようにする。
-            for (from, to) in zip(points, points.dropFirst()) {
-                let middle = (from.x + to.x) / 2
-                path.addCurve(to: to, control1: CGPoint(x: middle, y: from.y), control2: CGPoint(x: middle, y: to.y))
+            // 等間隔の単調三次補間。極値と平坦部だけ水平にし、それ以外は隣り合う傾きの調和平均を使う。
+            let deltas = zip(points, points.dropFirst()).map { $1.y - $0.y }
+            func tangent(_ i: Int) -> CGFloat {
+                if i == 0 { return deltas[0] }
+                if i == deltas.count { return deltas[i - 1] }
+                let a = deltas[i - 1], b = deltas[i]
+                return a * b > 0 ? 2 * a * b / (a + b) : 0
+            }
+            for i in deltas.indices {
+                let from = points[i], to = points[i + 1]
+                path.addCurve(to: to,
+                              control1: CGPoint(x: from.x + column / 3, y: from.y + tangent(i) / 3),
+                              control2: CGPoint(x: to.x - column / 3, y: to.y - tangent(i + 1) / 3))
             }
             var area = path
             area.addLine(to: CGPoint(x: last.x, y: zero))
@@ -108,7 +119,7 @@ struct EqualizerBandsView: View {
     private func track(_ index: Int) -> some View {
         let gain = gains[index]
         return ZStack(alignment: .top) {
-            Capsule().fill(Color.primary.opacity(0.08)).frame(width: 3)
+            Capsule().fill(Color.primary.opacity(0.08)).frame(width: 2)
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.white)
                 .frame(width: Self.knob.width, height: Self.knob.height)

@@ -135,10 +135,8 @@ struct EQPresetTiles: View {
     let presets: [EQPreset]
     let selectedID: String?
     var columns = 4
-    /// 指定すると末尾に「新規追加」のタイルを置く。
-    var onAdd: (() -> Void)?
-    /// 平らな曲線でも、選択中なら色を付ける。
-    var colorsFlat = false
+    /// 設定画面では調整中の値を選択タイルにも反映する。
+    var activeGains: [Double]?
     let onSelect: (EQPreset) -> Void
 
     /// どのタイルも列の幅いっぱいの同じ大きさにする。
@@ -148,10 +146,11 @@ struct EQPresetTiles: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
             ForEach(presets) { preset in
                 let selected = preset.id == selectedID
+                let values = selected ? (activeGains ?? preset.gains) : preset.gains
                 let tint = EQMeter.color(4)
                 Button { onSelect(preset) } label: {
                     VStack(spacing: 4) {
-                        EQMeter(gains: preset.gains, active: selected && (colorsFlat || preset.gains != Equalizer.flat), width: nil)
+                        EQMeter(gains: values, active: selected && (activeGains != nil || values != Equalizer.flat), width: nil)
                         Text(preset.name)
                             .font(.system(size: 10, weight: selected ? .semibold : .regular))
                             .lineLimit(1)
@@ -170,28 +169,7 @@ struct EQPresetTiles: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            if let onAdd { addTile(onAdd) }
         }
-    }
-}
-
-extension EQPresetTiles {
-    private func addTile(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: "plus").font(.system(size: 13, weight: .medium)).frame(height: 18)
-                Text("新規追加").font(.system(size: 10)).lineLimit(1)
-            }
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: Self.contentHeight)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 6)
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.primary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
