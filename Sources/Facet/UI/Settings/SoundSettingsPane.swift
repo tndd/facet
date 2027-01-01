@@ -235,8 +235,14 @@ private struct PresetNameField: View {
     }
 
     var body: some View {
-        TextField("名前", text: $draft)
-            .focused($focused)
+        LabeledContent("名前") {
+            TextField("名前", text: $draft)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.leading)
+                .frame(width: 220)
+                .focused($focused)
+        }
             .onChange(of: draft) { onRename(draft) }
             // 空欄や前後の空白は、入力を終えたときに保存されている名前へそろえる。
             .onChange(of: focused) { if !focused { draft = name } }
