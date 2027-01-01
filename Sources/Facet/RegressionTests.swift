@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import FacetCore
+import MonitorCore
 import ServiceManagement
 
 /// 本番の設定・履歴を使わず、アプリ層の非同期処理を実際のファイルで検証する。
@@ -10,10 +11,11 @@ func runRegressionTests() throws {
         ("input", { _ in testInput(); testKeyMapping(); testKeyMappingNeedsTap(); testLoginLaunch(); testLoginItemIssue(); testMouseMonitor() }),
         ("clipboard", testClipboard),
         ("terminal", testTerminal),
-        ("launcher", testLauncher),
-        ("notes", testNotes),
+        ("launcher", { testLauncherPlacement(); try testLauncher(root: $0) }),
+        ("notes", { try testNotes(root: $0); try testNoteConflict(root: $0) }),
         ("board", testNotesBoard),
-        ("drawer", testDrawer)
+        ("drawer", testDrawer),
+        ("telemetry", testTelemetry)
     ]
     let selected = Set(CommandLine.arguments.dropFirst(2))
     guard selected.isSubset(of: suites.map(\.0)) else {
@@ -218,6 +220,34 @@ private func testTerminal(root: URL) {
     session.executeCommand("echo")
     precondition(vm.effectiveMode == .all, "次の入力で閉じる")
     panel.close()
+}
+
+@MainActor
+private func testLauncherPlacement() {
+    let screen = NSRect(x: 100, y: 0, width: 1440, height: 900)
+    let anchor = LauncherPanelAnchor(screen: screen)
+    precondition(anchor.origin(for: NSSize(width: 624, height: 300)) == NSPoint(x: 508, y: 438), "上端中央をそろえる")
+    let tall = NSSize(width: 2000, height: 800)
+    precondition(anchor.origin(for: tall) == NSPoint(x: 116, y: 24), "画面からはみ出さない")
+    precondition(anchor.origin(for: tall, keepingAbove: anchor.minY) == NSPoint(x: 116, y: 40))
+    let metrics = LauncherLayoutMetrics(windowScale: 1, widthScale: 1, terminalWidth: 821, terminalHeight: 960)
+    precondition(anchor.terminalSize(metrics) == NSSize(width: 821, height: 852))
+    precondition(anchor.evenTerminalSize(metrics).width.truncatingRemainder(dividingBy: 2) == 0)
+
+    let morph = LauncherMorphAnimator()
+    let start = NSSize(width: 624, height: 100), end = NSSize(width: 820, height: 520)
+    var frames: [NSSize] = []
+    var finished = 0
+    morph.start(from: start, to: end, duration: 0.05, refreshRate: 120, shouldContinue: { true },
+                onFrame: { frames.append($0) }, onFinish: { finished += 1 })
+    precondition(frames == [start] && morph.isRunning)
+    spin { finished == 1 }
+    precondition(frames.last == end && !morph.isRunning)
+    var checks = 0
+    morph.start(from: start, to: end, duration: 5, refreshRate: 60, shouldContinue: { checks += 1; return false },
+                onFrame: { _ in }, onFinish: { finished += 1 })
+    spin { !morph.isRunning }
+    precondition(checks == 1 && finished == 1, "閉じたら完了を呼ばずに止まる")
 }
 
 @MainActor
@@ -447,6 +477,80 @@ private func testDrawer(root: URL) {
         finished = true
     }
     spin { finished }
+}
+
+/// 電力ログの集計が終わらなくても、計測は進む。
+@MainActor
+private func testTelemetry(root: URL) throws {
+    let release = DispatchSemaphore(value: 0)
+    let coordinator = TelemetryCoordinator(
+        batteryHistoryURL: root.appendingPathComponent("battery.json"),
+        readPowerlog: { _, hours, _ in
+            release.wait()
+            return .init(battery: nil, energy: .init(items: [], totalJoules: 0, windowHours: hours),
+                         idleReport: .init(windowHours: 7))
+        }
+    )
+    coordinator.refreshPowerlogData(includeBatteryBackfill: true)
+    let requested = Date()
+    coordinator.sampleOnce()
+    spin { coordinator.telemetry.snapshot.date >= requested }
+    precondition(coordinator.analytics.idleDrainReport.windowHours != 7, "集計はまだ終わっていない")
+    release.signal()
+    spin { coordinator.analytics.idleDrainReport.windowHours == 7 }
+    coordinator.stop()
+}
+
+/// 保存先がほかで変更されても、どちらの内容も失わずに保存を再開できる。
+@MainActor
+private func testNoteConflict(root: URL) throws {
+    let url = root.appendingPathComponent("conflict.json")
+    func titles(_ file: URL) -> Set<String> { Set(NoteStore(fileURL: file).notes.map(\.title)) }
+    func changeExternally(_ title: String) {
+        let other = NoteStore(fileURL: url)
+        other.createNote(title: title)
+        other.flush()
+        precondition(!other.saveFailed)
+    }
+    let store = NoteStore(fileURL: url)
+    store.createNote(title: "元")
+    store.flush()
+
+    changeExternally("外1")
+    store.createNote(title: "手元1")
+    store.flush()
+    store.retry()
+    precondition(store.saveFailed && store.conflict?.externalIsReadable == true, "上書きせずに止める")
+    precondition(titles(url) == ["元", "外1"])
+    store.resolveConflictKeepingCurrent()
+    precondition(!store.saveFailed && store.conflict == nil && titles(url) == ["元", "手元1"])
+    precondition(titles(store.setAsideFile!) == ["元", "外1"])
+
+    changeExternally("外2")
+    store.createNote(title: "手元2")
+    store.flush()
+    store.resolveConflictAdoptingExternal()
+    precondition(!store.saveFailed && Set(store.notes.map(\.title)) == ["元", "手元1", "外2"])
+    precondition(titles(store.setAsideFile!) == ["元", "手元1", "手元2"])
+    store.createNote(title: "続き")
+    store.flush()
+    precondition(!store.saveFailed && titles(url) == ["元", "手元1", "外2", "続き"], "解消後は普通に保存できる")
+
+    let broken = Data("broken".utf8)
+    try broken.write(to: url)
+    store.createNote(title: "手元3")
+    store.flush()
+    precondition(store.conflict?.externalIsReadable == false)
+    store.resolveConflictAdoptingExternal()
+    precondition(store.saveFailed && store.notes.count == 5, "読めない内容には置き換えない")
+    store.resolveConflictKeepingCurrent()
+    let aside = try Data(contentsOf: store.setAsideFile!)
+    precondition(!store.saveFailed && titles(url).count == 5 && aside == broken)
+
+    try FileManager.default.removeItem(at: url)
+    store.createNote(title: "手元4")
+    store.flush()
+    precondition(!store.saveFailed && titles(url).count == 6, "消されただけなら書き直す")
 }
 
 @MainActor

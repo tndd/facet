@@ -174,7 +174,11 @@ public struct NotesDocument: Equatable, Sendable {
 
     @discardableResult
     public mutating func renameLabel(from oldName: String, to rawNewName: String) -> Bool {
-        let newName = NoteTagParser.normalize(rawNewName)
+        let typed = NoteTagParser.normalize(rawNewName)
+        // 別のラベルへまとめるときは、そのラベルの表記に合わせる。
+        let newName = allLabels.first {
+            $0.caseInsensitiveCompare(typed) == .orderedSame && $0.caseInsensitiveCompare(oldName) != .orderedSame
+        } ?? typed
         guard !newName.isEmpty, oldName != newName else { return false }
 
         var updatedManaged = NoteTagParser.deduplicatedLabels(

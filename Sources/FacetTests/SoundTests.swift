@@ -84,6 +84,11 @@ func runSoundTests() throws {
     check(grace.update(running: [], at: begin + 604) == ["music"], "猶予は止まった時刻から数える")
     check(grace.update(running: [], at: begin + 606).isEmpty && !grace.isWaiting, "猶予が過ぎたら停止とみなす")
 
+    let broken = Data(#"{"customPresets":[{"id":"x","name":"短い","gains":[99,1]}],"selectedPresetID":"x"}"#.utf8)
+    var repaired = (try? JSONDecoder().decode(SoundConfig.self, from: broken)) ?? SoundConfig()
+    repaired.revertPreset()
+    check(repaired.selectedPresetID == "x" && repaired.gains == [12, 1, 0, 0, 0, 0, 0, 0, 0, 0], "保存済みプリセットの帯域数と範囲をそろえる")
+
     config = SoundConfig()
     config.createPreset()
     let mine = config.selectedPresetID!

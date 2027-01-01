@@ -471,6 +471,12 @@ func runLauncherAndNotesTests() throws {
         check(doc.activeNotesCount == 1 && doc.allLabels == ["Project", "work"], "NotesDocument registers canonical labels on createNote")
         check(doc.syncInlineHashtags(for: created.id) == false, "syncInlineHashtags avoids duplicate case-insensitive label")
         check(doc.renameLabel(from: "work", to: "仕事") && doc.note(id: created.id)?.labels == ["仕事", "Project"], "NotesDocument renames labels across managed list and notes")
+        var merging = NotesDocument()
+        let old = merging.createNote(labels: ["work"], now: t1)
+        merging.createNote(labels: ["Project"], now: t1)
+        check(merging.renameLabel(from: "work", to: "project") && merging.allLabels == ["Project"] && merging.note(id: old.id)?.labels == ["Project"],
+              "Renaming onto another label adopts its spelling")
+        check(merging.renameLabel(from: "Project", to: "project") && merging.allLabels == ["project"], "Renaming can change only the case")
         let archOutcome = doc.toggleArchive(id: created.id)
         check(archOutcome?.archiving == true && doc.archivedCount == 1 && doc.note(id: created.id)?.isPinned == false, "Archiving unpins and updates archivedCount")
         let trashedPrev = doc.moveToTrash(id: created.id, now: t2)

@@ -45,7 +45,7 @@ extension LauncherViewModel {
             clampSelection()
 
         case .files:
-            fileSearch.cancelAppSearch()
+            fileSearch.apps.cancel()
             let term = parsed.term
             let tokens = SpotlightQueryHelper.parseFileSearchTokens(term)
             let candidatePoolLimit = max(maxVisibleResults * 4, 40)
@@ -100,7 +100,7 @@ extension LauncherViewModel {
             if parsed.term.count >= 2 {
                 triggerSpotlightAppSearch(term: parsed.term)
             } else {
-                fileSearch.cancelAppSearch()
+                fileSearch.apps.cancel()
             }
             clampSelection()
         }
@@ -174,7 +174,7 @@ extension LauncherViewModel {
         let generation = searchGeneration
         let expectedQuery = query
         let expectedTab = activeTab
-        fileSearch.searchApplications(term: term, debounceMs: 80) { [weak self] didDiscoverNew in
+        fileSearch.apps.search(term: term, debounceMs: 80) { [weak self] didDiscoverNew in
             guard didDiscoverNew else { return }
             Task { @MainActor in
                 guard let self else { return }
@@ -217,7 +217,7 @@ extension LauncherViewModel {
     private func matchAppsAndCommands(term: String) -> [LauncherResultKind] {
         let now = Date()
         let standardApps = appIndex.snapshot()
-        let discoveredApps = fileSearch.cachedDiscoveredApps()
+        let discoveredApps = fileSearch.apps.cachedApps()
 
         if term.isEmpty {
             // Keep launcher minimal until the user actually types a query

@@ -15,6 +15,8 @@ final class TelemetryCoordinator {
         var policy = ServicePolicy()
     }
 
+    typealias PowerlogRead = @Sendable (_ includeBatteryBackfill: Bool, _ energyHours: Double, _ now: Date) -> PowerlogReader.DashboardSnapshot
+
     let telemetry = LiveTelemetryStore()
     let analytics = PowerAnalyticsStore()
 
@@ -25,6 +27,9 @@ final class TelemetryCoordinator {
     private let batteryHistory: BatteryHistory
     private nonisolated let sampler = Sampler()
     private let samplerQueue = DispatchQueue(label: "facet.monitor.sampler", qos: .utility)
+    /// 集計は数秒かかることがあるため、`samplerQueue` に載せて 2 秒ごとの計測を待たせない。
+    private let powerlogQueue = DispatchQueue(label: "facet.monitor.powerlog", qos: .utility)
+    private let readPowerlog: PowerlogRead
     private let sleepDiagQueue = DispatchQueue(label: "facet.monitor.sleepDiag", qos: .background)
     private var monitorTimer: Timer?
     private var monitorInterval: TimeInterval = 0
@@ -36,7 +41,8 @@ final class TelemetryCoordinator {
     private var lastScreenOnTick: Date?
     private var sampleTickCounter: Int = 0
 
-    init(batteryHistoryURL: URL) {
+    init(batteryHistoryURL: URL, readPowerlog: @escaping PowerlogRead = TelemetryCoordinator.readSystemPowerlog) {
+        self.readPowerlog = readPowerlog
         batteryHistory = BatteryHistory(url: batteryHistoryURL)
         telemetry.refreshFilledBatteryBuckets(from: batteryHistory.samples, now: Date(), force: true)
         analytics.onEnergyWindowChanged = { [weak self] _ in
@@ -271,19 +277,13 @@ final class TelemetryCoordinator {
         guard !isPaused else { return }
         lastPowerlogFetch = Date()
         let hours = analytics.energyWindowHours
-        samplerQueue.async { [weak self] in
-            let now = Date()
-            let pl = PowerlogReader.readDashboardSnapshot(
-                includeBatteryBackfill: includeBatteryBackfill,
-                energyHours: hours,
-                limit: 8,
-                now: now
-            ) { bundleID in
-                AppDisplayNameResolver.resolve(forBundleID: bundleID)
-            }
+        powerlogQueue.async { [weak self, readPowerlog] in
+            let pl = readPowerlog(includeBatteryBackfill, hours, Date())
 
             DispatchQueue.main.async {
                 guard let self else { return }
+                // 集計中にも計測が記録されるので、読み始めの時刻で区切ると新しい記録を捨ててしまう。
+                let now = Date()
                 if let backfill = pl.battery {
                     self.batteryHistory.mergeBackfill(backfill.samples, now: now)
                     self.telemetry.refreshFilledBatteryBuckets(
@@ -320,6 +320,17 @@ final class TelemetryCoordinator {
                     self.onStatusVisualsChanged?()
                 }
             }
+        }
+    }
+
+    private nonisolated static let readSystemPowerlog: PowerlogRead = { includeBatteryBackfill, energyHours, now in
+        PowerlogReader.readDashboardSnapshot(
+            includeBatteryBackfill: includeBatteryBackfill,
+            energyHours: energyHours,
+            limit: 8,
+            now: now
+        ) { bundleID in
+            AppDisplayNameResolver.resolve(forBundleID: bundleID)
         }
     }
 }

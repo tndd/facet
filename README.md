@@ -115,7 +115,7 @@ Facet はそれらを **外部 Swift パッケージ依存ゼロ・画面収録�
 
 # 関連分野のみ（各グループの名前は複数指定可、省略時はグループ全件）
 ./scripts/verify.sh core input launcher    # input / power / launcher / terminal / sound
-./scripts/verify.sh app terminal notes     # input / clipboard / terminal / launcher / notes / board / drawer
+./scripts/verify.sh app terminal notes     # input / clipboard / terminal / launcher / notes / board / drawer / telemetry
 
 # トラックパッド実機で筆圧の監視登録と停止・再開を確認
 .build/debug/Facet --check-trackpad
