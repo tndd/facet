@@ -66,15 +66,19 @@ struct SoundSettingsPane: View {
                 }
             }
             if equalizing {
-                EQPresetTiles(presets: sound.presets, selectedID: sound.selectedPresetID, onAdd: {
-                    state.config.sound.addPreset(name: "新しいプリセット", gains: Equalizer.flat)
-                }) {
-                    state.selectPreset($0)
+                VStack(spacing: 10) {
+                    EQPresetTiles(presets: sound.presets, selectedID: sound.selectedPresetID, columns: 5, onAdd: {
+                        state.config.sound.addPreset(name: "新しいプリセット", gains: Equalizer.flat)
+                    }, colorsFlat: true) {
+                        state.selectPreset($0)
+                    }
+                    EqualizerBandsView(gains: sound.gains) { index, gain in
+                        state.config.sound.gains[index] = gain
+                        state.config.sound.eqEnabled = true
+                    }
+                    presetEditor
                 }
-                HStack(spacing: 0) {
-                    ForEach(0..<Equalizer.bandCount, id: \.self) { band($0) }
-                }
-                presetEditor
+                .padding(.vertical, 4)
             }
         } header: {
             Text("イコライザ")
@@ -82,28 +86,22 @@ struct SoundSettingsPane: View {
         .disabled(!sound.enabled)
     }
 
-    /// 選んでいるプリセットの名前と保存。名前は入力した時点で反映する。
-    @ViewBuilder private var presetEditor: some View {
+    /// 選んでいるプリセットの名前と保存を1行に置く。名前は入力した時点で反映する。
+    private var presetEditor: some View {
         let preset = sound.selectedPreset
-        if let preset {
-            PresetNameField(name: preset.name) { state.config.sound.renamePreset(id: preset.id, name: $0) }
-                .id(preset.id)
-        }
-        HStack {
-            if sound.hasUnsavedGains {
-                Text("未保存の変更があります").foregroundStyle(.secondary)
-            }
-            Spacer()
-            if let preset, !sound.hasUnsavedGains {
-                if sound.isModifiedBuiltIn(id: preset.id) {
-                    Button("初期状態に戻す") { confirmingRemoval = true }
-                } else if Equalizer.builtInPreset(id: preset.id) == nil {
-                    Button("削除", role: .destructive) { confirmingRemoval = true }
-                }
+        return HStack(spacing: 8) {
+            if let preset {
+                PresetNameField(name: preset.name) { state.config.sound.renamePreset(id: preset.id, name: $0) }
+                    .id(preset.id)
             }
             if sound.hasUnsavedGains {
-                if preset != nil {
-                    Button("元に戻す") { state.config.sound.gains = preset?.gains ?? Equalizer.flat }
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Text("未保存").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            Spacer(minLength: 0)
+            if sound.hasUnsavedGains {
+                if let preset {
+                    Button("元に戻す") { state.config.sound.gains = preset.gains }
                 }
                 Button("別名で保存") {
                     let name = preset.map { "\($0.name) のコピー" } ?? "新しいプリセット"
@@ -111,10 +109,18 @@ struct SoundSettingsPane: View {
                 }
                 if preset != nil {
                     Button("保存") { state.config.sound.saveSelectedPreset() }
+                        .buttonStyle(.borderedProminent)
                         .keyboardShortcut("s")
+                }
+            } else if let preset {
+                if sound.isModifiedBuiltIn(id: preset.id) {
+                    Button("初期状態に戻す") { confirmingRemoval = true }
+                } else if Equalizer.builtInPreset(id: preset.id) == nil {
+                    Button("削除", role: .destructive) { confirmingRemoval = true }
                 }
             }
         }
+        .frame(height: 24)
         .confirmationDialog(removalTitle, isPresented: $confirmingRemoval) {
             if let preset {
                 Button(sound.isModifiedBuiltIn(id: preset.id) ? "初期状態に戻す" : "削除", role: .destructive) {
@@ -129,24 +135,6 @@ struct SoundSettingsPane: View {
         return sound.isModifiedBuiltIn(id: preset.id)
             ? "「\(preset.name)」の名前と値を初期状態に戻しますか？"
             : "「\(preset.name)」を削除しますか？"
-    }
-
-    private func band(_ index: Int) -> some View {
-        let gain = sound.gains[index]
-        let frequency = Equalizer.frequencies[index]
-        let label = frequency >= 1000 ? "\(Int(frequency / 1000))k" : "\(Int(frequency))"
-        return VStack(spacing: 4) {
-            Text(gain > 0 ? "+\(Int(gain))" : "\(Int(gain))")
-                .foregroundStyle(.secondary)
-            EQBandSlider(value: gain) { value in
-                state.config.sound.gains[index] = value
-                state.config.sound.eqEnabled = true
-            }
-            .accessibilityLabel("\(label)Hz")
-            Text(label)
-        }
-        .font(.system(size: 10).monospacedDigit())
-        .frame(maxWidth: .infinity)
     }
 
     /// 起動中のアプリに、起動していないが設定が残るアプリを足す。
@@ -235,50 +223,22 @@ private struct PresetNameField: View {
     }
 
     var body: some View {
-        LabeledContent("名前") {
-            TextField("名前", text: $draft)
+        HStack(spacing: 6) {
+            Image(systemName: "pencil").font(.system(size: 11)).foregroundStyle(.secondary)
+            TextField("プリセット名", text: $draft)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.leading)
-                .frame(width: 220)
+                .frame(width: 150)
                 .focused($focused)
+                .accessibilityLabel("プリセット名")
         }
-            .onChange(of: draft) { onRename(draft) }
-            // 空欄や前後の空白は、入力を終えたときに保存されている名前へそろえる。
-            .onChange(of: focused) { if !focused { draft = name } }
-            .onSubmit { draft = name }
-            .onChange(of: name) {
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) != name && !focused { draft = name }
-            }
-    }
-}
-
-/// 中央が 0 dB の縦スライダー。
-private struct EQBandSlider: View {
-    let value: Double
-    let onChange: (Double) -> Void
-    private let height: CGFloat = 90
-
-    var body: some View {
-        ZStack {
-            Capsule().fill(Color.secondary.opacity(0.2)).frame(width: 4)
-            Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 12, height: 0.5)
-            RoundedRectangle(cornerRadius: 3)
-                .fill(Color.accentColor)
-                .frame(width: 16, height: 8)
-                .offset(y: -CGFloat(value / Equalizer.maxGain) * height / 2)
-        }
-        .frame(width: 24, height: height)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-            let ratio = 1 - 2 * Double(drag.location.y / height)
-            onChange(max(-Equalizer.maxGain, min(Equalizer.maxGain, (ratio * Equalizer.maxGain).rounded())))
-        })
-        .accessibilityElement()
-        .accessibilityValue("\(Int(value)) デシベル")
-        .accessibilityAdjustableAction { direction in
-            let step: Double = direction == .increment ? 1 : -1
-            onChange(max(-Equalizer.maxGain, min(Equalizer.maxGain, value + step)))
+        .onChange(of: draft) { onRename(draft) }
+        // 空欄や前後の空白は、入力を終えたときに保存されている名前へそろえる。
+        .onChange(of: focused) { if !focused { draft = name } }
+        .onSubmit { draft = name }
+        .onChange(of: name) {
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) != name && !focused { draft = name }
         }
     }
 }

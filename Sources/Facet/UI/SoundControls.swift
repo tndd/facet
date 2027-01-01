@@ -121,7 +121,12 @@ struct EQPresetTiles: View {
     var columns = 4
     /// 指定すると末尾に「新規追加」のタイルを置く。
     var onAdd: (() -> Void)?
+    /// 平らな曲線でも、選択中なら色を付ける。
+    var colorsFlat = false
     let onSelect: (EQPreset) -> Void
+
+    /// どのタイルも列の幅いっぱいの同じ大きさにする。
+    private static let contentHeight: CGFloat = 33
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
@@ -129,15 +134,17 @@ struct EQPresetTiles: View {
                 let selected = preset.id == selectedID
                 let tint = EQMeter.color(4)
                 Button { onSelect(preset) } label: {
-                    VStack(spacing: 3) {
-                        EQMeter(gains: preset.gains, active: selected && preset.gains != Equalizer.flat)
+                    VStack(spacing: 4) {
+                        EQMeter(gains: preset.gains, active: selected && (colorsFlat || preset.gains != Equalizer.flat), width: nil)
                         Text(preset.name)
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.contentHeight)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 8)
                         .fill(selected ? tint.opacity(0.18) : Color.primary.opacity(0.06)))
                     .overlay(RoundedRectangle(cornerRadius: 8)
@@ -155,13 +162,15 @@ struct EQPresetTiles: View {
 extension EQPresetTiles {
     private func addTile(_ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(spacing: 4) {
                 Image(systemName: "plus").font(.system(size: 13, weight: .medium)).frame(height: 18)
-                Text("新規追加").font(.system(size: 9.5)).lineLimit(1)
+                Text("新規追加").font(.system(size: 10)).lineLimit(1)
             }
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
+            .frame(height: Self.contentHeight)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
             .overlay(RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(Color.primary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             .contentShape(Rectangle())
