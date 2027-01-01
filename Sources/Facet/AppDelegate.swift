@@ -190,7 +190,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         dashboardView.installSoundCard(state: state)
         dashboardView.onSizeChange = { [weak self] in
             guard let self else { return }
+            // 開閉の途中の高さが続けて届くので、NSPopover 側のアニメーションは重ねない。
+            let animates = self.popover.animates
+            self.popover.animates = false
             self.popover.contentSize = self.dashboardView.size
+            self.popover.animates = animates
         }
         popover.contentSize = dashboardView.size
         popover.behavior = .transient

@@ -74,27 +74,31 @@ struct VolumeSlider: View {
     let label: String
     let onChange: (Double) -> Void
 
-    private static let knob: CGFloat = 8
+    private static let knob: CGFloat = 9
     private static let track: CGFloat = 18
+    /// 丸い端からつまみがはみ出さないための余白。
+    private static let inset: CGFloat = 2
 
     var body: some View {
         GeometryReader { proxy in
-            let travel = max(1, proxy.size.width - Self.knob)
-            let offset = travel * CGFloat(max(0, min(1, value / maxValue)))
+            let travel = max(1, proxy.size.width - Self.knob - Self.inset * 2)
+            let offset = Self.inset + travel * CGFloat(max(0, min(1, value / maxValue)))
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.14))
-                Rectangle().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
-                    .frame(width: offset + Self.knob / 2)
-                RoundedRectangle(cornerRadius: 3.5).fill(Color.white)
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.primary.opacity(0.14))
+                    Rectangle().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
+                        .frame(width: offset + Self.knob / 2)
+                }
+                .clipShape(Capsule())
+                Capsule().fill(Color.white)
                     .frame(width: Self.knob)
                     .shadow(color: .black.opacity(0.35), radius: 1)
                     .offset(x: offset)
             }
             .frame(height: Self.track)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                let ratio = Double((drag.location.x - Self.knob / 2) / travel)
+                let ratio = Double((drag.location.x - Self.inset - Self.knob / 2) / travel)
                 onChange(max(0, min(1, ratio)) * maxValue)
             })
         }
@@ -122,11 +126,15 @@ struct EQPresetTiles: View {
                 let selected = preset.id == selectedID
                 Button { onSelect(preset) } label: {
                     VStack(spacing: 3) {
-                        EQMeter(gains: preset.gains, active: selected && preset.id != "off")
+                        // オフは目盛りを出さず、名前をタイルの中央に置く。
+                        let off = preset.id == "off"
+                        EQMeter(gains: preset.gains, active: selected)
+                            .opacity(off ? 0 : 1)
                         Text(preset.name)
                             .font(.system(size: 9.5))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
+                            .offset(y: off ? -10.5 : 0)
                     }
                     .padding(.horizontal, 4)
                     .padding(.vertical, 5)
@@ -140,6 +148,30 @@ struct EQPresetTiles: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+    }
+}
+
+/// 高さを 0 から中身の高さまで連続で変える。途中の高さもポップオーバーへ伝わる。
+private struct Reveal: ViewModifier, Animatable {
+    var progress: CGFloat
+    @State private var fullHeight: CGFloat = 0
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .background(GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in fullHeight = height }
+            })
+            .frame(height: fullHeight * progress, alignment: .top)
+            .clipped()
+            .opacity(Double(progress))
+            .allowsHitTesting(progress == 1)
+            .accessibilityHidden(progress == 0)
     }
 }
 
@@ -206,10 +238,20 @@ struct SoundPopoverCard: View {
     }
 
     @ViewBuilder private var volumeContent: some View {
-        masterRow
         if processing {
-            if expanded { apps }
-        } else if store.permission != .unavailable {
+            // 閉じているときに隙間が残らないよう、間隔は中身の側に持たせる。
+            VStack(alignment: .leading, spacing: 0) {
+                masterRow
+                VStack(alignment: .leading, spacing: 0) { apps }
+                    .padding(.top, 4)
+                    .modifier(Reveal(progress: expanded ? 1 : 0))
+                    // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
+                    .animation(Self.animation, value: expanded)
+            }
+        } else {
+            masterRow
+        }
+        if !processing, store.permission != .unavailable {
             Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
                 state.setSoundEnabled(true)
             }
@@ -330,6 +372,7 @@ struct SoundPopoverCard: View {
     }
 
     private static let offID = "off"
+    private static let animation = Animation.easeInOut(duration: 0.22)
 
     /// 有効でも全帯域が 0 dB なら音は変わらないので、オフとして見せる。
     private var equalizing: Bool { sound.eqEnabled && sound.gains != Equalizer.flat }
@@ -340,12 +383,14 @@ struct SoundPopoverCard: View {
 
     /// 普段は現在のモードの1行。押すと有効にしてタイルを開き、選ぶと1行に戻る。
     private var equalizer: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 0) {
             Button {
-                if !choosingPreset && sound.gains != Equalizer.flat { state.config.sound.eqEnabled = true }
-                choosingPreset.toggle()
+                withAnimation(Self.animation) {
+                    if !choosingPreset && sound.gains != Equalizer.flat { state.config.sound.eqEnabled = true }
+                    choosingPreset.toggle()
+                }
             } label: {
-                VStack(spacing: 2) {
+                VStack(spacing: 0) {
                     HStack(spacing: 5) {
                         Image(systemName: "slider.vertical.3").frame(width: 28)
                         Text("イコライザ").fontWeight(.semibold).padding(.leading, -3)
@@ -358,19 +403,22 @@ struct SoundPopoverCard: View {
                             .frame(width: Self.chevronWidth)
                     }
                     .frame(height: Self.rowHeight)
-                    EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing, width: nil)
+                    // オフの間は目盛りを出さず、1行にする。
+                    EQMeter(gains: sound.gains, active: true, width: nil)
+                        .padding(.top, 2)
+                        .modifier(Reveal(progress: equalizing ? 1 : 0))
                 }
                 .font(.system(size: 11))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("イコライザ \(modeName)")
-            if choosingPreset {
-                EQPresetTiles(
-                    presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
-                    selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
-                    columns: 3
-                ) { preset in
+            EQPresetTiles(
+                presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
+                selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
+                columns: 3
+            ) { preset in
+                withAnimation(Self.animation) {
                     if preset.id == Self.offID {
                         state.config.sound.eqEnabled = false
                     } else {
@@ -379,6 +427,8 @@ struct SoundPopoverCard: View {
                     choosingPreset = false
                 }
             }
+            .padding(.top, 5)
+            .modifier(Reveal(progress: choosingPreset ? 1 : 0))
         }
     }
 }
