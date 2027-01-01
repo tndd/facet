@@ -32,7 +32,7 @@ enum ActionSymbol: Sendable, Equatable {
             cup.line(to: .init(x: 6.7, y: 4.9))
             cup.curve(to: .init(x: 1.5, y: 10), controlPoint1: .init(x: 3.5, y: 4.9), controlPoint2: .init(x: 1.5, y: 7))
             cup.close()
-            cup.lineWidth = 1.8
+            cup.lineWidth = 1.3
             cup.lineJoinStyle = .round
             cup.stroke()
             if filled { cup.fill() }
@@ -40,7 +40,7 @@ enum ActionSymbol: Sendable, Equatable {
             let handle = NSBezierPath()
             handle.move(to: .init(x: 15, y: 14))
             handle.curve(to: .init(x: 15, y: 8.5), controlPoint1: .init(x: 20.4, y: 14.7), controlPoint2: .init(x: 20.4, y: 8))
-            handle.lineWidth = 1.9
+            handle.lineWidth = 1.4
             handle.stroke()
 
             return true
