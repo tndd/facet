@@ -14,8 +14,23 @@ extension AppState {
     }
 
     func selectPreset(_ preset: EQPreset) {
-        config.sound.gains = preset.gains
-        config.sound.eqEnabled = true
+        if config.sound.selectedPresetID != preset.id, !confirmPresetChange() { return }
+        config.sound.selectPreset(id: preset.id, discardingChanges: true)
+    }
+
+    func createPreset() {
+        guard confirmPresetChange() else { return }
+        config.sound.createPreset(discardingChanges: true)
+    }
+
+    private func confirmPresetChange() -> Bool {
+        guard config.sound.hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "イコライザの未保存の変更を破棄しますか？"
+        alert.informativeText = "編集中の名前と帯域の調整が失われます。"
+        alert.addButton(withTitle: "キャンセル").keyEquivalent = "\r"
+        alert.addButton(withTitle: "破棄して続ける").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// すべてのアプリを OS の音量・出力先へ戻し、全体のイコライザを切る。
@@ -120,23 +135,31 @@ struct EQPresetTiles: View {
     let presets: [EQPreset]
     let selectedID: String?
     var columns = 4
+    /// 設定画面では調整中の値を選択タイルにも反映する。
+    var activeGains: [Double]?
     let onSelect: (EQPreset) -> Void
+
+    /// どのタイルも列の幅いっぱいの同じ大きさにする。
+    private static let contentHeight: CGFloat = 33
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
             ForEach(presets) { preset in
                 let selected = preset.id == selectedID
+                let values = selected ? (activeGains ?? preset.gains) : preset.gains
                 let tint = EQMeter.color(4)
                 Button { onSelect(preset) } label: {
-                    VStack(spacing: 3) {
-                        EQMeter(gains: preset.gains, active: selected && preset.gains != Equalizer.flat)
+                    VStack(spacing: 4) {
+                        EQMeter(gains: values, active: selected && (activeGains != nil || values != Equalizer.flat), width: nil)
                         Text(preset.name)
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 10, weight: selected ? .semibold : .regular))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.contentHeight)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 8)
                         .fill(selected ? tint.opacity(0.18) : Color.primary.opacity(0.06)))
                     .overlay(RoundedRectangle(cornerRadius: 8)
@@ -418,7 +441,8 @@ struct SoundPopoverCard: View {
     private var equalizing: Bool { sound.eqEnabled && sound.gains != Equalizer.flat }
 
     private var modeName: String {
-        equalizing ? (sound.matchingPreset?.name ?? "カスタム") : "オフ"
+        guard equalizing else { return "オフ" }
+        return sound.hasUnsavedGains ? "カスタム" : sound.selectedPreset?.name ?? "カスタム"
     }
 
     private static let offID = "off"
@@ -463,7 +487,7 @@ struct SoundPopoverCard: View {
     private var tiles: some View {
         EQPresetTiles(
             presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
-            selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
+            selectedID: equalizing ? sound.selectedPresetID : Self.offID,
             columns: 3
         ) { preset in
             if preset.id == Self.offID {

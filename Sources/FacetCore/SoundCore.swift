@@ -28,6 +28,8 @@ public enum Equalizer {
         EQPreset(id: "treble", name: "高音強調", gains: [0, 0, 0, 0, 0, 1, 2, 4, 5, 5])
     ]
 
+    public static func builtInPreset(id: String) -> EQPreset? { builtInPresets.first { $0.id == id } }
+
     /// 帯域数をそろえ、範囲外の値を丸める。
     public static func sanitize(_ gains: [Double]) -> [Double] {
         (0..<bandCount).map { index in
@@ -85,7 +87,12 @@ public struct SoundConfig: Codable, Equatable, Sendable {
     public var enabled: Bool = false
     public var eqEnabled: Bool = false
     public var gains: [Double] = Equalizer.flat
+    /// 追加したプリセットと、標準プリセットを書き換えた内容（同じ ID）。
     public var customPresets: [EQPreset] = []
+    /// 全体のイコライザで選んでいるプリセット。`gains` は保存前の調整で食い違うことがある。
+    public private(set) var selectedPresetID: String?
+    /// 編集中の名前。保存するまではアプリ別設定や元のプリセットに反映しない。
+    public var draftName: String?
     public var apps: [AppSoundSetting] = []
 
     public init() {}
@@ -97,14 +104,50 @@ public struct SoundConfig: Codable, Equatable, Sendable {
         gains = Equalizer.sanitize(c.value(.gains, Equalizer.flat))
         customPresets = c.array(.customPresets, [])
         apps = c.array(.apps, []).filter { !$0.id.isEmpty }
+        draftName = c.value(.draftName, nil)
+        // 以前の設定は選択を持たないので、値が一致するプリセットを選んでいたとみなす。
+        selectedPresetID = c.value(.selectedPresetID, nil) ?? presets.first { $0.gains == gains }?.id
     }
 
-    public var presets: [EQPreset] { Equalizer.builtInPresets + customPresets }
+    /// 標準プリセット（書き換えがあればその内容）に続けて、追加したプリセットを並べる。
+    public var presets: [EQPreset] {
+        Equalizer.builtInPresets.map { builtIn in customPresets.first { $0.id == builtIn.id } ?? builtIn }
+            + customPresets.filter { Equalizer.builtInPreset(id: $0.id) == nil }
+    }
 
     public func preset(id: String) -> EQPreset? { presets.first { $0.id == id } }
 
-    /// 現在の全体イコライザと一致するプリセット。手で調整した状態は nil。
-    public var matchingPreset: EQPreset? { presets.first { $0.gains == gains } }
+    public var selectedPreset: EQPreset? { selectedPresetID.flatMap { preset(id: $0) } }
+
+    /// 選んでいるプリセットから調整して、まだ保存していない。
+    public var hasUnsavedGains: Bool { selectedPreset.map { $0.gains != gains } ?? (gains != Equalizer.flat) }
+
+    public func isModifiedBuiltIn(id: String) -> Bool {
+        Equalizer.builtInPreset(id: id) != nil && customPresets.contains { $0.id == id }
+    }
+
+    public var editedName: String {
+        (draftName ?? selectedPreset?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var hasUnsavedChanges: Bool {
+        hasUnsavedGains || editedName != (selectedPreset?.name ?? "")
+    }
+
+    public mutating func revertPreset() {
+        draftName = nil
+        gains = selectedPreset?.gains ?? Equalizer.flat
+    }
+
+    public mutating func selectPreset(id: String, discardingChanges: Bool = false) {
+        guard preset(id: id) != nil else { return }
+        if selectedPresetID != id {
+            guard discardingChanges || !hasUnsavedChanges else { return }
+            selectedPresetID = id
+            revertPreset()
+        }
+        eqEnabled = true
+    }
 
     public func setting(for id: String) -> AppSoundSetting? { apps.first { $0.id == id } }
 
@@ -123,14 +166,68 @@ public struct SoundConfig: Codable, Equatable, Sendable {
 
     public mutating func resetApps() { apps.removeAll() }
 
-    public mutating func addCustomPreset(name: String, id: String = UUID().uuidString) {
-        customPresets.append(EQPreset(id: id, name: name, gains: gains))
+    /// いまの調整を、選んでいるプリセットへ上書きする。
+    public mutating func saveSelectedPreset() {
+        guard var preset = selectedPreset, !editedName.isEmpty else { return }
+        preset.name = editedName
+        draftName = nil
+        preset.gains = gains
+        store(preset)
     }
 
-    public mutating func removeCustomPreset(id: String) {
+    public mutating func createPreset(discardingChanges: Bool = false) {
+        guard discardingChanges || !hasUnsavedChanges else { return }
+        addPreset(name: "新しいプリセット", gains: Equalizer.flat)
+    }
+
+    public mutating func savePresetAsCopy() {
+        let name: String
+        if !editedName.isEmpty, editedName != selectedPreset?.name {
+            name = editedName
+        } else if let preset = selectedPreset {
+            name = "\(preset.name) のコピー"
+        } else {
+            name = "新しいプリセット"
+        }
+        addPreset(name: name, gains: gains)
+    }
+
+    /// プリセットを追加して選ぶ。名前が重なるときは番号を付ける。
+    private mutating func addPreset(name: String, gains: [Double]) {
+        let id = UUID().uuidString
+        let names = Set(presets.map(\.name))
+        var unique = name
+        var number = 2
+        while names.contains(unique) {
+            unique = "\(name) \(number)"
+            number += 1
+        }
+        customPresets.append(EQPreset(id: id, name: unique, gains: gains))
+        selectPreset(id: id, discardingChanges: true)
+    }
+
+    /// 追加したプリセットは削除し、標準プリセットは初期状態に戻す。
+    public mutating func removePreset(id: String) {
         customPresets.removeAll { $0.id == id }
+        if selectedPresetID == id, let next = preset(id: id) ?? presets.first {
+            selectedPresetID = next.id
+            revertPreset()
+        }
+        guard preset(id: id) == nil else { return }
         for app in apps where app.presetID == id {
             update(app: app.id, name: app.name) { $0.presetID = nil }
+        }
+    }
+
+    private mutating func store(_ preset: EQPreset) {
+        let index = customPresets.firstIndex { $0.id == preset.id }
+        // 標準と同じ内容に戻ったら、書き換えを残さない。
+        if preset == Equalizer.builtInPreset(id: preset.id) {
+            if let index { customPresets.remove(at: index) }
+        } else if let index {
+            customPresets[index] = preset
+        } else {
+            customPresets.append(preset)
         }
     }
 }

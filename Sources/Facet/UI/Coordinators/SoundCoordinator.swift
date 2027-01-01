@@ -77,6 +77,9 @@ final class SoundCoordinator {
     }
 
     func apply(_ config: SoundConfig) {
+        // 名前の入力だけで音声処理を再構成しない。
+        var config = config
+        config.draftName = nil
         guard config != self.config else { return }
         pinnedApps.formUnion(Set(self.config.apps.map(\.id)).subtracting(config.apps.map(\.id)))
         let rescan = config.enabled != self.config.enabled
