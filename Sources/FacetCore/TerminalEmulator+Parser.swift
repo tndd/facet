@@ -182,6 +182,11 @@ extension TerminalEmulator {
             return
         }
 
+        // `CSI < u`（キーボード拡張）や `CSI 2 SP @` のような未対応の形式は、
+        // 終端の文字が同じ別の命令として実行しない。
+        if let first = paramBody.utf8.first, (0x3C...0x3F).contains(first) { return }
+        if paramBody.utf8.contains(where: { (0x20...0x2F).contains($0) }) { return }
+
         let params = parseNumericParams(paramBody)
         func param(_ index: Int, default defaultVal: Int) -> Int {
             guard index < params.count, let v = params[index], v > 0 else { return defaultVal }
@@ -295,13 +300,15 @@ extension TerminalEmulator {
 
     private func parseNumericParams(_ body: Substring) -> [Int?] {
         guard !body.isEmpty else { return [] }
-        // Strip trailing intermediate bytes like space or `!` (e.g. `CSI 2 SP q` cursor style)
         let cleaned = body.prefix { $0.isNumber || $0 == ";" }
         guard !cleaned.isEmpty else { return [] }
         return cleaned.split(separator: ";", omittingEmptySubsequences: false).map { part in
-            part.isEmpty ? nil : Int(part)
+            // 桁あふれも含めて上限に丸める。位置へ足したときに整数があふれるとアプリごと落ちる。
+            part.isEmpty ? nil : min(Int(part) ?? Self.maxCSIParameter, Self.maxCSIParameter)
         }
     }
+
+    private static let maxCSIParameter = 65_535
 
     private func setPrivateMode(_ mode: Int, enabled: Bool) {
         switch mode {
