@@ -16,8 +16,18 @@ final class TapSession {
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var renderer: SoundRenderer?
+    private var sampleRate: Double = 0
+    private var formatListener: AudioPropertyListener?
 
-    init(spec: TapSpec) throws {
+    /// イコライザの係数は開始時のサンプルレートで決まる。装置側で変わったら作り直す。
+    var isStale: Bool {
+        guard let current = AudioHAL.read(deviceID, kAudioDevicePropertyNominalSampleRate, default: Float64(0)),
+              current > 0 else { return false }
+        return current != sampleRate
+    }
+
+    @MainActor
+    init(spec: TapSpec, onFormatChange: @escaping @MainActor () -> Void) throws {
         target = spec.target
         outputUID = spec.outputUID
 
@@ -49,8 +59,9 @@ final class TapSession {
         ]
         do {
             try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &deviceID), "出力の準備")
-            let sampleRate = AudioHAL.read(deviceID, kAudioDevicePropertyNominalSampleRate, default: Float64(0)) ?? 0
-            let renderer = SoundRenderer(sampleRate: sampleRate > 0 ? sampleRate : 48_000)
+            let rate = AudioHAL.read(deviceID, kAudioDevicePropertyNominalSampleRate, default: Float64(0)) ?? 0
+            sampleRate = rate > 0 ? rate : 48_000
+            let renderer = SoundRenderer(sampleRate: sampleRate)
             renderer.set(spec.parameters)
             self.renderer = renderer
             let io = TapIO(renderer: renderer)
@@ -58,6 +69,7 @@ final class TapSession {
                 io.process(input: input, output: output)
             }, "処理の登録")
             try check(AudioDeviceStart(deviceID, procID), "再生の開始")
+            formatListener = AudioPropertyListener(deviceID, kAudioDevicePropertyNominalSampleRate, onChange: onFormatChange)
         } catch {
             stop()
             throw error
@@ -69,6 +81,7 @@ final class TapSession {
     func update(_ parameters: TapParameters) { renderer?.set(parameters) }
 
     func stop() {
+        formatListener = nil
         if let procID {
             AudioDeviceStop(deviceID, procID)
             AudioDeviceDestroyIOProcID(deviceID, procID)

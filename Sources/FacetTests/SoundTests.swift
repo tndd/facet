@@ -39,6 +39,18 @@ func runSoundTests() throws {
     config.update(app: "music", name: "Music") { $0.volume = 9 }
     check(config.apps.first?.volume == AppSoundSetting.maxVolume, "音量は上限で丸める")
 
+    config.update(app: "chat", name: "Chat") { $0.volume = 0.5 }
+    config.update(app: "music", name: "Music") { $0.volume = 0.7 }
+    check(config.apps.map(\.id) == ["music", "chat"], "調整しても並びは変わらない")
+    config.update(app: "chat", name: "Chat") { $0.volume = 1 }
+
+    var grace = PlaybackGrace(duration: 5)
+    let begin = Date(timeIntervalSince1970: 0)
+    check(grace.update(running: ["music"], at: begin) == ["music"] && !grace.isWaiting, "鳴っている間は待たない")
+    check(grace.update(running: [], at: begin + 600) == ["music"] && grace.isWaiting, "長く鳴ったあとの停止にも猶予がある")
+    check(grace.update(running: [], at: begin + 604) == ["music"], "猶予は止まった時刻から数える")
+    check(grace.update(running: [], at: begin + 606).isEmpty && !grace.isWaiting, "猶予が過ぎたら停止とみなす")
+
     config.addCustomPreset(name: "自分用", id: "mine")
     config.update(app: "chat", name: "Chat") { $0.presetID = "mine" }
     config.removeCustomPreset(id: "mine")

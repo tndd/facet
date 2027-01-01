@@ -35,10 +35,15 @@ final class SoundCoordinator {
     private var systemListeners: [AudioPropertyListener] = []
     private var deviceListeners: [AudioPropertyListener] = []
     private var processListeners: [AudioObjectID: AudioPropertyListener] = [:]
-    private var lastPlayed: [String: Date] = [:]
+    private var grace = PlaybackGrace(duration: 5)
+    /// 直前に調べた音声プロセス。設定だけが変わったときは調べ直さない。
+    private var knownProcesses: [AudioProcessCatalog.Process] = []
+    /// 開始に失敗した内容。集約デバイスの作成と破棄も装置の変更として通知されるため、
+    /// 同じ内容で試し続けると終わらなくなる。画面を開くか復帰するまで再試行しない。
+    private var failed: [String: (spec: TapSpec, message: String)] = [:]
+    /// 操作の途中で初期状態に戻ったアプリ。画面を開き直すまで一覧に残す。
+    private var pinnedApps: Set<String> = []
     private var pendingIdleCheck: DispatchWorkItem?
-    /// 曲間などの短い無音でタップを作り直さないための猶予。
-    private static let idleGrace: TimeInterval = 5
 
     init(processingAllowed: Bool) {
         self.processingAllowed = processingAllowed
@@ -65,16 +70,21 @@ final class SoundCoordinator {
         deviceListeners = []
         processListeners = [:]
         sessions = [:]
+        knownProcesses = []
     }
 
     func apply(_ config: SoundConfig) {
         guard config != self.config else { return }
+        pinnedApps.formUnion(Set(self.config.apps.map(\.id)).subtracting(config.apps.map(\.id)))
+        let rescan = config.enabled != self.config.enabled
         self.config = config
-        reconcile()
+        reconcile(rescan: rescan)
     }
 
     /// 画面を開くときに、通知の来ない許可の状態を確認し直す。
     func refresh() {
+        pinnedApps = []
+        failed = [:]
         readMasterVolume()
         reconcile()
     }
@@ -82,6 +92,7 @@ final class SoundCoordinator {
     /// スリープ復帰後は装置が作り直されていることがある。
     func restart() {
         sessions = [:]
+        failed = [:]
         devicesChanged()
     }
 
@@ -139,7 +150,7 @@ final class SoundCoordinator {
 
     // MARK: - タップの過不足を合わせる
 
-    private func reconcile() {
+    private func reconcile(rescan: Bool = true) {
         guard running else { return }
         let permission = AudioCapturePermission.status
         if store.permission != permission { store.permission = permission }
@@ -147,38 +158,37 @@ final class SoundCoordinator {
             sessions = [:]
             processListeners = [:]
             if !store.apps.isEmpty { store.apps = [] }
+            if store.errorMessage != nil { store.errorMessage = nil }
             return
         }
 
-        let processes = catalog.processes()
+        if rescan { knownProcesses = catalog.processes() }
+        let processes = knownProcesses
         let objectIDs = Set(processes.map(\.objectID))
         processListeners = processListeners.filter { objectIDs.contains($0.key) }
         for id in objectIDs where processListeners[id] == nil {
             processListeners[id] = AudioPropertyListener(id, kAudioProcessPropertyIsRunningOutput) { [weak self] in self?.reconcile() }
         }
 
-        let now = Date()
-        var idleSoon = false
+        let playing = grace.update(running: Set(processes.filter(\.isRunningOutput).map(\.identity.id)), at: Date())
         var states: [AudioAppState] = []
         var rows: [SoundAppRow] = []
         for (id, group) in Dictionary(grouping: processes, by: \.identity.id) {
-            let runningNow = group.contains(where: \.isRunningOutput)
-            if runningNow { lastPlayed[id] = now }
-            let recently = lastPlayed[id].map { now.timeIntervalSince($0) < Self.idleGrace } ?? false
-            if recently && !runningNow { idleSoon = true }
+            let recently = playing.contains(id)
             states.append(AudioAppState(id: id, processIDs: group.map(\.objectID), isPlaying: recently))
             if let identity = group.first?.identity, let path = identity.bundlePath,
-               recently || config.setting(for: id) != nil {
+               recently || config.setting(for: id) != nil || pinnedApps.contains(id) {
                 rows.append(SoundAppRow(id: id, name: identity.name, bundlePath: path, isPlaying: recently))
             }
         }
         rows.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if store.apps != rows { store.apps = rows }
-        scheduleIdleCheck(idleSoon)
+        scheduleIdleCheck(grace.isWaiting)
 
         guard processingAllowed, permission == .authorized,
               let device = AudioHAL.defaultOutputDevice, let outputUID = AudioHAL.uid(of: device) else {
             sessions = [:]
+            if store.errorMessage != nil { store.errorMessage = nil }
             return
         }
         let specs = TapPlanner.plan(
@@ -197,26 +207,30 @@ final class SoundCoordinator {
         // 二重に鳴らないよう、古いタップを先にすべて片付ける。
         for (key, object) in sessions {
             guard let session = object as? TapSession else { continue }
-            if wanted[key]?.target != session.target || wanted[key]?.outputUID != session.outputUID {
+            if wanted[key]?.target != session.target || wanted[key]?.outputUID != session.outputUID || session.isStale {
                 session.stop()
                 sessions[key] = nil
             }
         }
-        var failure: String?
+        failed = failed.filter { key, failure in
+            wanted[key]?.target == failure.spec.target && wanted[key]?.outputUID == failure.spec.outputUID
+        }
         for spec in specs {
             if let session = sessions[spec.key] as? TapSession {
                 session.update(spec.parameters)
                 continue
             }
+            guard failed[spec.key] == nil else { continue }
             do {
-                sessions[spec.key] = try TapSession(spec: spec)
+                sessions[spec.key] = try TapSession(spec: spec) { [weak self] in self?.reconcile() }
             } catch let error as TapSession.Failure {
                 NSLog("音声の加工を開始できません: %@ (%d)", error.step, error.status)
-                failure = "音声の加工を開始できませんでした（\(error.step)・\(error.status)）"
+                failed[spec.key] = (spec, "音声の加工を開始できませんでした（\(error.step)・\(error.status)）")
             } catch {
-                failure = "音声の加工を開始できませんでした"
+                failed[spec.key] = (spec, "音声の加工を開始できませんでした")
             }
         }
+        let failure = specs.lazy.compactMap { self.failed[$0.key]?.message }.first
         if store.errorMessage != failure { store.errorMessage = failure }
     }
 
@@ -228,6 +242,6 @@ final class SoundCoordinator {
             MainActor.assumeIsolated { self?.reconcile() }
         }
         pendingIdleCheck = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleGrace + 0.2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + grace.duration + 0.2, execute: work)
     }
 }

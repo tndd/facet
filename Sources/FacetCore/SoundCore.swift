@@ -113,8 +113,12 @@ public struct SoundConfig: Codable, Equatable, Sendable {
         var setting = setting(for: id) ?? AppSoundSetting(id: id, name: name)
         change(&setting)
         setting.volume = AppSoundSetting.clampVolume(setting.volume)
-        apps.removeAll { $0.id == id }
-        if !setting.isDefault { apps.append(setting) }
+        // 操作中に一覧の並びが動かないよう、既存の設定は元の位置で置き換える。
+        if let index = apps.firstIndex(where: { $0.id == id }) {
+            if setting.isDefault { apps.remove(at: index) } else { apps[index] = setting }
+        } else if !setting.isDefault {
+            apps.append(setting)
+        }
     }
 
     public mutating func resetApps() { apps.removeAll() }
@@ -153,6 +157,26 @@ public struct AudioAppState: Equatable, Sendable {
         self.id = id
         self.processIDs = processIDs.sorted()
         self.isPlaying = isPlaying
+    }
+}
+
+/// 鳴り終わってからしばらくは再生中とみなす。曲間などの短い無音でタップを作り直さないため。
+public struct PlaybackGrace: Sendable {
+    public let duration: TimeInterval
+    private var running: Set<String> = []
+    private var stoppedAt: [String: Date] = [:]
+
+    public init(duration: TimeInterval) { self.duration = duration }
+
+    /// 猶予中のアプリがあり、あとで確認し直す必要があるか。
+    public var isWaiting: Bool { !stoppedAt.isEmpty }
+
+    /// いま鳴っているアプリを渡し、再生中とみなすアプリを受け取る。
+    public mutating func update(running now: Set<String>, at date: Date) -> Set<String> {
+        for id in running.subtracting(now) { stoppedAt[id] = date }
+        stoppedAt = stoppedAt.filter { !now.contains($0.key) && date.timeIntervalSince($0.value) < duration }
+        running = now
+        return now.union(stoppedAt.keys)
     }
 }
 
@@ -269,12 +293,6 @@ public struct BiquadCoefficients: Equatable, Sendable {
 
 /// ステレオの音量とイコライザ。`render` は音声スレッドから呼ぶため、割り当ても待機もしない。
 public final class SoundRenderer: @unchecked Sendable {
-    private struct Parameters {
-        var volume: Float = 1
-        var boosted = false
-        var bands = (0..<Equalizer.bandCount).map { _ in BiquadCoefficients() }
-    }
-
     private let sampleRate: Double
     private let lock = OSAllocatedUnfairLock()
     private let pendingBands: UnsafeMutablePointer<BiquadCoefficients>
