@@ -35,6 +35,26 @@ func runSoundTests() throws {
     check(plan([music]).first?.outputUID == "phones", "指定した出力先へ流す")
 
     config.update(app: "music", name: "Music") { $0.outputDeviceUID = nil }
+
+    // 自分で別の出力先を選んでいるアプリの音を、既定の出力先へ移さない。
+    func call(_ outputs: Set<String>, playing: Bool = true) -> AudioAppState {
+        AudioAppState(id: "call", processIDs: [30], isPlaying: playing, outputUIDs: outputs)
+    }
+    let routed = plan([chat, call(["phones"])])
+    check(routed.map(\.key) == ["call", TapPlanner.restKey] && routed.first?.outputUID == "phones", "全体のイコライザでも自分の出力先のまま")
+    check(routed.last?.target == .allExcept([30, 99]), "別の出力先のアプリは全体のタップから外す")
+    check(plan([chat, call(["phones"], playing: false)]).map(\.target) == [.allExcept([30, 99])], "停止中も外しておく")
+    check(plan([chat, call(["speaker"])]).map(\.key) == [TapPlanner.restKey], "既定の出力先なら全体に含める")
+    check(plan([chat, call(["speaker", "phones"])]).map(\.target) == [.allExcept([30, 99])], "複数の装置へ出すアプリは加工しない")
+    check(plan([chat, call(["gone"])]).map(\.key) == [TapPlanner.restKey], "外れた装置は既定とみなす")
+    config.update(app: "call", name: "Call") { $0.volume = 0.5 }
+    check(plan([call(["phones"])]).first?.outputUID == "phones", "音量を変えても出力先は変えない")
+    config.update(app: "call", name: "Call") { $0.outputDeviceUID = "speaker"; $0.volume = 1 }
+    check(plan([call(["phones"])]).first?.outputUID == "speaker", "利用者の指定はアプリの選択より優先する")
+    config.update(app: "call", name: "Call") { $0.outputDeviceUID = nil }
+    let bundled = TapPlanner.plan(config: config, apps: [call(["speaker", "phones"])], defaultOutputUID: "multi",
+                                  defaultSubOutputUIDs: ["speaker", "phones"], availableOutputUIDs: ["multi", "speaker", "phones"], ownProcessIDs: [99])
+    check(bundled.map(\.outputUID) == ["multi"], "束ねた装置が既定なら、中身の装置も既定とみなす")
     check(config.apps.isEmpty, "初期状態に戻したアプリは保存しない")
     config.update(app: "music", name: "Music") { $0.volume = 9 }
     check(config.apps.first?.volume == AppSoundSetting.maxVolume, "音量は上限で丸める")

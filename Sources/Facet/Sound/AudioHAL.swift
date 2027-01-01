@@ -58,8 +58,9 @@ enum AudioHAL {
         return result?.takeRetainedValue() as String?
     }
 
-    static func objects(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
-        var property = address(selector)
+    static func objects(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var property = address(selector, scope: scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(object, &property, 0, nil, &size) == noErr, size > 0 else { return [] }
         var result = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
@@ -82,6 +83,19 @@ enum AudioHAL {
     }
 
     static func uid(of device: AudioObjectID) -> String? { string(device, kAudioDevicePropertyDeviceUID) }
+
+    /// 複数の装置を束ねた装置の中身。普通の装置なら空。
+    static func subDeviceUIDs(of device: AudioObjectID) -> Set<String> {
+        var property = address(kAudioAggregateDevicePropertyFullSubDeviceList)
+        guard AudioObjectHasProperty(device, &property) else { return [] }
+        var result: Unmanaged<CFArray>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFArray>?>.size)
+        let status = withUnsafeMutablePointer(to: &result) {
+            AudioObjectGetPropertyData(device, &property, 0, nil, &size, $0)
+        }
+        guard status == noErr, let list = result?.takeRetainedValue() as? [String] else { return [] }
+        return Set(list)
+    }
 
     /// 利用者が出力先に選べる装置。このアプリが作る非公開の集約デバイスは除く。
     static func outputDevices() -> [AudioOutputDevice] {

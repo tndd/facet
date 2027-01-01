@@ -17,6 +17,8 @@ final class AudioProcessCatalog {
         let objectID: AudioObjectID
         let identity: Identity
         let isRunningOutput: Bool
+        /// 音を出している装置。束ねた装置を使うアプリでは、OS が中身の装置を返す。
+        let outputUIDs: Set<String>
     }
 
     private typealias ResponsiblePID = @convention(c) (pid_t) -> pid_t
@@ -34,7 +36,9 @@ final class AudioProcessCatalog {
                   let identity = identity(of: pid) else { return nil }
             alive.insert(pid)
             let running = AudioHAL.read(object, kAudioProcessPropertyIsRunningOutput, default: UInt32(0)) ?? 0
-            return Process(objectID: object, identity: identity, isRunningOutput: running != 0)
+            let devices = running == 0 ? [] : AudioHAL.objects(object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
+            return Process(objectID: object, identity: identity, isRunningOutput: running != 0,
+                           outputUIDs: Set(devices.compactMap(AudioHAL.uid(of:))))
         }
         cache = cache.filter { alive.contains($0.key) }
         return result

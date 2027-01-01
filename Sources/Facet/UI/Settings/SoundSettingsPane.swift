@@ -165,7 +165,7 @@ struct SoundSettingsPane: View {
                 Picker("出力先", selection: Binding(get: { setting.outputDeviceUID ?? "" }, set: { value in
                     update { $0.outputDeviceUID = value.isEmpty ? nil : value }
                 })) {
-                    Text("既定の出力先").tag("")
+                    Text("変更しない").tag("")
                     ForEach(store.outputs) { Text($0.name).tag($0.uid) }
                     if let uid = setting.outputDeviceUID, !store.outputs.contains(where: { $0.uid == uid }) {
                         Text("未接続の装置").tag(uid)

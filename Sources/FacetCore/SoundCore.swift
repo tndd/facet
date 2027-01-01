@@ -45,7 +45,7 @@ public struct AppSoundSetting: Codable, Equatable, Sendable, Identifiable {
     public var muted: Bool
     /// nil は全体のイコライザに従う。
     public var presetID: String?
-    /// nil は既定の出力先。
+    /// nil はアプリ自身が選んでいる出力先のまま。
     public var outputDeviceUID: String?
 
     public static let maxVolume: Double = 1.5
@@ -152,8 +152,11 @@ public struct AudioAppState: Equatable, Sendable {
     public let id: String
     public let processIDs: [UInt32]
     public let isPlaying: Bool
+    /// アプリが音を出している装置。分からなければ空で、既定の出力先とみなす。
+    public let outputUIDs: Set<String>
 
-    public init(id: String, processIDs: [UInt32], isPlaying: Bool) {
+    public init(id: String, processIDs: [UInt32], isPlaying: Bool, outputUIDs: Set<String> = []) {
+        self.outputUIDs = outputUIDs
         self.id = id
         self.processIDs = processIDs.sorted()
         self.isPlaying = isPlaying
@@ -207,10 +210,15 @@ public enum TapPlanner {
     public static let restKey = "facet.rest"
 
     /// 加工が必要な音だけを返す。何も変えないアプリは OS の経路のままにする。
+    ///
+    /// 全体のタップは出力先を問わずに音を取り込み、既定の出力先へ流す。自分で別の出力先
+    /// （ヘッドセットなど）を選んでいるアプリは、音が移らないよう全体から外して個別に流す。
+    /// `defaultSubOutputUIDs` は、既定の出力先が複数の装置を束ねたものであるときの中身。
     public static func plan(
         config: SoundConfig,
         apps: [AudioAppState],
         defaultOutputUID: String,
+        defaultSubOutputUIDs: Set<String> = [],
         availableOutputUIDs: Set<String>,
         ownProcessIDs: [UInt32]
     ) -> [TapSpec] {
@@ -223,13 +231,31 @@ public enum TapPlanner {
         for app in apps {
             let setting = config.setting(for: app.id)
             let ownGains = setting?.presetID.flatMap { config.preset(id: $0)?.gains }
+            let usesDefault = app.outputUIDs.contains { $0 == defaultOutputUID || defaultSubOutputUIDs.contains($0) }
+            let elsewhere = app.outputUIDs.filter {
+                $0 != defaultOutputUID && !defaultSubOutputUIDs.contains($0) && availableOutputUIDs.contains($0)
+            }.sorted()
+            let natural = elsewhere.first ?? defaultOutputUID
             let output = setting?.outputDeviceUID
-                .flatMap { availableOutputUIDs.contains($0) ? $0 : nil } ?? defaultOutputUID
+                .flatMap { availableOutputUIDs.contains($0) ? $0 : nil } ?? natural
             let adjusted = setting.map {
-                $0.volume != 1 || $0.muted || ownGains != nil || output != defaultOutputUID
+                $0.volume != 1 || $0.muted || ownGains != nil || output != natural
             } ?? false
             guard adjusted, let setting else {
-                if app.isPlaying { othersPlaying = true }
+                guard natural != defaultOutputUID else {
+                    if app.isPlaying { othersPlaying = true }
+                    continue
+                }
+                adjustedProcesses += app.processIDs
+                // 複数の装置へ同時に出しているアプリは、1つにまとめると音が移るため加工しない。
+                if app.isPlaying, globalGains != Equalizer.flat, !usesDefault, elsewhere.count == 1 {
+                    specs.append(TapSpec(
+                        key: app.id,
+                        target: .processes(app.processIDs),
+                        outputUID: natural,
+                        parameters: TapParameters(volume: 1, gains: globalGains)
+                    ))
+                }
                 continue
             }
             adjustedProcesses += app.processIDs

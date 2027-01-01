@@ -34,7 +34,7 @@ final class SoundCoordinator {
     private var sessions: [String: AnyObject] = [:]
     private var systemListeners: [AudioPropertyListener] = []
     private var deviceListeners: [AudioPropertyListener] = []
-    private var processListeners: [AudioObjectID: AudioPropertyListener] = [:]
+    private var processListeners: [AudioObjectID: [AudioPropertyListener]] = [:]
     private var grace = PlaybackGrace(duration: 5)
     /// 直前に調べた音声プロセス。設定だけが変わったときは調べ直さない。
     private var knownProcesses: [AudioProcessCatalog.Process] = []
@@ -43,6 +43,9 @@ final class SoundCoordinator {
     private var failed: [String: (spec: TapSpec, message: String)] = [:]
     /// 操作の途中で初期状態に戻ったアプリ。画面を開き直すまで一覧に残す。
     private var pinnedApps: Set<String> = []
+    /// アプリごとの、最後に音を出していた装置。再開した瞬間に別の装置へ流さないよう、停止中も覚えておく。
+    private var lastOutputs: [String: Set<String>] = [:]
+    private var lastDefaultOutput: AudioObjectID?
     private var pendingIdleCheck: DispatchWorkItem?
 
     init(processingAllowed: Bool) {
@@ -138,6 +141,11 @@ final class SoundCoordinator {
     private func devicesChanged() {
         guard running else { return }
         store.outputs = AudioHAL.outputDevices()
+        // 既定に従うアプリを、古い装置を選んでいるアプリと取り違えない。
+        if lastDefaultOutput != AudioHAL.defaultOutputDevice {
+            lastDefaultOutput = AudioHAL.defaultOutputDevice
+            lastOutputs = [:]
+        }
         deviceListeners = []
         if let device = AudioHAL.defaultOutputDevice {
             deviceListeners = [kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyMute].map {
@@ -167,7 +175,10 @@ final class SoundCoordinator {
         let objectIDs = Set(processes.map(\.objectID))
         processListeners = processListeners.filter { objectIDs.contains($0.key) }
         for id in objectIDs where processListeners[id] == nil {
-            processListeners[id] = AudioPropertyListener(id, kAudioProcessPropertyIsRunningOutput) { [weak self] in self?.reconcile() }
+            processListeners[id] = [
+                AudioPropertyListener(id, kAudioProcessPropertyIsRunningOutput) { [weak self] in self?.reconcile() },
+                AudioPropertyListener(id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput) { [weak self] in self?.reconcile() }
+            ]
         }
 
         let playing = grace.update(running: Set(processes.filter(\.isRunningOutput).map(\.identity.id)), at: Date())
@@ -175,12 +186,17 @@ final class SoundCoordinator {
         var rows: [SoundAppRow] = []
         for (id, group) in Dictionary(grouping: processes, by: \.identity.id) {
             let recently = playing.contains(id)
-            states.append(AudioAppState(id: id, processIDs: group.map(\.objectID), isPlaying: recently))
+            let outputs = group.reduce(into: Set<String>()) { $0.formUnion($1.outputUIDs) }
+            if !outputs.isEmpty { lastOutputs[id] = outputs }
+            states.append(AudioAppState(id: id, processIDs: group.map(\.objectID), isPlaying: recently,
+                                        outputUIDs: lastOutputs[id] ?? []))
             if let identity = group.first?.identity, let path = identity.bundlePath,
                recently || config.setting(for: id) != nil || pinnedApps.contains(id) {
                 rows.append(SoundAppRow(id: id, name: identity.name, bundlePath: path, isPlaying: recently))
             }
         }
+        let known = Set(states.map(\.id))
+        lastOutputs = lastOutputs.filter { known.contains($0.key) }
         rows.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if store.apps != rows { store.apps = rows }
         scheduleIdleCheck(grace.isWaiting)
@@ -195,6 +211,7 @@ final class SoundCoordinator {
             config: config,
             apps: states.sorted { $0.id < $1.id },
             defaultOutputUID: outputUID,
+            defaultSubOutputUIDs: AudioHAL.subDeviceUIDs(of: device),
             availableOutputUIDs: Set(store.outputs.map(\.uid)),
             ownProcessIDs: AudioHAL.processObject(pid: getpid()).map { [$0] } ?? []
         )
