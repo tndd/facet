@@ -146,7 +146,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
             if forceASCII {
                 self.inputSourceSwitcher.switchToASCIIAndRememberCurrent()
             }
-            if let textField = Self.findFirstTextField(in: panel.contentView) {
+            if let textField = Self.firstSubview(NSTextField.self, in: panel.contentView, where: { $0.isEditable }) {
                 panel.makeFirstResponder(textField)
             }
         }
@@ -471,12 +471,12 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, panel.isVisible else { return }
             if self.viewModel.effectiveMode == .terminal && self.viewModel.terminalSession.isFullscreenTerminalActive {
-                if let screenView = Self.findTerminalScreenView(in: panel.contentView) {
+                if let screenView = Self.firstSubview(TerminalScreenNSView.self, in: panel.contentView) {
                     panel.makeFirstResponder(screenView)
                 }
                 return
             }
-            if let textField = Self.findFirstTextField(in: panel.contentView) {
+            if let textField = Self.firstSubview(NSTextField.self, in: panel.contentView, where: { $0.isEditable }) {
                 panel.makeFirstResponder(textField)
                 // Ensure AppKit's live field editor drops any stripped mode prefix (" ", "f ", "'", "k ", "cb ", "t ").
                 let expected = self.viewModel.query
@@ -490,7 +490,7 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
                     let end = (editor.string as NSString).length
                     editor.selectedRange = NSRange(location: end, length: 0)
                 }
-            } else if let textView = Self.findFirstEditableTextView(in: panel.contentView) {
+            } else if let textView = Self.firstSubview(NSTextView.self, in: panel.contentView, where: { $0.isEditable }) {
                 panel.makeFirstResponder(textView)
                 let expected = self.viewModel.query
                 if textView.string != expected {
@@ -502,41 +502,11 @@ final class LauncherPanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private static func findTerminalScreenView(in view: NSView?) -> TerminalScreenNSView? {
+    private static func firstSubview<V: NSView>(_ type: V.Type, in view: NSView?, where matches: (V) -> Bool = { _ in true }) -> V? {
         guard let view else { return nil }
-        if let tv = view as? TerminalScreenNSView {
-            return tv
-        }
+        if let found = view as? V, matches(found) { return found }
         for sub in view.subviews {
-            if let found = findTerminalScreenView(in: sub) {
-                return found
-            }
-        }
-        return nil
-    }
-
-    private static func findFirstEditableTextView(in view: NSView?) -> NSTextView? {
-        guard let view else { return nil }
-        if let tv = view as? NSTextView, tv.isEditable {
-            return tv
-        }
-        for sub in view.subviews {
-            if let found = findFirstEditableTextView(in: sub) {
-                return found
-            }
-        }
-        return nil
-    }
-
-    private static func findFirstTextField(in view: NSView?) -> NSTextField? {
-        guard let view else { return nil }
-        if let tf = view as? NSTextField, tf.isEditable {
-            return tf
-        }
-        for sub in view.subviews {
-            if let found = findFirstTextField(in: sub) {
-                return found
-            }
+            if let found = firstSubview(type, in: sub, where: matches) { return found }
         }
         return nil
     }

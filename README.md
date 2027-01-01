@@ -108,14 +108,14 @@ Facet はそれらを **外部 Swift パッケージ依存ゼロ・画面収録�
 
 ## ビルド・テスト・インストール
 
-マージ前はローカルで全件を実行します。GitHub Actions は main のコード・ビルド関連の変更時に全件を実行します。手動実行では検証範囲とランナー（標準は arm64、混雑時は Intel も選択可）を指定できます。
+マージ前はローカルで全件を実行します。GitHub Actions は main のコード・ビルド関連の変更時に全件を実行します。手動実行では検証範囲とランナー（標準は arm64、混雑時は Intel も選択可）を指定できます。macOS ランナーを確保できずに終わった実行は、自動で3回までやり直します。
 
 ```sh
 ./scripts/verify.sh
 
 # 関連分野のみ（各グループの名前は複数指定可、省略時はグループ全件）
-./scripts/verify.sh core input launcher    # input / power / launcher / terminal
-./scripts/verify.sh app terminal notes     # input / terminal / launcher / notes
+./scripts/verify.sh core input launcher    # input / power / launcher / terminal / sound
+./scripts/verify.sh app terminal notes     # input / clipboard / terminal / launcher / notes / board / drawer
 
 # トラックパッド実機で筆圧の監視登録と停止・再開を確認
 .build/debug/Facet --check-trackpad

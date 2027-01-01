@@ -158,6 +158,12 @@ private func testClipboard(root: URL) {
     // 読み取り中に内容が変わっても、最後の内容は取りこぼさない。
     for i in 0..<50 { copy("burst \(i)") }
     spin { texts.first == "burst 49" }
+    // 有効のまま設定を変えても、まだ確認していないコピーを取りこぼさない。
+    pb.clearContents()
+    pb.setString("during settings", forType: .string)
+    monitor.update(enabled: true, maxItems: 6)
+    monitor.checkNow()
+    spin { texts.first == "during settings" }
     // 読み取り中に消去したら、その内容を履歴へ戻さない。
     copy("pending")
     monitor.clearHistory()
@@ -240,6 +246,21 @@ private func testLauncher(root: URL) throws {
     vm.query = "a"
     precondition(vm.selectedIndex == 0)
     vm.query = ""
+    // 後から届いた結果で順位が変わっても、選んだ項目を選び続ける。
+    let other = root.appendingPathComponent("other.txt"), late = root.appendingPathComponent("late.txt")
+    try Data().write(to: other)
+    try Data().write(to: late)
+    vm.validate([candidate(file), candidate(other)])
+    waitFor { vm.results.count == 2 }
+    vm.moveSelection(delta: 1)
+    vm.validate([candidate(late), candidate(file), candidate(other)])
+    waitFor { vm.results.count == 3 }
+    precondition(vm.selectedIndex == 2 && vm.selectedResult?.filePath == other.path)
+    // 選択を動かしていなければ、新しい先頭を選ぶ。
+    vm.selectedIndex = 0
+    vm.validate([candidate(file), candidate(late)])
+    waitFor { vm.results.count == 2 }
+    precondition(vm.selectedIndex == 0)
     // 古い表示で待ちを抜けないよう空にし、監視が張り直されてから移動する。
     vm.results = []
     vm.validate([candidate(file)])

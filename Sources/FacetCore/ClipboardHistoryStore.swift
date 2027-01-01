@@ -228,6 +228,8 @@ public final class ClipboardHistoryStore {
     private func trimIfNeeded() {
         if entries.count > maxItems {
             entries.removeLast(entries.count - maxItems)
+            // 上限を下げて外れた項目を、保存済みのファイルにも残さない。
+            setDirty(true)
         }
     }
 

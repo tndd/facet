@@ -5,6 +5,7 @@ import Foundation
 
 func runTerminalTests() throws {
     try runShellSupportTests()
+    runCSIRobustnessTests()
     // 10. Quick Terminal: prefix parsing, config defaults/clamping, VT100/xterm + OSC 633 emulator, real PTY roundtrip
     do {
         let qTermEmpty = ParsedLauncherQuery.parse("t ")
@@ -270,6 +271,23 @@ func runTerminalTests() throws {
         check(rowEch[0].character == " " && rowEch[1].character == "あ" && rowEch[1].width == 2 && rowEch[2].width == 0,
               "ECH erasing cell immediately before wide char preserves the adjacent wide char")
     }
+}
+
+private func runCSIRobustnessTests() {
+    for final in ["A", "B", "C", "D", "E", "F", "G", "H", "L", "M", "P", "S", "T", "X", "@", "d", "r"] {
+        let emu = TerminalEmulator(cols: 20, rows: 5)
+        emu.feed("\u{1B}[2;3Hab\u{1B}[9223372036854775807\(final)\u{1B}[99999999999999999999;9223372036854775807\(final)z")
+        let snap = emu.snapshot()
+        check((0..<snap.rows).contains(snap.cursorRow) && (0..<snap.cols).contains(snap.cursorCol), "Huge CSI \(final) parameter stays in bounds")
+    }
+    let keyboard = TerminalEmulator(cols: 20, rows: 5)
+    keyboard.feed("\u{1B}[2;3H\u{1B}7\u{1B}[4;8H\u{1B}[<1u\u{1B}[=1;1u\u{1B}[>1u\u{1B}[?u")
+    check(keyboard.snapshot().cursorRow == 3 && keyboard.snapshot().cursorCol == 7, "Keyboard protocol sequences do not restore the cursor")
+    keyboard.feed("\u{1B}[u")
+    check(keyboard.snapshot().cursorRow == 1 && keyboard.snapshot().cursorCol == 2, "Plain CSI u still restores the cursor")
+    let shift = TerminalEmulator(cols: 20, rows: 5)
+    shift.feed("abc\u{1B}[1;1H\u{1B}[2 @")
+    check(String(shift.snapshot().grid[0].prefix(3).map(\.character)) == "abc", "CSI with intermediate bytes is not run as another command")
 }
 
 func runShellSupportTests() throws {
