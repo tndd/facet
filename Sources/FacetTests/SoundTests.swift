@@ -71,10 +71,37 @@ func runSoundTests() throws {
     check(grace.update(running: [], at: begin + 604) == ["music"], "猶予は止まった時刻から数える")
     check(grace.update(running: [], at: begin + 606).isEmpty && !grace.isWaiting, "猶予が過ぎたら停止とみなす")
 
-    config.addCustomPreset(name: "自分用", id: "mine")
+    config.addPreset(name: "自分用", gains: Equalizer.flat, id: "mine")
+    check(config.selectedPresetID == "mine" && !config.hasUnsavedGains, "追加したプリセットを選ぶ")
+    config.gains[0] = 3
+    check(config.hasUnsavedGains && config.preset(id: "mine")?.gains == Equalizer.flat, "保存するまでプリセットは変えない")
+    config.saveSelectedPreset()
+    check(!config.hasUnsavedGains && config.preset(id: "mine")?.gains.first == 3, "選んでいるプリセットへ上書きする")
+    config.renamePreset(id: "mine", name: "  夜用 ")
+    config.renamePreset(id: "mine", name: "   ")
+    check(config.preset(id: "mine")?.name == "夜用", "名前を変え、空の名前は受け付けない")
+    config.addPreset(name: "夜用", gains: Equalizer.flat, id: "second")
+    check(config.preset(id: "second")?.name == "夜用 2", "追加する名前が重なれば番号を付ける")
+    config.removePreset(id: "second")
+
+    let original = Equalizer.builtInPresets[1]
+    config.selectPreset(id: original.id)
+    config.gains[9] = -6
+    config.saveSelectedPreset()
+    config.renamePreset(id: original.id, name: "重低音")
+    check(config.isModifiedBuiltIn(id: original.id) && config.presets.map(\.id)[1] == original.id, "標準プリセットは同じ位置で書き換える")
+    check(config.presets.count == Equalizer.builtInPresets.count + 1, "書き換えた標準プリセットを重ねて並べない")
+    let reloaded = try JSONDecoder().decode(SoundConfig.self, from: JSONEncoder().encode(config))
+    check(reloaded == config, "書き換えと選択を読み戻せる")
+    config.removePreset(id: original.id)
+    check(config.selectedPreset == original && config.gains == original.gains, "標準プリセットを初期状態に戻す")
+
     config.update(app: "chat", name: "Chat") { $0.presetID = "mine" }
-    config.removeCustomPreset(id: "mine")
+    config.removePreset(id: "mine")
     check(config.setting(for: "chat") == nil, "削除したプリセットの指定は解除する")
+
+    let legacy = try JSONDecoder().decode(SoundConfig.self, from: Data(#"{"gains":[5,6,4,2,0,0,0,0,0,0]}"#.utf8))
+    check(legacy.selectedPresetID == "bass", "以前の設定は一致するプリセットを選んでいたとみなす")
 
     let decoded = try JSONDecoder().decode(SoundConfig.self, from: Data(#"{"enabled":true,"gains":[99,-99],"apps":[{"id":"a","volume":"x"},{"id":""}]}"#.utf8))
     check(decoded.enabled && decoded.gains == [12, -12, 0, 0, 0, 0, 0, 0, 0, 0], "帯域数と範囲をそろえて読む")

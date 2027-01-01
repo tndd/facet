@@ -274,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         submenu.addItem(.separator())
         for preset in sound.presets {
             add(preset.name, #selector(menuSelectPreset(_:)),
-                checked: sound.eqEnabled && sound.matchingPreset?.id == preset.id, id: preset.id)
+                checked: sound.eqEnabled && !sound.hasUnsavedGains && sound.selectedPresetID == preset.id, id: preset.id)
         }
         submenu.addItem(.separator())
         add("すべて元の音に戻す", #selector(menuResetSound))

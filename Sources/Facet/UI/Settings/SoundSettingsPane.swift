@@ -4,8 +4,7 @@ import SwiftUI
 struct SoundSettingsPane: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
-    @State private var namingPreset = false
-    @State private var presetName = ""
+    @State private var confirmingRemoval = false
     /// この画面で触ったアプリ。初期状態を通過しても、操作中の行を消さない。
     @State private var touched: [String: String] = [:]
 
@@ -26,14 +25,6 @@ struct SoundSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear { state.sound.refresh() }
-        .alert("プリセットを保存", isPresented: $namingPreset) {
-            TextField("名前", text: $presetName)
-            Button("保存") {
-                let name = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !name.isEmpty { state.config.sound.addCustomPreset(name: name) }
-            }
-            Button("キャンセル", role: .cancel) {}
-        }
     }
 
     private var featureSection: some View {
@@ -59,32 +50,85 @@ struct SoundSettingsPane: View {
         }
     }
 
+    /// オフの間は1行に畳み、選んでいるプリセットを灰色の LED で示す。
+    private var equalizing: Bool { sound.enabled && sound.eqEnabled }
+
     private var equalizerSection: some View {
         Section {
-            Toggle("全体のイコライザ", isOn: $state.config.sound.eqEnabled)
-            EQPresetTiles(presets: sound.presets, selectedID: sound.matchingPreset?.id) {
-                state.selectPreset($0)
-            }
-            HStack(spacing: 0) {
-                ForEach(0..<Equalizer.bandCount, id: \.self) { band($0) }
-            }
-            HStack {
-                Button("プリセットとして保存…") {
-                    presetName = ""
-                    namingPreset = true
-                }
-                .disabled(sound.matchingPreset != nil || sound.gains == Equalizer.flat)
-                Spacer()
-                if let preset = sound.matchingPreset, sound.customPresets.contains(preset) {
-                    Button("このプリセットを削除", role: .destructive) {
-                        state.config.sound.removeCustomPreset(id: preset.id)
+            Toggle(isOn: $state.config.sound.eqEnabled) {
+                HStack(spacing: 8) {
+                    Text("全体のイコライザ")
+                    Spacer()
+                    if !equalizing, let preset = sound.selectedPreset {
+                        Text(preset.name).foregroundStyle(.secondary).lineLimit(1)
+                        EQMeter(gains: sound.gains, active: false)
                     }
                 }
+            }
+            if equalizing {
+                EQPresetTiles(presets: sound.presets, selectedID: sound.selectedPresetID, onAdd: {
+                    state.config.sound.addPreset(name: "新しいプリセット", gains: Equalizer.flat)
+                }) {
+                    state.selectPreset($0)
+                }
+                HStack(spacing: 0) {
+                    ForEach(0..<Equalizer.bandCount, id: \.self) { band($0) }
+                }
+                presetEditor
             }
         } header: {
             Text("イコライザ")
         }
         .disabled(!sound.enabled)
+    }
+
+    /// 選んでいるプリセットの名前と保存。名前は入力した時点で反映する。
+    @ViewBuilder private var presetEditor: some View {
+        let preset = sound.selectedPreset
+        if let preset {
+            PresetNameField(name: preset.name) { state.config.sound.renamePreset(id: preset.id, name: $0) }
+                .id(preset.id)
+        }
+        HStack {
+            if sound.hasUnsavedGains {
+                Text("未保存の変更があります").foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let preset, !sound.hasUnsavedGains {
+                if sound.isModifiedBuiltIn(id: preset.id) {
+                    Button("初期状態に戻す") { confirmingRemoval = true }
+                } else if Equalizer.builtInPreset(id: preset.id) == nil {
+                    Button("削除", role: .destructive) { confirmingRemoval = true }
+                }
+            }
+            if sound.hasUnsavedGains {
+                if preset != nil {
+                    Button("元に戻す") { state.config.sound.gains = preset?.gains ?? Equalizer.flat }
+                }
+                Button("別名で保存") {
+                    let name = preset.map { "\($0.name) のコピー" } ?? "新しいプリセット"
+                    state.config.sound.addPreset(name: name, gains: sound.gains)
+                }
+                if preset != nil {
+                    Button("保存") { state.config.sound.saveSelectedPreset() }
+                        .keyboardShortcut("s")
+                }
+            }
+        }
+        .confirmationDialog(removalTitle, isPresented: $confirmingRemoval) {
+            if let preset {
+                Button(sound.isModifiedBuiltIn(id: preset.id) ? "初期状態に戻す" : "削除", role: .destructive) {
+                    state.config.sound.removePreset(id: preset.id)
+                }
+            }
+        }
+    }
+
+    private var removalTitle: String {
+        guard let preset = sound.selectedPreset else { return "" }
+        return sound.isModifiedBuiltIn(id: preset.id)
+            ? "「\(preset.name)」の名前と値を初期状態に戻しますか？"
+            : "「\(preset.name)」を削除しますか？"
     }
 
     private func band(_ index: Int) -> some View {
@@ -174,6 +218,32 @@ struct SoundSettingsPane: View {
             }
             .controlSize(.small)
         }
+    }
+}
+
+/// 入力中の文字を手元に持ち、日本語の変換中に値を書き戻さないようにする。
+private struct PresetNameField: View {
+    let name: String
+    let onRename: (String) -> Void
+    @State private var draft: String
+    @FocusState private var focused: Bool
+
+    init(name: String, onRename: @escaping (String) -> Void) {
+        self.name = name
+        self.onRename = onRename
+        _draft = State(initialValue: name)
+    }
+
+    var body: some View {
+        TextField("名前", text: $draft)
+            .focused($focused)
+            .onChange(of: draft) { onRename(draft) }
+            // 空欄や前後の空白は、入力を終えたときに保存されている名前へそろえる。
+            .onChange(of: focused) { if !focused { draft = name } }
+            .onSubmit { draft = name }
+            .onChange(of: name) {
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines) != name && !focused { draft = name }
+            }
     }
 }
 

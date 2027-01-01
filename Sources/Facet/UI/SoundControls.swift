@@ -14,8 +14,7 @@ extension AppState {
     }
 
     func selectPreset(_ preset: EQPreset) {
-        config.sound.gains = preset.gains
-        config.sound.eqEnabled = true
+        config.sound.selectPreset(id: preset.id)
     }
 
     /// すべてのアプリを OS の音量・出力先へ戻し、全体のイコライザを切る。
@@ -120,6 +119,8 @@ struct EQPresetTiles: View {
     let presets: [EQPreset]
     let selectedID: String?
     var columns = 4
+    /// 指定すると末尾に「新規追加」のタイルを置く。
+    var onAdd: (() -> Void)?
     let onSelect: (EQPreset) -> Void
 
     var body: some View {
@@ -146,7 +147,26 @@ struct EQPresetTiles: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            if let onAdd { addTile(onAdd) }
         }
+    }
+}
+
+extension EQPresetTiles {
+    private func addTile(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: "plus").font(.system(size: 13, weight: .medium)).frame(height: 18)
+                Text("新規追加").font(.system(size: 9.5)).lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.primary.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -418,7 +438,8 @@ struct SoundPopoverCard: View {
     private var equalizing: Bool { sound.eqEnabled && sound.gains != Equalizer.flat }
 
     private var modeName: String {
-        equalizing ? (sound.matchingPreset?.name ?? "カスタム") : "オフ"
+        guard equalizing else { return "オフ" }
+        return sound.hasUnsavedGains ? "カスタム" : sound.selectedPreset?.name ?? "カスタム"
     }
 
     private static let offID = "off"
@@ -463,7 +484,7 @@ struct SoundPopoverCard: View {
     private var tiles: some View {
         EQPresetTiles(
             presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
-            selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
+            selectedID: equalizing ? sound.selectedPresetID : Self.offID,
             columns: 3
         ) { preset in
             if preset.id == Self.offID {
