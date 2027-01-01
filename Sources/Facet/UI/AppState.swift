@@ -10,7 +10,7 @@ final class AppState: ObservableObject {
     @Published var config: AppConfig {
         didSet {
             guard config != oldValue else { return }
-            scheduleConfigSave()
+            configSaver.schedule(config)
             notes.apply(config.notes, from: oldValue.notes)
             sound.apply(config.sound)
             if config.notes.quickNotePrefixes != oldValue.notes.quickNotePrefixes {
@@ -61,7 +61,7 @@ final class AppState: ObservableObject {
     private let launcher: LauncherCoordinator
     private let notes: NotesCoordinator
     let sound: SoundCoordinator
-    private let keyCapture: KeyCaptureController
+    let keyCapture: KeyCaptureController
 
     /// Isolated observable stores so 2s telemetry ticks, 60Hz trackpad updates, and clipboard copies
     /// never invalidate unrelated settings panes.
@@ -73,39 +73,22 @@ final class AppState: ObservableObject {
     var noteStore: NoteStore { notes.store }
     var soundStore: SoundStore { sound.store }
 
-    private var workspaceObservers: [NSObjectProtocol] = []
+    private let systemEvents = SystemEventObserver()
     private var isSettingsWindowVisible = false
     private var isPopoverVisible = false
     private var servicePolicy = ServicePolicy()
     private var wakeRefresh: Task<Void, Never>?
     private var needsBackfill = false
     private var servicesRunning = false
-    private var pendingConfigSave: DispatchWorkItem?
+    private let configSaver: ConfigAutosaver
 
     var onConfigChanged: ((AppConfig, AppConfig) -> Void)?
     var onStatusVisualsChanged: (() -> Void)?
     var onRequestOpenSettings: ((SettingsTab?) -> Void)?
 
-    private func scheduleConfigSave() {
-        pendingConfigSave?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingConfigSave = nil
-            ConfigStore.save(self.config, to: self.environment.defaults)
-        }
-        pendingConfigSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
-    }
-
-    func flushConfig() {
-        guard let work = pendingConfigSave else { return }
-        work.cancel()
-        pendingConfigSave = nil
-        ConfigStore.save(config, to: environment.defaults)
-    }
-
     init(environment: AppEnvironment = .current()) {
         self.environment = environment
+        configSaver = ConfigAutosaver(defaults: environment.defaults)
         let staging = environment.isStaging
 
         let loaded = environment.loadInitialConfig()
@@ -208,19 +191,7 @@ final class AppState: ObservableObject {
         monitoring.refreshPowerlogData(includeBatteryBackfill: true)
         updateSamplingCadence()
 
-        let events: [(Notification.Name, ServicePolicy.Event)] = [
-            (NSWorkspace.screensDidSleepNotification, .screenOff),
-            (NSWorkspace.screensDidWakeNotification, .screenOn),
-            (NSWorkspace.willSleepNotification, .sleeping),
-            (NSWorkspace.didWakeNotification, .awake)
-        ]
-        for (name, event) in events {
-            workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
-                forName: name, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.handlePowerEvent(event) }
-            })
-        }
+        systemEvents.observePower { [weak self] in self?.handlePowerEvent($0) }
 
         // In staging preview mode, skip system-wide power assertions & MenuDrawer auto-reconcile
         // so it runs cleanly side-by-side with production /Applications/Facet.app!
@@ -229,16 +200,7 @@ final class AppState: ObservableObject {
             return
         }
 
-        // 許可の取り消しはポーリングしていないため、TCC の変更通知で確認し直す。反映は通知より少し遅れる。
-        workspaceObservers.append(
-            DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main
-            ) { [weak self] _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    MainActor.assumeIsolated { self?.refreshPermissionsAndEngines() }
-                }
-            }
-        )
+        systemEvents.observeAccessibilityChange { [weak self] in self?.refreshPermissionsAndEngines() }
 
         // Start AntiSleep protection only if configured; powerTimer runs on demand while active.
         if config.antiSleepOnLaunch {
@@ -247,22 +209,12 @@ final class AppState: ObservableObject {
 
         // Debounced reconcile on app launch/quit and display changes; skips expensive StatusWindows AX IPC
         // when no drawer icons are stored/saved and the Menu Bar settings pane is not open.
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            workspaceObservers.append(
-                NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.menuDrawer.scheduleReconcile(delayNanoseconds: 1_000_000_000)
-                    }
-                }
-            )
+        systemEvents.observeAppLaunchAndQuit { [weak self] in
+            self?.menuDrawer.scheduleReconcile(delayNanoseconds: 1_000_000_000)
         }
-        workspaceObservers.append(
-            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.menuDrawer.scheduleReconcile(delayNanoseconds: 300_000_000)
-                }
-            }
-        )
+        systemEvents.observeScreenChange { [weak self] in
+            self?.menuDrawer.scheduleReconcile(delayNanoseconds: 300_000_000)
+        }
 
         refreshConflicts()
         if menuDrawer.engine.hasStoredOrSavedItems {
@@ -284,7 +236,7 @@ final class AppState: ObservableObject {
             launcher.suspend()
             monitoring.flush()
             noteStore.flush()
-            flushConfig()
+            configSaver.flush()
         case .resume:
             refreshPermissionsAndEngines()
             launcher.resume()
@@ -310,13 +262,8 @@ final class AppState: ObservableObject {
         monitoring.stop()
         sound.stop()
         antiSleep.stopMonitoring()
-        flushConfig()
-        for obs in workspaceObservers {
-            NSWorkspace.shared.notificationCenter.removeObserver(obs)
-            NotificationCenter.default.removeObserver(obs)
-            DistributedNotificationCenter.default().removeObserver(obs)
-        }
-        workspaceObservers.removeAll()
+        configSaver.flush()
+        systemEvents.stop()
         forceTouchMonitor.stop()
         launcher.stop()
         noteStore.flush()
@@ -467,53 +414,6 @@ final class AppState: ObservableObject {
         menuDrawer.restoreAll()
     }
 
-    // MARK: - Key Bindings Helpers
-
-    func startKeyCapture(for ruleID: UUID) {
-        cancelKeyCapture()
-        capturingRuleID = ruleID
-        keyCapture.start { [weak self] code in
-            guard let self else { return }
-            if let idx = config.keyBindings.firstIndex(where: { $0.id == ruleID }) {
-                config.keyBindings[idx].keyCode = code
-                config.keyBindings[idx].keyLabel = AppConfig.keyName(for: code)
-            }
-            capturingRuleID = nil
-        }
-    }
-
-    func cancelKeyCapture() {
-        capturingRuleID = nil
-        keyCapture.cancel()
-    }
-
-    func pickApplication(for ruleID: UUID) {
-        let panel = NSOpenPanel()
-        panel.title = "起動するアプリケーションを選択"
-        panel.allowedContentTypes = [.application]
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url,
-           let idx = config.keyBindings.firstIndex(where: { $0.id == ruleID }) {
-            let toggleHide: Bool
-            if case .launchApp(_, let th) = config.keyBindings[idx].action { toggleHide = th } else { toggleHide = false }
-            config.keyBindings[idx].action = .launchApp(path: url.path, toggleHide: toggleHide)
-        }
-    }
-
-    @discardableResult
-    func addNewKeyRule() -> KeyBindingRule {
-        let newRule = KeyBindingRule(keyCode: 96, keyLabel: "F5", action: .toggleAppearance)
-        config.keyBindings.append(newRule)
-        return newRule
-    }
-
-    func removeKeyRule(_ id: UUID) {
-        config.keyBindings.removeAll { $0.id == id }
-    }
-
     // MARK: - Launcher & Clipboard
 
     func toggleLauncher(mode: LauncherSearchMode = .all) {
@@ -534,29 +434,5 @@ final class AppState: ObservableObject {
 
     func isClosableAuxiliaryWindow(_ window: NSWindow) -> Bool {
         notes.owns(window)
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        var failure: Error?
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            failure = error
-            NSLog("ログイン時起動の%@に失敗: %@", enabled ? "登録" : "解除", String(describing: error))
-        }
-        let status = SMAppService.mainApp.status
-        launchAtLogin = status == .enabled
-        launchAtLoginIssue = LaunchAtLoginIssue(enabling: enabled, status: status, error: failure)
-    }
-
-    /// システム設定側で許可・無効化された場合に表示を合わせる。
-    func refreshLaunchAtLogin() {
-        let status = SMAppService.mainApp.status
-        launchAtLogin = status == .enabled
-        if launchAtLoginIssue?.isResolved(by: status) == true { launchAtLoginIssue = nil }
     }
 }
