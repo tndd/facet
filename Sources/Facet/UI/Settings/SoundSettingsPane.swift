@@ -6,6 +6,8 @@ struct SoundSettingsPane: View {
     @ObservedObject var store: SoundStore
     @State private var namingPreset = false
     @State private var presetName = ""
+    /// この画面で触ったアプリ。初期状態を通過しても、操作中の行を消さない。
+    @State private var touched: [String: String] = [:]
 
     private var sound: SoundConfig { state.config.sound }
     private var supported: Bool { store.permission != .unavailable }
@@ -107,7 +109,10 @@ struct SoundSettingsPane: View {
     private var rows: [(id: String, name: String, path: String?, playing: Bool)] {
         var result = store.apps.map { (id: $0.id, name: $0.name, path: Optional($0.bundlePath), playing: $0.isPlaying) }
         let shown = Set(result.map(\.id))
-        result += sound.apps.filter { !shown.contains($0.id) }.map { (id: $0.id, name: $0.name, path: nil, playing: false) }
+        let names = touched.merging(sound.apps.map { ($0.id, $0.name) }) { _, saved in saved }
+        result += names.filter { !shown.contains($0.key) }
+            .sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
+            .map { (id: $0.key, name: $0.value, path: nil, playing: false) }
         return result
     }
 
@@ -132,6 +137,7 @@ struct SoundSettingsPane: View {
     private func appRow(id: String, name: String, path: String?, playing: Bool) -> some View {
         let setting = sound.setting(for: id) ?? AppSoundSetting(id: id, name: name)
         func update(_ change: (inout AppSoundSetting) -> Void) {
+            if touched[id] == nil { touched[id] = name }
             state.updateAppSound(id, name: name, change)
         }
         return VStack(spacing: 6) {
