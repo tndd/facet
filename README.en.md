@@ -68,10 +68,16 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
 - **Selective menu bar icon hiding**: Works without Screen Recording permission and supports notched Macs. Separates third-party and macOS system icons for individual hide/restore control
 
 ### 5. System Monitoring & Anti-Sleep
-- **Compact click popover**: CPU / GPU / Memory bars, remaining time & drain-slope summary, and 24-hour battery & screen-on charts
+- **Compact click popover**: CPU / GPU / Memory bars, sound controls, remaining time & drain-slope summary, and a 24-hour battery chart
 - **Detailed monitoring tabs**: Performance (memory pressure & per-app power rate) and Battery (history, drain rate & sleep diagnostics)
 - **Battery diagnostics** show estimated energy shares among processes while the display was off. Open Details and fetch the log to compare charge changes and dark wake reasons for battery sleep periods of at least 30 minutes over the last seven days.
 - **Anti-Sleep**: Prevents idle and clamshell sleep (while still allowing the display to sleep), backed by a watchdog helper that safely restores system settings on unexpected exit
+
+### 6. Sound (macOS 14.2+)
+- **Per-app volume (0–150%), mute and output device**, using Core Audio process taps (no virtual audio driver)
+- **10-band equalizer**, system-wide or per app, with built-in and custom presets
+- Requires the **System Audio Recording** permission, which macOS shows with a recording indicator. Audio is never stored or sent. Only audio that needs processing is tapped, and only while it is playing
+- Browsers are adjusted as a whole app, not per tab
 
 ---
 

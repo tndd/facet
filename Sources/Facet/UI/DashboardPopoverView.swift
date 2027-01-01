@@ -1,5 +1,6 @@
 import AppKit
 import MonitorCore
+import SwiftUI
 
 class FlippedNSView: NSView {
     override var isFlipped: Bool { true }
@@ -83,7 +84,7 @@ final class CardSurfaceView: FlippedNSView {
     }
 }
 
-/// Control Center–style tinted capsule pill button for the popover footer.
+/// Control Center–style tinted button for the popover footer.
 final class ControlCenterPillButton: FlippedNSView {
     var title: String = "" { didSet { needsDisplay = true } }
     var symbolName: String = "" { didSet { needsDisplay = true } }
@@ -137,8 +138,8 @@ final class ControlCenterPillButton: FlippedNSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let radius = bounds.height / 2
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        // 下のカードと角丸をそろえる。
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
 
         let bg: NSColor
         if isActive {
@@ -302,7 +303,7 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
         let rightAxisW: CGFloat = 28
         let plotW = bounds.width - padLeft - rightAxisW
 
-        // Align BOTH charts to the exact same 24h hour-aligned window so bars stack vertically!
+        // 24h window aligned to the hour.
         let end = ceil(now.timeIntervalSince1970 / 3600) * 3600
         let start = end - 86_400
 
@@ -405,8 +406,6 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             if bucket.charging {
                 NSColor.systemTeal.withAlphaComponent(0.11).setFill()
                 NSRect(x: x, y: batPlot.minY, width: width + 0.65, height: batPlot.height).fill()
-                NSColor.systemTeal.setFill()
-                NSRect(x: x, y: batPlot.maxY + 2, width: width + 0.65, height: 1.8).fill()
             }
         }
         if !available || filledBuckets.isEmpty {
@@ -417,62 +416,28 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             )
         }
 
-        // Subtle separator between Battery and Screen-On
-        let sepY = batPlot.maxY + 9
-        NSColor.separatorColor.withAlphaComponent(0.25).setFill()
-        NSRect(x: padLeft, y: sepY, width: bounds.width - padLeft * 2, height: 0.5).fill()
-
-        // --- BOTTOM: Screen-On Usage (Hourly Blue Bars, 0-60 min) ---
-        let totalMins = screenOnHours
-            .filter { $0.hourStart.timeIntervalSince1970 >= start && $0.hourStart.timeIntervalSince1970 < end }
-            .reduce(0.0) { $0 + $1.minutes }
-        let totalStr = "合計 \(TelemetryFormatting.duration(minutes: totalMins))"
-
-        facetDrawText(
-            "画面オンの使用状況",
-            NSRect(x: padLeft, y: sepY + 6, width: 130, height: 14),
-            size: 10, color: .secondaryLabelColor, weight: .medium
-        )
-        if totalMins >= 1 {
-            facetDrawText(
-                totalStr,
-                NSRect(x: padLeft + 110, y: sepY + 6, width: bounds.width - padLeft * 2 - 110, height: 14),
-                size: 9.5, color: .secondaryLabelColor, weight: .medium, align: .right, mono: true
-            )
-        }
-
-        let scrPlot = NSRect(x: padLeft, y: sepY + 23, width: plotW, height: 46)
-        drawGrid(in: scrPlot, hSteps: 2, vSteps: 8)
-        for (index, label) in ["60分", "30分", "0分"].enumerated() {
-            facetDrawText(
-                label,
-                NSRect(x: scrPlot.maxX + 3, y: scrPlot.minY + CGFloat(index) * scrPlot.height / 2 - 5, width: 24, height: 11),
-                size: 7.2, color: .tertiaryLabelColor, mono: true
-            )
-        }
-
-        let hourSlotW = scrPlot.width / 24.0
-        let barGap: CGFloat = 2.0
-        for bucket in screenOnHours {
-            let fraction = (bucket.hourStart.timeIntervalSince1970 - start) / 86_400
-            guard (0..<1).contains(fraction), bucket.minutes >= 0.5 else { continue }
-            let x = scrPlot.minX + scrPlot.width * CGFloat(fraction) + barGap * 0.5
-            let w = max(2.0, hourSlotW - barGap)
-            let h = max(2.0, scrPlot.height * CGFloat(min(1.0, bucket.minutes / 60.0)))
-            NSColor.systemBlue.setFill()
+        // 画面オンの時間。パフォーマンス画面と同じく、1時間ごとの枠を青の濃さで示す。
+        let slotW = batPlot.width / 24
+        for index in 0..<24 {
+            let hour = start + Double(index) * 3600
+            let minutes = screenOnHours.first { abs($0.hourStart.timeIntervalSince1970 - hour) < 1800 }?.minutes ?? 0
+            let color = minutes < 0.5
+                ? NSColor.labelColor.withAlphaComponent(0.08)
+                : NSColor.systemBlue.withAlphaComponent(0.18 + 0.82 * min(60, minutes) / 60)
+            color.setFill()
             NSBezierPath(
-                roundedRect: NSRect(x: x, y: scrPlot.maxY - h, width: w, height: h),
-                xRadius: 1.8, yRadius: 1.8
+                roundedRect: NSRect(x: batPlot.minX + CGFloat(index) * slotW + 0.75, y: batPlot.maxY + 3, width: slotW - 1.5, height: 4),
+                xRadius: 1.5, yRadius: 1.5
             ).fill()
         }
 
-        // Shared X-axis hour ticks at bottom (reuses cached formatter in TelemetryFormatting)
+        // X-axis hour ticks (reuses cached formatter in TelemetryFormatting)
         for i in 0...4 {
             let date = Date(timeIntervalSince1970: start + Double(i) * 21_600)
             let label = i == 4 ? "現在" : TelemetryFormatting.hourOnly(date)
             facetDrawText(
                 label,
-                NSRect(x: scrPlot.minX + CGFloat(i) * scrPlot.width / 4 - 11, y: scrPlot.maxY + 5, width: 22, height: 12),
+                NSRect(x: batPlot.minX + CGFloat(i) * batPlot.width / 4 - 11, y: batPlot.maxY + 9, width: 22, height: 12),
                 size: 8, color: .secondaryLabelColor, align: .center, mono: true
             )
         }
@@ -496,10 +461,87 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
     }
 }
 
+/// 高さを、すばやく動き出して行き過ぎずに止まるばねの動きで変える。
+/// 途中で行き先が変わっても、そのときの速さを引き継ぐ。
+@MainActor
+final class HeightMotion: NSObject {
+    /// 大きいほど速い。28 で半分まで約 0.06 秒、ほぼ止まるまで約 0.24 秒。
+    nonisolated static let stiffness: Double = 28
+
+    private weak var view: NSView?
+    private let onChange: (CGFloat) -> Void
+    private var link: CADisplayLink?
+    private var target: Double = 0
+    private var offset: Double = 0
+    private var velocity: Double = 0
+    private var startedAt: Double = 0
+
+    init(view: NSView, onChange: @escaping (CGFloat) -> Void) {
+        self.view = view
+        self.onChange = onChange
+    }
+
+    func move(from current: CGFloat, to next: CGFloat) {
+        if link != nil {
+            guard Double(next) != target else { return }
+            velocity = state(at: CACurrentMediaTime() - startedAt).velocity
+        } else {
+            guard next != current else { return }
+            velocity = 0
+        }
+        // 画面に出ていない間は更新の通知が来ないので、動かさずに合わせる。
+        guard let view, let window = view.window, window.isVisible, window.screen != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            finish(at: next)
+            return
+        }
+        target = Double(next)
+        offset = Double(current) - target
+        startedAt = CACurrentMediaTime()
+        guard link == nil else { return }
+        let link = view.displayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// 臨界減衰のばね。
+    private func state(at time: Double) -> (offset: Double, velocity: Double) {
+        let k = Self.stiffness, c = velocity + k * offset, decay = exp(-k * time)
+        return ((offset + c * time) * decay, (velocity - k * c * time) * decay)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard view?.window?.isVisible == true else { return finish(at: CGFloat(target)) }
+        // 次に画面へ出る時刻の位置を描く。
+        let now = state(at: max(0, link.targetTimestamp - startedAt))
+        if abs(now.offset) < 0.4 && abs(now.velocity) < 20 { return finish(at: CGFloat(target)) }
+        onChange(CGFloat(((target + now.offset) * 2).rounded() / 2))
+    }
+
+    private func finish(at height: CGFloat) {
+        link?.invalidate()
+        link = nil
+        onChange(height)
+    }
+}
+
 /// Control Center–styled compact click popover:
-/// Compact horizontal bars + unified Battery card (Remaining Time / Drain Slope + 24h Battery & Screen-On) + capsule footer toggles.
+/// Compact horizontal bars + sound card + Battery card (Remaining Time / Drain Slope + 24h Battery) with capsule toggles on top.
 final class DashboardPopoverView: FlippedNSView {
-    static let size = NSSize(width: 282, height: 409)
+    static let width: CGFloat = 282
+    private static let soundPadding: CGFloat = 9
+    private var soundHeight: CGFloat = 31
+    private var soundContentHeight: CGFloat = 400
+    private lazy var soundMotion = HeightMotion(view: self) { [weak self] in self?.applySoundHeight($0) }
+    /// 高さはサウンド欄の内容（アプリの数など）で変わる。
+    var size: NSSize {
+        NSSize(width: Self.width, height: 341 + soundHeight)
+    }
+    var onSizeChange: (() -> Void)?
+
+    private let soundSurface = CardSurfaceView()
+    /// 開閉で隠れる部分を切り取る枠。中身の大きさは変えない。
+    private let soundClip = FlippedNSView()
+    private var soundHost: NSView?
 
     private let effect = NSVisualEffectView()
     private let titleLabel = NSTextField(labelWithString: "Facet")
@@ -518,7 +560,8 @@ final class DashboardPopoverView: FlippedNSView {
     var onOpenDrawerSettings: (() -> Void)?
 
     init() {
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        super.init(frame: .zero)
+        setFrameSize(size)
         effect.material = .popover
         effect.blendingMode = .behindWindow
         effect.state = .active
@@ -543,6 +586,8 @@ final class DashboardPopoverView: FlippedNSView {
         metricsSurface.addSubview(metricsBars)
         addSubview(metricsSurface)
 
+        addSubview(soundSurface)
+
         chartSurface.isClickable = true
         chartSurface.onClick = { [weak self] in (self?.onOpenBattery ?? self?.onOpenPerformance)?() }
         chartSurface.addSubview(dualChart)
@@ -566,16 +611,21 @@ final class DashboardPopoverView: FlippedNSView {
         titleLabel.frame = NSRect(x: 13, y: 11, width: 140, height: 16)
         settingsButton.frame = NSRect(x: bounds.width - 32, y: 7, width: 24, height: 24)
 
-        metricsSurface.frame = NSRect(x: 10, y: 34, width: bounds.width - 20, height: 89)
-        metricsBars.frame = metricsSurface.bounds
-
-        chartSurface.frame = NSRect(x: 10, y: 131, width: bounds.width - 20, height: 230)
-        dualChart.frame = chartSurface.bounds
-
-        let pillY: CGFloat = 369
+        let pillY: CGFloat = 34
         let pillH: CGFloat = 30
         antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
         drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
+
+        soundSurface.frame = NSRect(x: 10, y: pillY + pillH + 8, width: bounds.width - 20, height: soundHeight)
+        soundClip.frame = soundSurface.bounds.insetBy(dx: 0, dy: Self.soundPadding)
+        let hostFrame = NSRect(x: 0, y: 0, width: soundSurface.bounds.width, height: soundContentHeight)
+        if let soundHost, soundHost.frame != hostFrame { soundHost.frame = hostFrame }
+
+        metricsSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8, width: bounds.width - 20, height: 89)
+        metricsBars.frame = metricsSurface.bounds
+
+        chartSurface.frame = NSRect(x: 10, y: metricsSurface.frame.maxY + 8, width: bounds.width - 20, height: 154)
+        dualChart.frame = chartSurface.bounds
     }
 
     func update(
@@ -685,6 +735,37 @@ final class DashboardPopoverView: FlippedNSView {
             rightBadge: rightBadge,
             rightTint: rightTint
         )
+    }
+
+    func installSoundCard(state: AppState) {
+        let card = SoundPopoverCard(state: state, store: state.soundStore) { [weak self] visible, full in
+            DispatchQueue.main.async { self?.setSoundHeight(visible: visible, full: full) }
+        }
+        let host = NSHostingView(rootView: card)
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: Self.width - 20, height: soundContentHeight)
+        soundClip.clipsToBounds = true
+        soundClip.addSubview(host)
+        soundSurface.addSubview(soundClip)
+        soundHost = host
+        needsLayout = true
+    }
+
+    private func setSoundHeight(visible: CGFloat, full: CGFloat) {
+        guard visible > 0 else { return }
+        if soundContentHeight != ceil(full) {
+            soundContentHeight = ceil(full)
+            needsLayout = true
+        }
+        soundMotion.move(from: soundHeight, to: ceil(visible) + Self.soundPadding * 2)
+    }
+
+    private func applySoundHeight(_ height: CGFloat) {
+        guard height != soundHeight else { return }
+        soundHeight = height
+        setFrameSize(size)
+        needsLayout = true
+        onSizeChange?()
     }
 
     func updateControls(antiSleepOn: Bool, storedIconCount: Int) {

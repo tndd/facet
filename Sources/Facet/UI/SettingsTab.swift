@@ -9,6 +9,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case menuBar = "メニューバー"
     case launcher = "ランチャー"
     case notes = "メモ"
+    case sound = "サウンド"
 
     var id: String { rawValue }
     var title: String { rawValue }
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .menuBar:     return "menubar.rectangle"
         case .launcher:    return "magnifyingglass"
         case .notes:       return "note.text"
+        case .sound:       return "speaker.wave.2.fill"
         }
     }
 
@@ -36,6 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .menuBar:     return (Color(red: 0.16, green: 0.72, blue: 0.70), Color(red: 0.08, green: 0.54, blue: 0.56))
         case .launcher:    return (Color(red: 0.26, green: 0.64, blue: 0.98), Color(red: 0.14, green: 0.42, blue: 0.90))
         case .notes:       return (Color(red: 0.98, green: 0.80, blue: 0.22), Color(red: 0.92, green: 0.62, blue: 0.10))
+        case .sound:       return (Color(red: 1.00, green: 0.38, blue: 0.52), Color(red: 0.86, green: 0.20, blue: 0.36))
         }
     }
 }

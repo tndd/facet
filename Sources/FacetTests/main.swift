@@ -4,11 +4,12 @@ let suites: [(String, () throws -> Void)] = [
     ("input", runInputAndConfigTests),
     ("power", runMonitorAndPowerTests),
     ("launcher", runLauncherAndNotesTests),
-    ("terminal", runTerminalTests)
+    ("terminal", runTerminalTests),
+    ("sound", runSoundTests)
 ]
 let selected = Set(CommandLine.arguments.dropFirst())
 guard selected.isSubset(of: suites.map(\.0)) else {
-    fputs("Usage: FacetTests [input power launcher terminal]\n", stderr)
+    fputs("Usage: FacetTests [input power launcher terminal sound]\n", stderr)
     exit(2)
 }
 do {
