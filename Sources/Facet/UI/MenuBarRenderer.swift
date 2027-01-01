@@ -142,9 +142,7 @@ enum MenuBarRenderer {
             let baseForeground: NSColor = isDarkMenuBar ? .white : .black
             let labelColor = baseForeground.withAlphaComponent(isDarkMenuBar ? 0.75 : 0.65)
             if antiSleepActive {
-                let tint = isDarkMenuBar ? NSColor.facetAntiSleepActive
-                    : NSColor(srgbRed: 0, green: 0.52, blue: 0.22, alpha: 1)
-                tint.withAlphaComponent(isDarkMenuBar ? 0.27 : 0.18).setFill()
+                NSColor.facetAntiSleepActive.withAlphaComponent(isDarkMenuBar ? 0.27 : 0.18).setFill()
                 NSBezierPath(roundedRect: NSRect(origin: .zero, size: metricsSize), xRadius: 6, yRadius: 6).fill()
             }
 
