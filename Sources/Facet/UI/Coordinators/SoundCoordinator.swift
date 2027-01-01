@@ -193,7 +193,8 @@ final class SoundCoordinator {
             if !outputs.isEmpty { lastOutputs[id] = outputs }
             states.append(AudioAppState(id: id, processIDs: group.map(\.objectID), isPlaying: recently,
                                         outputUIDs: lastOutputs[id] ?? []))
-            if let identity = group.first?.identity, let path = identity.bundlePath,
+            // 加工しないプロセスは、操作できるように見せない。
+            if !AudioAppIdentity.isSystemCue(id), let identity = group.first?.identity, let path = identity.bundlePath,
                recently || config.setting(for: id) != nil || pinnedApps.contains(id) {
                 rows.append(SoundAppRow(id: id, name: identity.name, bundlePath: path, isPlaying: recently))
             }
