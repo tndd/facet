@@ -74,8 +74,7 @@ struct LauncherRowView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: round(7 * scale), style: .continuous)
                     .fill(isSelected ? Color.white.opacity(0.22) : cmd.tint.opacity(0.18))
-                Image(systemName: cmd.symbol)
-                    .font(.system(size: round(14 * scale), weight: .semibold))
+                cmd.symbol.view(size: round(14 * scale), mugSize: round((compact ? 16 : 21) * scale))
                     .foregroundStyle(isSelected ? .white : cmd.tint)
             }
         } else {

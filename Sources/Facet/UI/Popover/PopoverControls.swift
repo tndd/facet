@@ -94,9 +94,9 @@ final class CardSurfaceView: FlippedNSView {
 /// Control Center–style tinted button for the popover footer.
 final class ControlCenterPillButton: FlippedNSView {
     var title: String = "" { didSet { needsDisplay = true } }
-    var symbolName: String = "" { didSet { needsDisplay = true } }
+    var symbol: ActionSymbol = .mug(filled: false) { didSet { needsDisplay = true } }
     var isActive: Bool = false { didSet { needsDisplay = true } }
-    private let activeTint = NSColor(srgbRed: 0.02, green: 0.40, blue: 0.86, alpha: 1)
+    private let activeTint = NSColor(srgbRed: 0.015, green: 0.48, blue: 0.245, alpha: 1)
     var onClick: (() -> Void)?
 
     private var isHovered = false { didSet { needsDisplay = true } }
@@ -147,12 +147,17 @@ final class ControlCenterPillButton: FlippedNSView {
     private var cachedSymbolImage: NSImage?
 
     private func resolvedSymbolImage(fg: NSColor, dark: Bool) -> NSImage? {
-        let key = "\(symbolName)|\(isActive)|\(dark)"
+        let key = "\(symbol)|\(isActive)|\(dark)"
         if key == cachedSymbolKey { return cachedSymbolImage }
-        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-            .withSymbolConfiguration(symbolConfig)
+        let img: NSImage?
+        switch symbol {
+        case .system(let name):
+            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
+            img = NSImage(systemSymbolName: name, accessibilityDescription: title)?.withSymbolConfiguration(config)
+        case .mug(let filled):
+            img = ActionSymbol.mugImage(filled: filled, color: fg)
+        }
         cachedSymbolKey = key
         cachedSymbolImage = img
         return img
@@ -187,14 +192,14 @@ final class ControlCenterPillButton: FlippedNSView {
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let titleAttr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
         let textSize = (title as NSString).size(withAttributes: titleAttr)
-        let iconW: CGFloat = img != nil ? 13 : 0
+        let iconW: CGFloat = img == nil ? 0 : (isToggle ? 19 : 13)
         let gap: CGFloat = img != nil ? 5 : 0
         let totalW = iconW + gap + textSize.width
         let startX = max(8, (bounds.width - totalW) / 2)
 
         if let img {
-            let iconRect = NSRect(x: startX, y: (bounds.height - 13) / 2, width: 13, height: 13)
-            img.draw(in: iconRect)
+            let iconRect = NSRect(x: startX, y: (bounds.height - iconW) / 2, width: iconW, height: iconW)
+            img.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
 
         let textRect = NSRect(
