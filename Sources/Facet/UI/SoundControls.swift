@@ -163,6 +163,34 @@ struct SoundAppIcon: View {
     }
 }
 
+/// 全体の音量バーの置き場所。0 は見出しの右、1 は見出しの下いっぱい。
+/// 見出しの文字に重ならないよう、先に下へ降ろしてから横に広げる。
+private struct MasterBarPlacement: ViewModifier, Animatable {
+    var progress: CGFloat
+    let fullWidth: CGFloat
+    /// 見出しの文字と数値を避ける、左右の空き。
+    static let leading: CGFloat = 60
+    static let trailing: CGFloat = 38
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    private func ease(_ value: CGFloat) -> CGFloat {
+        let t = max(0, min(1, value))
+        return t * t * (3 - 2 * t)
+    }
+
+    func body(content: Content) -> some View {
+        let drop = ease(progress / 0.55)
+        let spread = max(0, min(1, (progress - 0.45) / 0.55))
+        content
+            .frame(width: fullWidth - (Self.leading + Self.trailing) * (1 - spread))
+            .offset(x: Self.leading * (1 - spread), y: 1.5 + 11.5 * drop)
+    }
+}
+
 private enum SoundCardPart { case header, details, tiles }
 
 private struct SoundCardHeightKey: PreferenceKey {
@@ -181,9 +209,10 @@ struct SoundPopoverCard: View {
     @ObservedObject var store: SoundStore
     /// 見せる高さと、隠れている部分も含めた高さ。上下の余白は含まない。
     let onHeightChange: (_ visible: CGFloat, _ full: CGFloat) -> Void
-    /// 音量のバーからイコライザまでを開いているか。閉じると見出しの1行だけになる。
+    /// アプリの音量からイコライザまでを開いているか。閉じると見出しとバーが1行に収まる。
     @AppStorage("facet.sound.detailsExpanded") private var expanded = false
     @State private var choosingPreset = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var heights: [SoundCardPart: CGFloat] = [:]
 
     private static let rowHeight: CGFloat = 25
@@ -192,6 +221,7 @@ struct SoundPopoverCard: View {
     private static let iconWidth: CGFloat = 12
     /// 下の電池の要約と区切り線の位置をそろえる（カードの左端から 122pt）。
     private static let dividerX: CGFloat = 111
+    private static let contentWidth = DashboardPopoverView.width - 20 - 22
     private static let animation = Animation.easeOut(duration: 0.15)
 
     private var sound: SoundConfig { state.config.sound }
@@ -205,13 +235,16 @@ struct SoundPopoverCard: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 masterHeader
+                    .contentShape(Rectangle())
+                    .onTapGesture { expanded.toggle() }
                 if let message = store.errorMessage {
                     Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2).padding(.top, 3)
                 }
             }
             .modifier(Measured(part: .header))
             VStack(alignment: .leading, spacing: 0) {
-                masterBar
+                // 開いたときにバーが降りてくる場所。
+                if store.masterVolume != nil { Color.clear.frame(height: Self.rowHeight - Self.headerHeight) }
                 if processing {
                     apps
                     Rectangle().fill(Color(nsColor: .separatorColor.withAlphaComponent(0.26))).frame(height: 0.5)
@@ -236,6 +269,7 @@ struct SoundPopoverCard: View {
                     .accessibilityHidden(!showsTiles)
             }
         }
+        .overlay(alignment: .topLeading) { masterBar }
         .padding(.horizontal, 11)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -334,7 +368,11 @@ struct SoundPopoverCard: View {
     @ViewBuilder private var masterBar: some View {
         if let volume = store.masterVolume {
             VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
-                .padding(.bottom, Self.rowHeight - Self.headerHeight - 10)
+                .modifier(MasterBarPlacement(progress: expanded ? 1 : 0, fullWidth: Self.contentWidth))
+                // カードの高さと同じばねで動かす。
+                .animation(reduceMotion ? nil : .interpolatingSpring(
+                    mass: 1, stiffness: pow(HeightMotion.stiffness, 2), damping: 2 * HeightMotion.stiffness
+                ), value: expanded)
         }
     }
 

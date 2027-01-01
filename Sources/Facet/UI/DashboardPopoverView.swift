@@ -464,9 +464,9 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
 /// 高さを、すばやく動き出して行き過ぎずに止まるばねの動きで変える。
 /// 途中で行き先が変わっても、そのときの速さを引き継ぐ。
 @MainActor
-private final class HeightMotion: NSObject {
+final class HeightMotion: NSObject {
     /// 大きいほど速い。28 で半分まで約 0.06 秒、ほぼ止まるまで約 0.24 秒。
-    private static let stiffness: Double = 28
+    nonisolated static let stiffness: Double = 28
 
     private weak var view: NSView?
     private let onChange: (CGFloat) -> Void
