@@ -97,21 +97,45 @@ enum AudioHAL {
 }
 
 /// プロパティの変更通知。解放すると監視をやめる。
+///
+/// ブロック版の API は、Swift のクロージャが呼び出しごとに別のブロックへ変換されて解除が効かない
+/// （解除は成功を返すのに通知が届き続ける）ため、関数ポインタ版を使う。
+/// 通知は別スレッドから届くので、解除と行き違っても安全なよう、オブジェクトではなく番号を渡す。
+@MainActor
 final class AudioPropertyListener {
+    private static var handlers: [Int: @MainActor () -> Void] = [:]
+    private static var nextToken = 1
+
+    private nonisolated static let callback: AudioObjectPropertyListenerProc = { _, _, _, context in
+        let token = Int(bitPattern: context)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { AudioPropertyListener.handlers[token]?() }
+        }
+        return noErr
+    }
+
     private let object: AudioObjectID
-    private var property: AudioObjectPropertyAddress
-    private let block: AudioObjectPropertyListenerBlock
+    private let property: AudioObjectPropertyAddress
+    private let token: Int
 
     init(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
          scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
          onChange: @escaping @MainActor () -> Void) {
         self.object = object
-        self.property = AudioHAL.address(selector, scope: scope)
-        self.block = { _, _ in MainActor.assumeIsolated { onChange() } }
-        AudioObjectAddPropertyListenerBlock(object, &property, .main, block)
+        token = Self.nextToken
+        Self.nextToken += 1
+        Self.handlers[token] = onChange
+        var property = AudioHAL.address(selector, scope: scope)
+        self.property = property
+        AudioObjectAddPropertyListener(object, &property, Self.callback, UnsafeMutableRawPointer(bitPattern: token))
     }
 
     deinit {
-        AudioObjectRemovePropertyListenerBlock(object, &property, .main, block)
+        var property = property
+        AudioObjectRemovePropertyListener(object, &property, Self.callback, UnsafeMutableRawPointer(bitPattern: token))
+        let token = token
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { _ = AudioPropertyListener.handlers.removeValue(forKey: token) }
+        }
     }
 }
