@@ -152,7 +152,7 @@ final class ControlCenterPillButton: FlippedNSView {
         let img: NSImage?
         switch symbol {
         case .system(let name):
-            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [fg]))
             img = NSImage(systemSymbolName: name, accessibilityDescription: title)?.withSymbolConfiguration(config)
         case .mug(let filled):
@@ -192,13 +192,20 @@ final class ControlCenterPillButton: FlippedNSView {
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let titleAttr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
         let textSize = (title as NSString).size(withAttributes: titleAttr)
-        let iconW: CGFloat = img == nil ? 0 : (isToggle ? 19 : 13)
+        let iconW: CGFloat = img == nil ? 0 : 16
         let gap: CGFloat = img != nil ? 5 : 0
         let totalW = iconW + gap + textSize.width
         let startX = max(8, (bounds.width - totalW) / 2)
 
         if let img {
-            let iconRect = NSRect(x: startX, y: (bounds.height - iconW) / 2, width: iconW, height: iconW)
+            let scale = min(iconW / img.size.width, iconW / img.size.height)
+            let size = NSSize(width: img.size.width * scale, height: img.size.height * scale)
+            let iconRect = NSRect(
+                x: startX + (iconW - size.width) / 2,
+                y: (bounds.height - size.height) / 2,
+                width: size.width,
+                height: size.height
+            )
             img.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
 
