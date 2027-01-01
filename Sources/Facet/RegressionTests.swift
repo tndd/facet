@@ -15,7 +15,8 @@ func runRegressionTests() throws {
         ("notes", { try testNotes(root: $0); try testNoteConflict(root: $0) }),
         ("board", testNotesBoard),
         ("drawer", testDrawer),
-        ("telemetry", testTelemetry)
+        ("telemetry", testTelemetry),
+        ("antiSleepDisplay", { _ in testAntiSleepDisplay() })
     ]
     let selected = Set(CommandLine.arguments.dropFirst(2))
     guard selected.isSubset(of: suites.map(\.0)) else {
@@ -477,6 +478,29 @@ private func testDrawer(root: URL) {
         finished = true
     }
     spin { finished }
+}
+
+/// スリープ防止を切り替えても表示幅を変えず、余白まで半透明の緑で覆う。
+@MainActor
+private func testAntiSleepDisplay() {
+    for dark in [false, true] {
+        for active in [false, true] {
+            let image = MenuBarRenderer.expandedImage(snapshot: Snapshot(), antiSleepActive: active, isDarkMenuBar: dark)
+            precondition(image.size == MenuBarRenderer.metricsSize)
+            let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            let pixel = bitmap.colorAt(x: 2, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+            if active {
+                precondition(pixel.alphaComponent > 0 && pixel.alphaComponent < 0.5)
+                precondition(pixel.greenComponent > max(pixel.redComponent, pixel.blueComponent))
+            } else {
+                precondition(pixel.alphaComponent == 0)
+            }
+            let mug = ActionSymbol.mugImage(filled: active, color: .black)
+            let icon = NSBitmapImageRep(data: mug.tiffRepresentation!)!
+            let center = icon.colorAt(x: icon.pixelsWide / 2, y: icon.pixelsHigh / 2)!
+            precondition((center.alphaComponent > 0.5) == active)
+        }
+    }
 }
 
 /// 電力ログの集計が終わらなくても、計測は進む。

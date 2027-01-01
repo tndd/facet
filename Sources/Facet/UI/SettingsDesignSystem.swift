@@ -133,32 +133,31 @@ struct ActionIconBadge: View {
             ZStack {
                 RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
                     .fill(meta.tint.opacity(0.14))
-                Image(systemName: meta.symbol)
-                    .font(.system(size: size * 0.56, weight: .semibold))
+                meta.symbol.view(size: size * 0.56, mugSize: size * 0.7)
                     .foregroundStyle(meta.tint)
             }
             .frame(width: size, height: size)
         }
     }
 
-    private func symbolMeta(for action: CuratedAction) -> (symbol: String, tint: Color) {
+    private func symbolMeta(for action: CuratedAction) -> (symbol: ActionSymbol, tint: Color) {
         switch action {
-        case .launchApp:              return ("app.dashed", .blue)
-        case .toggleAppearance:       return ("circle.lefthalf.filled", .indigo)
-        case .keyboardBacklightDown:  return ("light.min", .orange)
-        case .keyboardBacklightUp:    return ("light.max", .orange)
-        case .startScreenSaver:       return ("sparkles.tv", .purple)
-        case .lockScreen:             return ("lock.fill", .red)
-        case .switchSpaceLeft:        return ("arrow.left.square", .teal)
-        case .switchSpaceRight:       return ("arrow.right.square", .teal)
-        case .displayBrightnessDown:  return ("sun.min", .yellow)
-        case .displayBrightnessUp:    return ("sun.max.fill", .yellow)
-        case .volumeDown:             return ("speaker.wave.1.fill", .pink)
-        case .volumeUp:               return ("speaker.wave.3.fill", .pink)
-        case .volumeMute:             return ("speaker.slash.fill", .secondary)
-        case .eisu:                   return ("character", .blue)
-        case .kana:                   return ("character.ja", .blue)
-        case .toggleAntiSleep:        return ("bolt.shield.fill", .green)
+        case .launchApp:              return (.system("app.dashed"), .blue)
+        case .toggleAppearance:       return (.system("circle.lefthalf.filled"), .indigo)
+        case .keyboardBacklightDown:  return (.system("light.min"), .orange)
+        case .keyboardBacklightUp:    return (.system("light.max"), .orange)
+        case .startScreenSaver:       return (.system("sparkles.tv"), .purple)
+        case .lockScreen:             return (.system("lock.fill"), .red)
+        case .switchSpaceLeft:        return (.system("arrow.left.square"), .teal)
+        case .switchSpaceRight:       return (.system("arrow.right.square"), .teal)
+        case .displayBrightnessDown:  return (.system("sun.min"), .yellow)
+        case .displayBrightnessUp:    return (.system("sun.max.fill"), .yellow)
+        case .volumeDown:             return (.system("speaker.wave.1.fill"), .pink)
+        case .volumeUp:               return (.system("speaker.wave.3.fill"), .pink)
+        case .volumeMute:             return (.system("speaker.slash.fill"), .secondary)
+        case .eisu:                   return (.system("character"), .blue)
+        case .kana:                   return (.system("character.ja"), .blue)
+        case .toggleAntiSleep:        return (.mug(filled: true), .green)
         }
     }
 }

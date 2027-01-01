@@ -78,8 +78,7 @@ struct OverviewSettingsPane: View {
                                     : Color.secondary.opacity(0.12)
                             )
                             .frame(width: 30, height: 30)
-                        Image(systemName: state.antiSleepState.isActive ? "bolt.shield.fill" : "moon.zzz.fill")
-                            .font(.system(size: 14, weight: .semibold))
+                        ActionSymbol.mug(filled: state.antiSleepState.isActive).view(size: 21)
                             .foregroundStyle(state.antiSleepState.isActive ? .green : .secondary)
                     }
 
@@ -115,11 +114,7 @@ struct OverviewSettingsPane: View {
             } header: {
                 Text("スリープ防止")
             } footer: {
-                Text(
-                    state.helperAvailable
-                        ? "オンの間はメニューバーのアイコンが緑色に変化し、画面を閉じた状態でもスリープを防止します。"
-                        : "オンの間はメニューバーのアイコンが緑色に変化し、無操作時のスリープを防止します。"
-                )
+                Text(antiSleepExplanation)
             }
 
             // Quick Controls (Daily Toggles)
@@ -293,6 +288,17 @@ struct OverviewSettingsPane: View {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint)
+        }
+    }
+
+    private var antiSleepExplanation: String {
+        let protection = state.helperAvailable
+            ? "オンの間は、無操作時や画面を閉じたときのスリープを防止します。"
+            : "オンの間は、無操作時のスリープを防止します。"
+        switch state.config.menuBarMode {
+        case .singleIcon: return protection + "メニューバーのアイコンが緑色になります。"
+        case .expanded: return protection + "メニューバーの CPU・GPU・RAM 表示の背景が薄い緑色になります。"
+        case .hidden: return protection
         }
     }
 

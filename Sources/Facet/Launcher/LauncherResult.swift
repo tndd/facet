@@ -6,7 +6,7 @@ struct LauncherCommand: Identifiable, Sendable {
     let id: String
     let title: String
     let subtitle: String
-    let symbol: String
+    let symbol: ActionSymbol
     let tint: Color
     let keywords: [String]
     let action: ActionKind

@@ -64,7 +64,7 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
 - **Three display modes** (remembers `⌘ + drag` position):
   - **Hidden**: Zero menu bar footprint; reopen settings anytime via a launcher
   - **Single Icon**: Framed icon with three meter bars (turns green when Anti-Sleep is active)
-  - **Expanded**: Compact CPU / GPU / RAM bars only
+  - **Expanded**: Compact CPU / GPU / RAM bars with a translucent green background when Anti-Sleep is active
 - **Selective menu bar icon hiding**: Works without Screen Recording permission and supports notched Macs. Separates third-party and macOS system icons for individual hide/restore control
 
 ### 5. System Monitoring & Anti-Sleep

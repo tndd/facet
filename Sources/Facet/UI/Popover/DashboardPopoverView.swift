@@ -76,7 +76,7 @@ final class DashboardPopoverView: FlippedNSView {
         antiSleepPill.onClick = { [weak self] in self?.onToggleAntiSleep?() }
         addSubview(antiSleepPill)
 
-        drawerPill.symbolName = "menubar.rectangle"
+        drawerPill.symbol = .system("menubar.rectangle")
         drawerPill.onClick = { [weak self] in self?.onOpenDrawerSettings?() }
         addSubview(drawerPill)
 
@@ -257,10 +257,10 @@ final class DashboardPopoverView: FlippedNSView {
     }
 
     func updateControls(antiSleepOn: Bool, storedIconCount: Int) {
-        let nextSymbol = antiSleepOn ? "bolt.shield.fill" : "moon.zzz.fill"
-        let nextTitle = antiSleepOn ? "スリープ防止 ON" : "スリープ防止"
+        let nextSymbol = ActionSymbol.mug(filled: antiSleepOn)
+        let nextTitle = antiSleepOn ? "スリープ防止中" : "スリープ防止"
         if antiSleepPill.isActive != antiSleepOn { antiSleepPill.isActive = antiSleepOn }
-        if antiSleepPill.symbolName != nextSymbol { antiSleepPill.symbolName = nextSymbol }
+        if antiSleepPill.symbol != nextSymbol { antiSleepPill.symbol = nextSymbol }
         if antiSleepPill.title != nextTitle { antiSleepPill.title = nextTitle }
 
         let nextDrawerTitle = storedIconCount > 0 ? "収納 (\(storedIconCount))" : "収納"
