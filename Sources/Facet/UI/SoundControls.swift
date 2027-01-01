@@ -46,6 +46,7 @@ struct EQCurve: Shape {
 struct VolumeSlider: View {
     let value: Double
     var maxValue: Double = 1
+    var muted = false
     let label: String
     let onChange: (Double) -> Void
 
@@ -58,7 +59,7 @@ struct VolumeSlider: View {
             let offset = travel * CGFloat(max(0, min(1, value / maxValue)))
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.14)).frame(height: Self.track)
-                Capsule().fill(value > 1 ? Color.orange : Color.accentColor)
+                Capsule().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
                     .frame(width: offset + Self.knob / 2 + Self.track / 2, height: Self.track)
                 Circle().fill(Color.white)
                     .frame(width: Self.knob, height: Self.knob)
@@ -210,16 +211,40 @@ struct SoundPopoverCard: View {
         .accessibilityLabel(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
     }
 
+    /// アイコンと名前のどちらを押しても消音を切り替えられる。
+    private func muteButton(_ name: String, muted: Bool, action: @escaping () -> Void,
+                            @ViewBuilder icon: () -> some View) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                icon()
+                    .opacity(muted ? 0.4 : 1)
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(muted ? Color.red.opacity(0.22) : .clear))
+                    .overlay {
+                        if muted {
+                            Capsule().fill(Color.red).frame(width: 2, height: 20).rotationEffect(.degrees(-45))
+                        }
+                    }
+                Text(name)
+                    .lineLimit(1)
+                    .foregroundStyle(muted ? Color.secondary : Color.primary)
+                    .frame(width: 71, alignment: .leading)
+            }
+            .frame(height: Self.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(muted ? "消音を解除" : "消音")
+        .accessibilityLabel("\(name)を\(muted ? "消音解除" : "消音")")
+    }
+
     private var masterRow: some View {
         HStack(spacing: 7) {
-            Button { state.sound.toggleMasterMute() } label: {
-                Image(systemName: store.masterMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 15)
+            muteButton("全体", muted: store.masterMuted, action: { state.sound.toggleMasterMute() }) {
+                Image(systemName: "speaker.wave.2.fill")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(store.masterMuted ? "全体の消音を解除" : "全体を消音")
-            Text("全体").frame(width: 76, alignment: .leading)
             if let volume = store.masterVolume {
-                VolumeSlider(value: volume, label: "全体の音量") { state.sound.setMasterVolume($0) }
+                VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
                 percent(store.masterMuted ? nil : volume)
             } else {
                 Text("この出力先は調整できません").foregroundStyle(.secondary)
@@ -251,14 +276,12 @@ struct SoundPopoverCard: View {
         let volume = setting?.volume ?? 1
         let muted = setting?.muted ?? false
         return HStack(spacing: 7) {
-            Button { state.updateAppSound(app.id, name: app.name) { $0.muted.toggle() } } label: {
-                SoundAppIcon(bundlePath: app.bundlePath).opacity(muted ? 0.35 : 1)
+            muteButton(app.name, muted: muted, action: {
+                state.updateAppSound(app.id, name: app.name) { $0.muted.toggle() }
+            }) {
+                SoundAppIcon(bundlePath: app.bundlePath)
             }
-            .buttonStyle(.plain)
-            .help(muted ? "消音を解除" : "消音")
-            .accessibilityLabel("\(app.name)を\(muted ? "消音解除" : "消音")")
-            Text(app.name).lineLimit(1).frame(width: 76, alignment: .leading)
-            VolumeSlider(value: volume, maxValue: AppSoundSetting.maxVolume, label: "\(app.name)の音量") { value in
+            VolumeSlider(value: volume, maxValue: AppSoundSetting.maxVolume, muted: muted, label: "\(app.name)の音量") { value in
                 state.updateAppSound(app.id, name: app.name) {
                     // 100% の近くは吸い付かせ、加工なしに戻しやすくする。
                     $0.volume = abs(value - 1) < 0.04 ? 1 : value

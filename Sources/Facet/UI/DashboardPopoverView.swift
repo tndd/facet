@@ -537,16 +537,16 @@ final class DashboardPopoverView: FlippedNSView {
         antiSleepPill.frame = NSRect(x: 10, y: pillY, width: 152, height: pillH)
         drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
 
-        metricsSurface.frame = NSRect(x: 10, y: pillY + pillH + 8, width: bounds.width - 20, height: 89)
-        metricsBars.frame = metricsSurface.bounds
-
-        soundSurface.frame = NSRect(x: 10, y: metricsSurface.frame.maxY + 8, width: bounds.width - 20, height: soundHeight)
+        soundSurface.frame = NSRect(x: 10, y: pillY + pillH + 8, width: bounds.width - 20, height: soundHeight)
         soundHost?.frame = soundSurface.bounds
 
         equalizerSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8, width: bounds.width - 20, height: equalizerHeight)
         equalizerHost?.frame = equalizerSurface.bounds
 
-        chartSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8 + equalizerSpace, width: bounds.width - 20, height: 150)
+        metricsSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8 + equalizerSpace, width: bounds.width - 20, height: 89)
+        metricsBars.frame = metricsSurface.bounds
+
+        chartSurface.frame = NSRect(x: 10, y: metricsSurface.frame.maxY + 8, width: bounds.width - 20, height: 150)
         dualChart.frame = chartSurface.bounds
     }
 
