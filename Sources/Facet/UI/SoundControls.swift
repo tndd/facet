@@ -62,7 +62,7 @@ struct EQMeter: View {
         .accessibilityHidden(true)
     }
 
-    private static func color(_ band: Int) -> Color {
+    static func color(_ band: Int) -> Color {
         Color(hue: (222 - Double(band) * 3.6) / 360, saturation: 0.68 - Double(band) * 0.02, brightness: 0.95)
     }
 }
@@ -126,9 +126,10 @@ struct EQPresetTiles: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
             ForEach(presets) { preset in
                 let selected = preset.id == selectedID
+                let tint = EQMeter.color(4)
                 Button { onSelect(preset) } label: {
                     VStack(spacing: 3) {
-                        EQMeter(gains: preset.gains, active: selected)
+                        EQMeter(gains: preset.gains, active: selected && preset.gains != Equalizer.flat)
                         Text(preset.name)
                             .font(.system(size: 9.5))
                             .lineLimit(1)
@@ -137,9 +138,9 @@ struct EQPresetTiles: View {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 5)
                     .background(RoundedRectangle(cornerRadius: 8)
-                        .fill(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06)))
+                        .fill(selected ? tint.opacity(0.18) : Color.primary.opacity(0.06)))
                     .overlay(RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: 1))
+                        .strokeBorder(selected ? tint : Color.primary.opacity(0.12), lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -191,62 +192,17 @@ private struct SoundCardHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// 押した場所の下にプリセットのメニューを開く、透明な重ね。
-private struct PresetMenuArea: NSViewRepresentable {
-    struct Item { let title: String; let checked: Bool; let action: () -> Void }
-    let label: String
-    let items: [Item]
-
-    func makeNSView(context: Context) -> AreaView { AreaView() }
-    func updateNSView(_ view: AreaView, context: Context) {
-        view.items = items
-        view.setAccessibilityLabel(label)
-    }
-
-    final class AreaView: FlippedNSView {
-        var items: [Item] = []
-
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            setAccessibilityElement(true)
-            setAccessibilityRole(.popUpButton)
-        }
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-        override func mouseDown(with event: NSEvent) { open() }
-        override func accessibilityPerformPress() -> Bool { open(); return true }
-
-        private func open() {
-            let menu = NSMenu()
-            for (index, item) in items.enumerated() {
-                let entry = NSMenuItem(title: item.title, action: #selector(pick(_:)), keyEquivalent: "")
-                entry.target = self
-                entry.tag = index
-                entry.state = item.checked ? .on : .off
-                menu.addItem(entry)
-                if index == 0 { menu.addItem(.separator()) }
-            }
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + 4), in: self)
-        }
-
-        @objc private func pick(_ sender: NSMenuItem) {
-            guard items.indices.contains(sender.tag) else { return }
-            items[sender.tag].action()
-        }
-    }
-}
-
 /// ポップオーバーのサウンド欄。行の寸法は下の CPU などのメーターに合わせる。
 struct SoundPopoverCard: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
     let onHeightChange: (CGFloat) -> Void
-    /// アプリごとの音量を開いているか。
+    /// 音量のバーからイコライザまでを開いているか。閉じると見出しの1行だけになる。
     @AppStorage("facet.sound.detailsExpanded") private var expanded = false
+    @State private var choosingPreset = false
 
     private static let rowHeight: CGFloat = 25
+    private static let headerHeight: CGFloat = 13
     private static let visibleRows = 5
     private static let iconWidth: CGFloat = 12
     private static let animation = Animation.easeInOut(duration: 0.22)
@@ -260,10 +216,14 @@ struct SoundPopoverCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            masterRow
+            masterHeader
             VStack(alignment: .leading, spacing: 0) {
+                masterBar
                 if processing {
                     apps
+                    Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.5)).frame(height: 0.5)
+                        .padding(.top, 3).padding(.bottom, 7)
+                    equalizer
                 } else if store.permission != .unavailable {
                     Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
                         state.setSoundEnabled(true)
@@ -274,20 +234,14 @@ struct SoundPopoverCard: View {
                 }
             }
             .modifier(Reveal(progress: expanded ? 1 : 0))
-            // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
-            .animation(Self.animation, value: expanded)
             if let message = store.errorMessage {
                 Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2).padding(.bottom, 4)
             }
-            if processing {
-                Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.5)).frame(height: 0.5)
-                    .padding(.top, 3).padding(.bottom, 7)
-                equalizer.padding(.bottom, 4)
-            }
         }
         .padding(.horizontal, 11)
-        .padding(.top, 9)
-        .padding(.bottom, 5)
+        .padding(.vertical, 9)
+        // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
+        .animation(Self.animation, value: expanded)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { proxy in
             Color.clear.preference(key: SoundCardHeightKey.self, value: proxy.size.height)
@@ -296,54 +250,49 @@ struct SoundPopoverCard: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    /// 見出しと数値の下にバーを置く、メーターと同じ形の1行。
-    private func meterRow(
+    /// メーターと同じ形の見出し。左にアイコンと名前、右端に数値を置く。
+    private func meterHeader(
         muteLabel: String, muted: Bool, value: String,
         onMute: @escaping () -> Void,
         @ViewBuilder icon: () -> some View,
-        @ViewBuilder title: () -> some View,
-        @ViewBuilder bar: () -> some View
+        @ViewBuilder title: () -> some View
     ) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 5) {
-                // 消音はアイコンとその周囲だけで切り替える。
-                Button(action: onMute) {
-                    icon()
-                        .opacity(muted ? 0.4 : 1)
-                        .frame(width: Self.iconWidth, height: 13)
-                        .overlay {
-                            if muted {
-                                Capsule().fill(Color.red).frame(width: 1.5, height: 14).rotationEffect(.degrees(-45))
-                            }
+        HStack(spacing: 5) {
+            // 消音はアイコンとその周囲だけで切り替える。
+            Button(action: onMute) {
+                icon()
+                    .opacity(muted ? 0.4 : 1)
+                    .frame(width: Self.iconWidth, height: 13)
+                    .overlay {
+                        if muted {
+                            Capsule().fill(Color.red).frame(width: 1.5, height: 14).rotationEffect(.degrees(-45))
                         }
-                        .contentShape(Rectangle().inset(by: -4))
-                }
-                .buttonStyle(.plain)
-                .help(muted ? "消音を解除" : "消音")
-                .accessibilityLabel("\(muteLabel)を\(muted ? "消音解除" : "消音")")
-                title()
-                Spacer(minLength: 0)
-                Text(value)
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
+                    }
+                    .contentShape(Rectangle().inset(by: -4))
             }
-            .font(.system(size: 10.5, weight: .medium))
-            .lineLimit(1)
-            .foregroundStyle(muted ? Color.secondary : Color.primary)
-            .frame(height: 13)
-            bar()
+            .buttonStyle(.plain)
+            .help(muted ? "消音を解除" : "消音")
+            .accessibilityLabel("\(muteLabel)を\(muted ? "消音解除" : "消音")")
+            title()
+            Spacer(minLength: 0)
+            Text(value)
+                .fontWeight(.semibold)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .fixedSize()
         }
-        .frame(height: Self.rowHeight, alignment: .top)
+        .font(.system(size: 10.5, weight: .medium))
+        .lineLimit(1)
+        .foregroundStyle(muted ? Color.secondary : Color.primary)
+        .frame(height: Self.headerHeight)
     }
 
     private func percent(_ value: Double, muted: Bool) -> String {
         muted ? "消音" : "\(Int((value * 100).rounded()))%"
     }
 
-    private var masterRow: some View {
-        meterRow(
+    private var masterHeader: some View {
+        meterHeader(
             muteLabel: "全体", muted: store.masterMuted,
             value: store.masterVolume.map { percent($0, muted: store.masterMuted) } ?? "調整不可",
             onMute: { state.sound.toggleMasterMute() }
@@ -362,12 +311,15 @@ struct SoundPopoverCard: View {
                 .contentShape(Rectangle().inset(by: -4))
             }
             .buttonStyle(.plain)
-            .help(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
-            .accessibilityLabel(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
-        } bar: {
-            if let volume = store.masterVolume {
-                VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
-            }
+            .help(expanded ? "サウンドを閉じる" : "サウンドを開く")
+            .accessibilityLabel(expanded ? "サウンドを閉じる" : "サウンドを開く")
+        }
+    }
+
+    @ViewBuilder private var masterBar: some View {
+        if let volume = store.masterVolume {
+            VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
+                .padding(.bottom, Self.rowHeight - Self.headerHeight - 10)
         }
     }
 
@@ -389,14 +341,15 @@ struct SoundPopoverCard: View {
         let setting = sound.setting(for: app.id)
         let volume = setting?.volume ?? 1
         let muted = setting?.muted ?? false
-        return meterRow(
-            muteLabel: app.name, muted: muted, value: percent(volume, muted: muted),
-            onMute: { state.updateAppSound(app.id, name: app.name) { $0.muted.toggle() } }
-        ) {
-            SoundAppIcon(bundlePath: app.bundlePath, size: Self.iconWidth)
-        } title: {
-            Text(app.name)
-        } bar: {
+        return VStack(spacing: 0) {
+            meterHeader(
+                muteLabel: app.name, muted: muted, value: percent(volume, muted: muted),
+                onMute: { state.updateAppSound(app.id, name: app.name) { $0.muted.toggle() } }
+            ) {
+                SoundAppIcon(bundlePath: app.bundlePath, size: Self.iconWidth)
+            } title: {
+                Text(app.name)
+            }
             VolumeSlider(value: volume, maxValue: AppSoundSetting.maxVolume, muted: muted, label: "\(app.name)の音量") { value in
                 state.updateAppSound(app.id, name: app.name) {
                     // 100% の近くは吸い付かせ、加工なしに戻しやすくする。
@@ -405,6 +358,7 @@ struct SoundPopoverCard: View {
                 }
             }
         }
+        .frame(height: Self.rowHeight, alignment: .top)
     }
 
     /// 有効でも全帯域が 0 dB なら音は変わらないので、オフとして見せる。
@@ -414,40 +368,56 @@ struct SoundPopoverCard: View {
         equalizing ? (sound.matchingPreset?.name ?? "カスタム") : "オフ"
     }
 
-    /// 左に見出しと現在のモード、右に LED。文字の大きさは下の電池の要約に合わせる。選択肢は押したときだけ出す。
+    private static let offID = "off"
+
+    /// 左に見出しと現在のモード、右に LED。押すと下にタイルを開き、選ぶと閉じる。
+    /// 文字の大きさは下の電池の要約に合わせる。オフは平坦な灰色の LED で示す。
     private var equalizer: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("イコライザ")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 4) {
-                    Text(modeName)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(equalizing ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(.tertiary)
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(Self.animation) { choosingPreset.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("イコライザ")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Text(modeName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(equalizing ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(choosingPreset ? 180 : 0))
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing, width: 104, height: 24)
+                }
+                .frame(height: 29)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("イコライザ \(modeName)")
+            .accessibilityHint(choosingPreset ? "選択肢を閉じる" : "選択肢を開く")
+            EQPresetTiles(
+                presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
+                selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
+                columns: 3
+            ) { preset in
+                withAnimation(Self.animation) {
+                    if preset.id == Self.offID {
+                        state.config.sound.eqEnabled = false
+                    } else {
+                        state.selectPreset(preset)
+                    }
+                    choosingPreset = false
                 }
             }
-            Spacer(minLength: 0)
-            if equalizing {
-                EQMeter(gains: sound.gains, active: true, width: 104, height: 24)
-            }
+            .padding(.top, 8)
+            .modifier(Reveal(progress: choosingPreset ? 1 : 0))
         }
-        .frame(height: 29)
-        .accessibilityHidden(true)
-        .overlay {
-            PresetMenuArea(label: "イコライザ \(modeName)", items: menuItems)
-        }
-    }
-
-    private var menuItems: [PresetMenuArea.Item] {
-        let selected = equalizing ? sound.matchingPreset?.id : nil
-        return [.init(title: "オフ", checked: !equalizing) { state.config.sound.eqEnabled = false }]
-            + sound.presets.map { preset in
-                .init(title: preset.name, checked: preset.id == selected) { state.selectPreset(preset) }
-            }
     }
 }
