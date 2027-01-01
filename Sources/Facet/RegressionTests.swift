@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import FacetCore
+import MonitorCore
 import ServiceManagement
 
 /// 本番の設定・履歴を使わず、アプリ層の非同期処理を実際のファイルで検証する。
@@ -13,7 +14,8 @@ func runRegressionTests() throws {
         ("launcher", testLauncher),
         ("notes", testNotes),
         ("board", testNotesBoard),
-        ("drawer", testDrawer)
+        ("drawer", testDrawer),
+        ("telemetry", testTelemetry)
     ]
     let selected = Set(CommandLine.arguments.dropFirst(2))
     guard selected.isSubset(of: suites.map(\.0)) else {
@@ -447,6 +449,28 @@ private func testDrawer(root: URL) {
         finished = true
     }
     spin { finished }
+}
+
+/// 電力ログの集計が終わらなくても、計測は進む。
+@MainActor
+private func testTelemetry(root: URL) throws {
+    let release = DispatchSemaphore(value: 0)
+    let coordinator = TelemetryCoordinator(
+        batteryHistoryURL: root.appendingPathComponent("battery.json"),
+        readPowerlog: { _, hours, _ in
+            release.wait()
+            return .init(battery: nil, energy: .init(items: [], totalJoules: 0, windowHours: hours),
+                         idleReport: .init(windowHours: 7))
+        }
+    )
+    coordinator.refreshPowerlogData(includeBatteryBackfill: true)
+    let requested = Date()
+    coordinator.sampleOnce()
+    spin { coordinator.telemetry.snapshot.date >= requested }
+    precondition(coordinator.analytics.idleDrainReport.windowHours != 7, "集計はまだ終わっていない")
+    release.signal()
+    spin { coordinator.analytics.idleDrainReport.windowHours == 7 }
+    coordinator.stop()
 }
 
 @MainActor
