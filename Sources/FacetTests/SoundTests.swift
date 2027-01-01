@@ -36,6 +36,10 @@ func runSoundTests() throws {
     let idleSpeech = AudioAppState(id: speech.id, processIDs: [40], isPlaying: false)
     check(plan([chat, idleSpeech]).last?.target == plan([chat, speech]).last?.target, "鳴る前後で全体タップを作り直さない")
 
+    let dictation = AudioAppState(id: "com.apple.inputmethod.ironwood", processIDs: [41], isPlaying: true)
+    check(plan([dictation]).isEmpty, "音声入力本体の音だけなら全体タップを作らない")
+    check(plan([chat, dictation]).last?.target == .allExcept([41, 99]), "音声入力本体は全体タップから外す")
+
     config.update(app: "music", name: "Music") { $0.presetID = "voice"; $0.muted = true }
     check(plan([music]).first?.parameters == TapParameters(volume: 0, gains: Equalizer.builtInPresets[2].gains), "ミュートと個別プリセット")
     config.update(app: "music", name: "Music") { $0 = AppSoundSetting(id: "music", name: "Music", outputDeviceUID: "gone") }

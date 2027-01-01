@@ -245,7 +245,8 @@ public enum AudioAppIdentity {
     /// 音声入力の開始・終了音のように、短い合図だけを鳴らす macOS のプロセス。
     /// 再生が始まってからタップを作ると音が消え、音声入力の開始も不安定になるため加工しない。
     public static func isSystemCue(_ id: String) -> Bool {
-        id.hasPrefix("/System/") && id.hasSuffix("/corespeechd")
+        // 音声入力の本体も、開始時に自分で音を出すことがある。
+        id == "com.apple.inputmethod.ironwood" || (id.hasPrefix("/System/") && id.hasSuffix("/corespeechd"))
     }
 }
 
