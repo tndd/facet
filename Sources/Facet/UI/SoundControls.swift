@@ -66,7 +66,7 @@ struct EQMeter: View {
     }
 }
 
-/// 細いバーと、バーの高さに収まる縦長のつまみの音量スライダー。100% を超えた分は色を変える。
+/// 細いバーと丸いつまみの音量スライダー。100% を超えた分は色を変える。
 struct VolumeSlider: View {
     let value: Double
     var maxValue: Double = 1
@@ -74,35 +74,30 @@ struct VolumeSlider: View {
     let label: String
     let onChange: (Double) -> Void
 
-    private static let knob: CGFloat = 9
-    private static let track: CGFloat = 18
-    /// 丸い端からつまみがはみ出さないための余白。
-    private static let inset: CGFloat = 2
+    private static let knob: CGFloat = 16
+    private static let track: CGFloat = 6
 
     var body: some View {
         GeometryReader { proxy in
-            let travel = max(1, proxy.size.width - Self.knob - Self.inset * 2)
-            let offset = Self.inset + travel * CGFloat(max(0, min(1, value / maxValue)))
+            let travel = max(1, proxy.size.width - Self.knob)
+            let offset = travel * CGFloat(max(0, min(1, value / maxValue)))
             ZStack(alignment: .leading) {
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.primary.opacity(0.14))
-                    Rectangle().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
-                        .frame(width: offset + Self.knob / 2)
-                }
-                .clipShape(Capsule())
-                Capsule().fill(Color.white)
-                    .frame(width: Self.knob)
-                    .shadow(color: .black.opacity(0.35), radius: 1)
+                Capsule().fill(Color.primary.opacity(0.14)).frame(height: Self.track)
+                Capsule().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
+                    .frame(width: offset + Self.knob / 2, height: Self.track)
+                Circle().fill(Color.white)
+                    .frame(width: Self.knob, height: Self.knob)
+                    .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
                     .offset(x: offset)
             }
-            .frame(height: Self.track)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                let ratio = Double((drag.location.x - Self.inset - Self.knob / 2) / travel)
+                let ratio = Double((drag.location.x - Self.knob / 2) / travel)
                 onChange(max(0, min(1, ratio)) * maxValue)
             })
         }
-        .frame(height: Self.track)
+        .frame(height: 18)
         .accessibilityElement()
         .accessibilityLabel(label)
         .accessibilityValue("\(Int((value * 100).rounded()))%")
@@ -199,13 +194,13 @@ struct SoundPopoverCard: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
     let onHeightChange: (CGFloat) -> Void
-    /// アプリごとの音量を開いているか。
+    /// 全体とアプリの音量バーを開いているか。
     @AppStorage("facet.sound.detailsExpanded") private var expanded = false
     @State private var choosingPreset = false
 
     private static let rowHeight: CGFloat = 24
     private static let visibleRows = 4
-    private static let appRowHeight = rowHeight + 22
+    private static let appRowHeight = rowHeight + 20
     private static let chevronWidth: CGFloat = 14
 
     private var sound: SoundConfig { state.config.sound }
@@ -238,32 +233,33 @@ struct SoundPopoverCard: View {
     }
 
     @ViewBuilder private var volumeContent: some View {
-        if processing {
-            // 閉じているときに隙間が残らないよう、間隔は中身の側に持たせる。
-            VStack(alignment: .leading, spacing: 0) {
-                masterRow
-                VStack(alignment: .leading, spacing: 0) { apps }
-                    .padding(.top, 4)
-                    .modifier(Reveal(progress: expanded ? 1 : 0))
-                    // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
-                    .animation(Self.animation, value: expanded)
-            }
-        } else {
+        // 閉じているときは見出しの1行だけ。隙間が残らないよう、間隔は中身の側に持たせる。
+        VStack(alignment: .leading, spacing: 0) {
             masterRow
-        }
-        if !processing, store.permission != .unavailable {
-            Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
-                state.setSoundEnabled(true)
+            VStack(alignment: .leading, spacing: 0) {
+                masterSlider
+                if processing {
+                    apps.padding(.top, 4)
+                } else if store.permission != .unavailable {
+                    Button(store.permission == .denied ? "録音の許可を設定で確認" : "アプリ別の音量とEQを使う") {
+                        state.setSoundEnabled(true)
+                    }
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4)
+                }
             }
-            .controlSize(.small)
-            .frame(maxWidth: .infinity)
+            .padding(.top, 2)
+            .modifier(Reveal(progress: expanded ? 1 : 0))
+            // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
+            .animation(Self.animation, value: expanded)
         }
         if let message = store.errorMessage {
             Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
         }
     }
 
-    /// アプリごとの音量の開閉。全体音量の行の右端に置く。
+    /// 音量バーの開閉。全体音量の行の右端に置く。
     private var expandButton: some View {
         Button { expanded.toggle() } label: {
             Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -273,8 +269,8 @@ struct SoundPopoverCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
-        .accessibilityLabel(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
+        .help(expanded ? "音量を閉じる" : "音量を開く")
+        .accessibilityLabel(expanded ? "音量を閉じる" : "音量を開く")
     }
 
     /// 消音はアイコンとその周囲を押して切り替える。名前は押しても反応しない。
@@ -306,21 +302,25 @@ struct SoundPopoverCard: View {
     }
 
     private var masterRow: some View {
-        VStack(spacing: 2) {
-            HStack(spacing: 5) {
-                muteButton("全体", muted: store.masterMuted, action: { state.sound.toggleMasterMute() }) {
-                    Image(systemName: "speaker.wave.2.fill")
-                }
-                if let volume = store.masterVolume { percent(store.masterMuted ? nil : volume) }
-                if processing { expandButton }
+        HStack(spacing: 5) {
+            muteButton("全体", muted: store.masterMuted, action: { state.sound.toggleMasterMute() }) {
+                Image(systemName: "speaker.wave.2.fill")
             }
-            if let volume = store.masterVolume {
-                VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
-            } else {
-                Text("この出力先は調整できません").foregroundStyle(.secondary)
+            if store.masterVolume != nil {
+                percent(store.masterMuted ? nil : store.masterVolume)
             }
+            expandButton
         }
         .font(.system(size: 11))
+    }
+
+    @ViewBuilder private var masterSlider: some View {
+        if let volume = store.masterVolume {
+            VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
+        } else {
+            Text("この出力先は調整できません")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var apps: some View {
