@@ -22,7 +22,7 @@ public enum Equalizer {
     public static let flat = [Double](repeating: 0, count: bandCount)
 
     public static let builtInPresets: [EQPreset] = [
-        EQPreset(id: "flat", name: "フラット", gains: flat),
+        EQPreset(id: "punch", name: "メリハリ", gains: [5, 4, 2, 0, -2, -2, 0, 2, 4, 5]),
         EQPreset(id: "bass", name: "低音強調", gains: [5, 6, 4, 2, 0, 0, 0, 0, 0, 0]),
         EQPreset(id: "voice", name: "声を聞きやすく", gains: [-4, -3, -2, 0, 2, 4, 4, 2, 0, -1]),
         EQPreset(id: "treble", name: "高音強調", gains: [0, 0, 0, 0, 0, 1, 2, 4, 5, 5])

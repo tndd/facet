@@ -230,11 +230,11 @@ struct SoundPopoverCard: View {
         .accessibilityLabel(expanded ? "アプリごとの音量を閉じる" : "アプリごとの音量を開く")
     }
 
-    /// アイコンと名前のどちらを押しても消音を切り替えられる。
+    /// 消音はアイコンとその周囲を押して切り替える。名前は押しても反応しない。
     private func muteButton(_ name: String, muted: Bool, action: @escaping () -> Void,
                             @ViewBuilder icon: () -> some View) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
+        HStack(spacing: 2) {
+            Button(action: action) {
                 icon()
                     .opacity(muted ? 0.4 : 1)
                     .frame(width: 22, height: 22)
@@ -244,17 +244,17 @@ struct SoundPopoverCard: View {
                             Capsule().fill(Color.red).frame(width: 2, height: 20).rotationEffect(.degrees(-45))
                         }
                     }
-                Text(name)
-                    .lineLimit(1)
-                    .foregroundStyle(muted ? Color.secondary : Color.primary)
-                    .frame(width: 71, alignment: .leading)
+                    .frame(width: 28, height: Self.rowHeight)
+                    .contentShape(Rectangle())
             }
-            .frame(height: Self.rowHeight)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help(muted ? "消音を解除" : "消音")
+            .accessibilityLabel("\(name)を\(muted ? "消音解除" : "消音")")
+            Text(name)
+                .lineLimit(1)
+                .foregroundStyle(muted ? Color.secondary : Color.primary)
+                .frame(width: 68, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .help(muted ? "消音を解除" : "消音")
-        .accessibilityLabel("\(name)を\(muted ? "消音解除" : "消音")")
     }
 
     private var masterRow: some View {
@@ -325,15 +325,18 @@ struct SoundPopoverCard: View {
 
     private static let offID = "off"
 
+    /// 有効でも全帯域が 0 dB なら音は変わらないので、オフとして見せる。
+    private var equalizing: Bool { sound.eqEnabled && sound.gains != Equalizer.flat }
+
     private var modeName: String {
-        sound.eqEnabled ? (sound.matchingPreset?.name ?? "カスタム") : "オフ"
+        equalizing ? (sound.matchingPreset?.name ?? "カスタム") : "オフ"
     }
 
     /// 普段は現在のモードの1行。押すと有効にしてタイルを開き、選ぶと1行に戻る。
     private var equalizer: some View {
         VStack(spacing: 5) {
             Button {
-                if !choosingPreset { state.config.sound.eqEnabled = true }
+                if !choosingPreset && sound.gains != Equalizer.flat { state.config.sound.eqEnabled = true }
                 choosingPreset.toggle()
             } label: {
                 HStack(spacing: 5) {
@@ -341,10 +344,10 @@ struct SoundPopoverCard: View {
                     Text("イコライザ").fixedSize()
                     Spacer(minLength: 0)
                     // モード名が切れないよう、見出しの目盛りはタイルより小さくする。
-                    EQMeter(gains: sound.eqEnabled ? sound.gains : Equalizer.flat, active: sound.eqEnabled,
+                    EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing,
                             size: CGSize(width: 48, height: 14))
                     Text(modeName)
-                        .foregroundStyle(sound.eqEnabled ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(equalizing ? Color.accentColor : Color.secondary)
                     Image(systemName: choosingPreset ? "chevron.up" : "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.secondary)
@@ -359,7 +362,7 @@ struct SoundPopoverCard: View {
             if choosingPreset {
                 EQPresetTiles(
                     presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
-                    selectedID: sound.eqEnabled ? sound.matchingPreset?.id : Self.offID,
+                    selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
                     columns: 3
                 ) { preset in
                     if preset.id == Self.offID {

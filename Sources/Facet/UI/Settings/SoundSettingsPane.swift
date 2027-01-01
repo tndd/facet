@@ -71,7 +71,7 @@ struct SoundSettingsPane: View {
                     presetName = ""
                     namingPreset = true
                 }
-                .disabled(sound.matchingPreset != nil)
+                .disabled(sound.matchingPreset != nil || sound.gains == Equalizer.flat)
                 Spacer()
                 if let preset = sound.matchingPreset, sound.customPresets.contains(preset) {
                     Button("このプリセットを削除", role: .destructive) {
