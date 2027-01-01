@@ -1,0 +1,32 @@
+name: CI 再試行
+
+# macOS ランナーを確保できずに終わった CI だけを、やり直す。
+# ビルドやテストの失敗はそのまま残す。
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    steps:
+      - name: ランナー未割り当てなら再実行
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          # 一度もランナーに載らなかったジョブは runner_id が 0 で、手順の記録もない。
+          unacquired=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | length > 0 and all(.[]; (.runner_id // 0) == 0 and (.steps | length) == 0)')
+          if [[ "$unacquired" == "true" ]]; then
+            gh run rerun "$RUN_ID" --failed
+          else
+            echo "ランナーの割り当て以外の失敗なので、再実行しない。"
+          fi
