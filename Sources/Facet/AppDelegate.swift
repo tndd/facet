@@ -225,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         dashboardView.update(
             snapshot: state.telemetry.snapshot,
             filledBuckets: state.telemetry.filledBatteryBuckets,
+            screenOnHours: state.telemetry.screenOnHours,
             slopeStats: state.analytics.batterySlopeStats
         )
         dashboardView.updateControls(

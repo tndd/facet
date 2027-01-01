@@ -278,6 +278,9 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
     var filledBuckets: [BatteryBucket] = [] {
         didSet { if filledBuckets != oldValue { needsDisplay = true } }
     }
+    var screenOnHours: [ScreenOnHourBucket] = [] {
+        didSet { if screenOnHours != oldValue { needsDisplay = true } }
+    }
     var quickSummary: QuickSummary? {
         didSet { if quickSummary != oldValue { needsDisplay = true } }
     }
@@ -403,8 +406,6 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             if bucket.charging {
                 NSColor.systemTeal.withAlphaComponent(0.11).setFill()
                 NSRect(x: x, y: batPlot.minY, width: width + 0.65, height: batPlot.height).fill()
-                NSColor.systemTeal.setFill()
-                NSRect(x: x, y: batPlot.maxY + 2, width: width + 0.65, height: 1.8).fill()
             }
         }
         if !available || filledBuckets.isEmpty {
@@ -415,13 +416,28 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
             )
         }
 
+        // 画面オンの時間。パフォーマンス画面と同じく、1時間ごとの枠を青の濃さで示す。
+        let slotW = batPlot.width / 24
+        for index in 0..<24 {
+            let hour = start + Double(index) * 3600
+            let minutes = screenOnHours.first { abs($0.hourStart.timeIntervalSince1970 - hour) < 1800 }?.minutes ?? 0
+            let color = minutes < 0.5
+                ? NSColor.labelColor.withAlphaComponent(0.08)
+                : NSColor.systemBlue.withAlphaComponent(0.18 + 0.82 * min(60, minutes) / 60)
+            color.setFill()
+            NSBezierPath(
+                roundedRect: NSRect(x: batPlot.minX + CGFloat(index) * slotW + 0.75, y: batPlot.maxY + 3, width: slotW - 1.5, height: 4),
+                xRadius: 1.5, yRadius: 1.5
+            ).fill()
+        }
+
         // X-axis hour ticks (reuses cached formatter in TelemetryFormatting)
         for i in 0...4 {
             let date = Date(timeIntervalSince1970: start + Double(i) * 21_600)
             let label = i == 4 ? "現在" : TelemetryFormatting.hourOnly(date)
             facetDrawText(
                 label,
-                NSRect(x: batPlot.minX + CGFloat(i) * batPlot.width / 4 - 11, y: batPlot.maxY + 5, width: 22, height: 12),
+                NSRect(x: batPlot.minX + CGFloat(i) * batPlot.width / 4 - 11, y: batPlot.maxY + 9, width: 22, height: 12),
                 size: 8, color: .secondaryLabelColor, align: .center, mono: true
             )
         }
@@ -452,7 +468,7 @@ final class DashboardPopoverView: FlippedNSView {
     private var soundHeight: CGFloat = 40
     /// 高さはサウンド欄の内容（アプリの数など）で変わる。
     var size: NSSize {
-        NSSize(width: Self.width, height: 337 + soundHeight)
+        NSSize(width: Self.width, height: 341 + soundHeight)
     }
     var onSizeChange: (() -> Void)?
 
@@ -537,13 +553,14 @@ final class DashboardPopoverView: FlippedNSView {
         metricsSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8, width: bounds.width - 20, height: 89)
         metricsBars.frame = metricsSurface.bounds
 
-        chartSurface.frame = NSRect(x: 10, y: metricsSurface.frame.maxY + 8, width: bounds.width - 20, height: 150)
+        chartSurface.frame = NSRect(x: 10, y: metricsSurface.frame.maxY + 8, width: bounds.width - 20, height: 154)
         dualChart.frame = chartSurface.bounds
     }
 
     func update(
         snapshot: Snapshot,
         filledBuckets: [BatteryBucket],
+        screenOnHours: [ScreenOnHourBucket],
         slopeStats: BatteryDrainSlopeStats
     ) {
         let cpuVal = snapshot.cpu ?? 0
@@ -567,6 +584,7 @@ final class DashboardPopoverView: FlippedNSView {
         dualChart.available = snapshot.battery != nil
         dualChart.now = snapshot.date
         dualChart.filledBuckets = filledBuckets
+        dualChart.screenOnHours = screenOnHours
         dualChart.quickSummary = Self.makeBatteryQuickSummary(battery: snapshot.battery, slopeStats: slopeStats)
     }
 
