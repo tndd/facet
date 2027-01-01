@@ -96,7 +96,7 @@ final class ControlCenterPillButton: FlippedNSView {
     var title: String = "" { didSet { needsDisplay = true } }
     var symbolName: String = "" { didSet { needsDisplay = true } }
     var isActive: Bool = false { didSet { needsDisplay = true } }
-    var activeTint: NSColor = .facetAntiSleepActive { didSet { needsDisplay = true } }
+    private let activeTint = NSColor(srgbRed: 0.02, green: 0.40, blue: 0.86, alpha: 1)
     var onClick: (() -> Void)?
 
     private var isHovered = false { didSet { needsDisplay = true } }
@@ -165,7 +165,7 @@ final class ControlCenterPillButton: FlippedNSView {
 
         let bg: NSColor
         if isActive {
-            bg = activeTint.withAlphaComponent(isPressed ? 0.34 : (isHovered ? 0.28 : 0.20))
+            bg = activeTint.blended(withFraction: isPressed ? 0.18 : (isHovered ? 0.08 : 0), of: .black) ?? activeTint
         } else {
             let baseAlpha: CGFloat = dark ? (isPressed ? 0.18 : (isHovered ? 0.13 : 0.08))
                                           : (isPressed ? 0.12 : (isHovered ? 0.08 : 0.05))
@@ -181,7 +181,7 @@ final class ControlCenterPillButton: FlippedNSView {
         path.lineWidth = 0.6
         path.stroke()
 
-        let fg: NSColor = isActive ? activeTint : .labelColor
+        let fg: NSColor = isActive ? .white : .labelColor
         let img = resolvedSymbolImage(fg: fg, dark: dark)
 
         let font = NSFont.systemFont(ofSize: 11, weight: .medium)

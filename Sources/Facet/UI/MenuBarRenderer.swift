@@ -41,7 +41,7 @@ func facetDrawText(
 /// Renders:
 /// - Single Icon Mode: Framed mini console with 3 uneven meter bars (M-2, matching D-2 AppIcon)
 ///   (monochrome template when idle, emerald green when Anti-Sleep is ON)
-/// - Expanded Mode: Metrics readout ONLY (NO app icon! Text tints emerald green when Anti-Sleep is ON)
+/// - Expanded Mode: Metrics readout ONLY (NO app icon! Green underline when Anti-Sleep is ON)
 enum MenuBarRenderer {
     static let iconSize = NSSize(width: 20, height: 18)
     static let pairWidth: CGFloat = 38
@@ -139,10 +139,12 @@ enum MenuBarRenderer {
             // Follow the status button's effective appearance (macOS automatically reports dark
             // over dark wallpapers even in Light Mode, and light over light wallpapers / Reduce Transparency).
             let baseForeground: NSColor = isDarkMenuBar ? .white : .black
-            let textColor: NSColor = antiSleepActive ? .facetAntiSleepActive : baseForeground
-            let labelColor: NSColor = antiSleepActive
-                ? NSColor.facetAntiSleepActive.withAlphaComponent(0.92)
-                : baseForeground.withAlphaComponent(isDarkMenuBar ? 0.75 : 0.65)
+            let labelColor = baseForeground.withAlphaComponent(isDarkMenuBar ? 0.75 : 0.65)
+            if antiSleepActive {
+                NSColor.facetAntiSleepActive.setFill()
+                let line = NSRect(x: 0, y: 0, width: metricsSize.width, height: 2)
+                NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
+            }
 
             for (index, entry) in zip(["CPU", "GPU", "RAM"], values).enumerated() {
                 let x = CGFloat(index) * pairWidth
@@ -168,7 +170,7 @@ enum MenuBarRenderer {
                               size: 6.5, color: labelColor, weight: .medium)
                 facetDrawText(entry.1.map { "\(roundedPercentStep($0))%" } ?? "—",
                               NSRect(x: x + 8, y: 0, width: 30, height: 14),
-                              size: 10, color: textColor, weight: .medium, align: .right, mono: true)
+                              size: 10, color: baseForeground, weight: .medium, align: .right, mono: true)
             }
             return true
         }

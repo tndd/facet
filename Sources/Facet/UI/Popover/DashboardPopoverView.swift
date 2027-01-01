@@ -257,8 +257,8 @@ final class DashboardPopoverView: FlippedNSView {
     }
 
     func updateControls(antiSleepOn: Bool, storedIconCount: Int) {
-        let nextSymbol = antiSleepOn ? "bolt.shield.fill" : "moon.zzz.fill"
-        let nextTitle = antiSleepOn ? "スリープ防止 ON" : "スリープ防止"
+        let nextSymbol = antiSleepOn ? "cup.and.saucer.fill" : "cup.and.saucer"
+        let nextTitle = antiSleepOn ? "スリープ防止中" : "スリープ防止"
         if antiSleepPill.isActive != antiSleepOn { antiSleepPill.isActive = antiSleepOn }
         if antiSleepPill.symbolName != nextSymbol { antiSleepPill.symbolName = nextSymbol }
         if antiSleepPill.title != nextTitle { antiSleepPill.title = nextTitle }
