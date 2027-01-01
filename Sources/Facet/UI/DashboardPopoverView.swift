@@ -84,7 +84,7 @@ final class CardSurfaceView: FlippedNSView {
     }
 }
 
-/// Control Center–style tinted capsule pill button for the popover footer.
+/// Control Center–style tinted button for the popover footer.
 final class ControlCenterPillButton: FlippedNSView {
     var title: String = "" { didSet { needsDisplay = true } }
     var symbolName: String = "" { didSet { needsDisplay = true } }
@@ -138,8 +138,8 @@ final class ControlCenterPillButton: FlippedNSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let radius = bounds.height / 2
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        // 下のカードと角丸をそろえる。
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
 
         let bg: NSColor
         if isActive {

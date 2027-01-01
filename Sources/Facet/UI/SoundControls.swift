@@ -29,14 +29,17 @@ extension AppState {
 struct EQMeter: View {
     let gains: [Double]
     let active: Bool
-    var size = CGSize(width: 68, height: 18)
+    /// nil なら置かれた場所の横幅いっぱいに広げる。
+    var width: CGFloat? = 68
 
     private static let blocks = 5
 
     var body: some View {
         Canvas { context, size in
             guard !gains.isEmpty else { return }
-            let block = CGSize(width: size.width * 5 / 68, height: size.height * 2.8 / 18)
+            // 帯域の間隔は 2pt で固定し、残りの幅をブロックに充てる。
+            let count = CGFloat(gains.count)
+            let block = CGSize(width: (size.width - 2 * (count - 1)) / count, height: 2.8)
             let columnStep = (size.width - block.width) / CGFloat(max(1, gains.count - 1))
             let rowStep = (size.height - block.height) / CGFloat(Self.blocks - 1)
             for (band, gain) in gains.enumerated() {
@@ -54,7 +57,7 @@ struct EQMeter: View {
                 }
             }
         }
-        .frame(width: size.width, height: size.height)
+        .frame(width: width, height: 18)
         .accessibilityHidden(true)
     }
 
@@ -63,7 +66,7 @@ struct EQMeter: View {
     }
 }
 
-/// 細いバーと丸いつまみの音量スライダー。100% を超えた分は色を変える。
+/// 細いバーと、バーの高さに収まる縦長のつまみの音量スライダー。100% を超えた分は色を変える。
 struct VolumeSlider: View {
     let value: Double
     var maxValue: Double = 1
@@ -71,30 +74,31 @@ struct VolumeSlider: View {
     let label: String
     let onChange: (Double) -> Void
 
-    private static let knob: CGFloat = 20
-    private static let track: CGFloat = 12
+    private static let knob: CGFloat = 8
+    private static let track: CGFloat = 18
 
     var body: some View {
         GeometryReader { proxy in
             let travel = max(1, proxy.size.width - Self.knob)
             let offset = travel * CGFloat(max(0, min(1, value / maxValue)))
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.14)).frame(height: Self.track)
-                Capsule().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
-                    .frame(width: offset + Self.knob / 2 + Self.track / 2, height: Self.track)
-                Circle().fill(Color.white)
-                    .frame(width: Self.knob, height: Self.knob)
-                    .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
+                RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.14))
+                Rectangle().fill(muted ? Color.secondary.opacity(0.5) : value > 1 ? Color.orange : Color.accentColor)
+                    .frame(width: offset + Self.knob / 2)
+                RoundedRectangle(cornerRadius: 3.5).fill(Color.white)
+                    .frame(width: Self.knob)
+                    .shadow(color: .black.opacity(0.35), radius: 1)
                     .offset(x: offset)
             }
-            .frame(maxHeight: .infinity)
+            .frame(height: Self.track)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 let ratio = Double((drag.location.x - Self.knob / 2) / travel)
                 onChange(max(0, min(1, ratio)) * maxValue)
             })
         }
-        .frame(height: 20)
+        .frame(height: Self.track)
         .accessibilityElement()
         .accessibilityLabel(label)
         .accessibilityValue("\(Int((value * 100).rounded()))%")
@@ -169,6 +173,7 @@ struct SoundPopoverCard: View {
 
     private static let rowHeight: CGFloat = 24
     private static let visibleRows = 4
+    private static let appRowHeight = rowHeight + 22
     private static let chevronWidth: CGFloat = 14
 
     private var sound: SoundConfig { state.config.sound }
@@ -253,27 +258,27 @@ struct SoundPopoverCard: View {
             Text(name)
                 .lineLimit(1)
                 .foregroundStyle(muted ? Color.secondary : Color.primary)
-                .frame(width: 68, alignment: .leading)
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var masterRow: some View {
-        HStack(spacing: 7) {
-            muteButton("全体", muted: store.masterMuted, action: { state.sound.toggleMasterMute() }) {
-                Image(systemName: "speaker.wave.2.fill")
+        VStack(spacing: 2) {
+            HStack(spacing: 5) {
+                muteButton("全体", muted: store.masterMuted, action: { state.sound.toggleMasterMute() }) {
+                    Image(systemName: "speaker.wave.2.fill")
+                }
+                if let volume = store.masterVolume { percent(store.masterMuted ? nil : volume) }
+                if processing { expandButton }
             }
             if let volume = store.masterVolume {
                 VolumeSlider(value: volume, muted: store.masterMuted, label: "全体の音量") { state.sound.setMasterVolume($0) }
-                percent(store.masterMuted ? nil : volume)
             } else {
                 Text("この出力先は調整できません").foregroundStyle(.secondary)
-                Spacer(minLength: 0)
             }
-            if processing { expandButton }
         }
         .font(.system(size: 11))
-        .controlSize(.mini)
-        .frame(height: Self.rowHeight)
     }
 
     @ViewBuilder private var apps: some View {
@@ -283,7 +288,7 @@ struct SoundPopoverCard: View {
         } else {
             let rows = VStack(spacing: 0) { ForEach(store.apps) { appRow($0) } }
             if store.apps.count > Self.visibleRows {
-                ScrollView { rows }.frame(height: Self.rowHeight * CGFloat(Self.visibleRows))
+                ScrollView { rows }.frame(height: Self.appRowHeight * CGFloat(Self.visibleRows))
             } else {
                 rows
             }
@@ -294,11 +299,16 @@ struct SoundPopoverCard: View {
         let setting = sound.setting(for: app.id)
         let volume = setting?.volume ?? 1
         let muted = setting?.muted ?? false
-        return HStack(spacing: 7) {
-            muteButton(app.name, muted: muted, action: {
-                state.updateAppSound(app.id, name: app.name) { $0.muted.toggle() }
-            }) {
-                SoundAppIcon(bundlePath: app.bundlePath)
+        return VStack(spacing: 2) {
+            HStack(spacing: 5) {
+                muteButton(app.name, muted: muted, action: {
+                    state.updateAppSound(app.id, name: app.name) { $0.muted.toggle() }
+                }) {
+                    SoundAppIcon(bundlePath: app.bundlePath)
+                }
+                percent(muted ? nil : volume)
+                // 全体音量の行と数値の位置をそろえる。
+                Color.clear.frame(width: Self.chevronWidth, height: 1)
             }
             VolumeSlider(value: volume, maxValue: AppSoundSetting.maxVolume, muted: muted, label: "\(app.name)の音量") { value in
                 state.updateAppSound(app.id, name: app.name) {
@@ -307,13 +317,9 @@ struct SoundPopoverCard: View {
                     $0.muted = false
                 }
             }
-            percent(muted ? nil : volume)
-            // 全体音量の行とスライダーの幅をそろえる。
-            Color.clear.frame(width: Self.chevronWidth, height: 1)
         }
         .font(.system(size: 11))
-        .controlSize(.mini)
-        .frame(height: Self.rowHeight)
+        .frame(height: Self.appRowHeight, alignment: .top)
     }
 
     private func percent(_ value: Double?) -> some View {
@@ -339,22 +345,22 @@ struct SoundPopoverCard: View {
                 if !choosingPreset && sound.gains != Equalizer.flat { state.config.sound.eqEnabled = true }
                 choosingPreset.toggle()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "slider.vertical.3").frame(width: 15)
-                    Text("イコライザ").fixedSize()
-                    Spacer(minLength: 0)
-                    // モード名が切れないよう、見出しの目盛りはタイルより小さくする。
-                    EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing,
-                            size: CGSize(width: 48, height: 14))
-                    Text(modeName)
-                        .foregroundStyle(equalizing ? Color.accentColor : Color.secondary)
-                    Image(systemName: choosingPreset ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: Self.chevronWidth)
+                VStack(spacing: 2) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.vertical.3").frame(width: 28)
+                        Text("イコライザ").fontWeight(.semibold).padding(.leading, -3)
+                        Spacer(minLength: 0)
+                        Text(modeName)
+                            .foregroundStyle(equalizing ? Color.accentColor : Color.secondary)
+                        Image(systemName: choosingPreset ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: Self.chevronWidth)
+                    }
+                    .frame(height: Self.rowHeight)
+                    EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing, width: nil)
                 }
                 .font(.system(size: 11))
-                .frame(height: Self.rowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
