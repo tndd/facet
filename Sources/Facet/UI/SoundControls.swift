@@ -150,30 +150,6 @@ struct EQPresetTiles: View {
     }
 }
 
-/// 高さを 0 から中身の高さまで連続で変える。途中の高さもポップオーバーへ伝わる。
-private struct Reveal: ViewModifier, Animatable {
-    var progress: CGFloat
-    @State private var fullHeight: CGFloat = 0
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .fixedSize(horizontal: false, vertical: true)
-            .background(GeometryReader { proxy in
-                Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in fullHeight = height }
-            })
-            .frame(height: fullHeight * progress, alignment: .top)
-            .clipped()
-            .opacity(Double(progress))
-            .allowsHitTesting(progress == 1)
-            .accessibilityHidden(progress == 0)
-    }
-}
-
 struct SoundAppIcon: View {
     let bundlePath: String?
     var size: CGFloat = 15
@@ -187,25 +163,36 @@ struct SoundAppIcon: View {
     }
 }
 
+private enum SoundCardPart { case header, details, tiles }
+
 private struct SoundCardHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    static let defaultValue: [SoundCardPart: CGFloat] = [:]
+    static func reduce(value: inout [SoundCardPart: CGFloat], nextValue: () -> [SoundCardPart: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
 }
 
 /// ポップオーバーのサウンド欄。行の寸法は下の CPU などのメーターに合わせる。
+///
+/// 開閉する部分は下側に置き、閉じていても並べたままにする。見える高さだけを置き場所（AppKit）が
+/// 動かすので、開閉の途中で中身を並べ直さずに済む。
 struct SoundPopoverCard: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: SoundStore
-    let onHeightChange: (CGFloat) -> Void
+    /// 見せる高さと、隠れている部分も含めた高さ。上下の余白は含まない。
+    let onHeightChange: (_ visible: CGFloat, _ full: CGFloat) -> Void
     /// 音量のバーからイコライザまでを開いているか。閉じると見出しの1行だけになる。
     @AppStorage("facet.sound.detailsExpanded") private var expanded = false
     @State private var choosingPreset = false
+    @State private var heights: [SoundCardPart: CGFloat] = [:]
 
     private static let rowHeight: CGFloat = 25
     private static let headerHeight: CGFloat = 13
     private static let visibleRows = 5
     private static let iconWidth: CGFloat = 12
-    private static let animation = Animation.easeInOut(duration: 0.22)
+    /// 下の電池の要約と区切り線の位置をそろえる（カードの左端から 122pt）。
+    private static let dividerX: CGFloat = 111
+    private static let animation = Animation.easeOut(duration: 0.15)
 
     private var sound: SoundConfig { state.config.sound }
 
@@ -216,12 +203,18 @@ struct SoundPopoverCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            masterHeader
+            VStack(alignment: .leading, spacing: 0) {
+                masterHeader
+                if let message = store.errorMessage {
+                    Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2).padding(.top, 3)
+                }
+            }
+            .modifier(Measured(part: .header))
             VStack(alignment: .leading, spacing: 0) {
                 masterBar
                 if processing {
                     apps
-                    Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.5)).frame(height: 0.5)
+                    Rectangle().fill(Color(nsColor: .separatorColor.withAlphaComponent(0.26))).frame(height: 0.5)
                         .padding(.top, 3).padding(.bottom, 7)
                     equalizer
                 } else if store.permission != .unavailable {
@@ -233,21 +226,41 @@ struct SoundPopoverCard: View {
                     .padding(.vertical, 3)
                 }
             }
-            .modifier(Reveal(progress: expanded ? 1 : 0))
-            if let message = store.errorMessage {
-                Text(message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2).padding(.bottom, 4)
+            .modifier(Measured(part: .details))
+            .allowsHitTesting(expanded)
+            .accessibilityHidden(!expanded)
+            if processing {
+                tiles
+                    .modifier(Measured(part: .tiles))
+                    .allowsHitTesting(showsTiles)
+                    .accessibilityHidden(!showsTiles)
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
-        .animation(Self.animation, value: expanded)
         .fixedSize(horizontal: false, vertical: true)
-        .background(GeometryReader { proxy in
-            Color.clear.preference(key: SoundCardHeightKey.self, value: proxy.size.height)
-        })
-        .onPreferenceChange(SoundCardHeightKey.self, perform: onHeightChange)
         .frame(maxHeight: .infinity, alignment: .top)
+        .onPreferenceChange(SoundCardHeightKey.self) { next in
+            heights = next
+            report(next)
+        }
+        .onChange(of: expanded) { report(heights) }
+        .onChange(of: choosingPreset) { report(heights) }
+    }
+
+    private var showsTiles: Bool { expanded && choosingPreset }
+
+    private func report(_ heights: [SoundCardPart: CGFloat]) {
+        let header = heights[.header] ?? 0, details = heights[.details] ?? 0, tiles = heights[.tiles] ?? 0
+        onHeightChange(header + (expanded ? details : 0) + (showsTiles ? tiles : 0), header + details + tiles)
+    }
+
+    private struct Measured: ViewModifier {
+        let part: SoundCardPart
+        func body(content: Content) -> some View {
+            content.background(GeometryReader { proxy in
+                Color.clear.preference(key: SoundCardHeightKey.self, value: [part: proxy.size.height])
+            })
+        }
     }
 
     /// メーターと同じ形の見出し。左にアイコンと名前、右端に数値を置く。
@@ -307,6 +320,8 @@ struct SoundPopoverCard: View {
                         .font(.system(size: 7, weight: .bold))
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(expanded ? 180 : 0))
+                        // AppStorage の変更は withAnimation が効かないので、値を指定して動かす。
+                        .animation(Self.animation, value: expanded)
                 }
                 .contentShape(Rectangle().inset(by: -4))
             }
@@ -373,51 +388,53 @@ struct SoundPopoverCard: View {
     /// 左に見出しと現在のモード、右に LED。押すと下にタイルを開き、選ぶと閉じる。
     /// 文字の大きさは下の電池の要約に合わせる。オフは平坦な灰色の LED で示す。
     private var equalizer: some View {
-        VStack(spacing: 0) {
-            Button {
-                withAnimation(Self.animation) { choosingPreset.toggle() }
-            } label: {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("イコライザ")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 4) {
-                            Text(modeName)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(equalizing ? Color.primary : Color.secondary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 7, weight: .bold))
-                                .foregroundStyle(.tertiary)
-                                .rotationEffect(.degrees(choosingPreset ? 180 : 0))
-                        }
+        Button { choosingPreset.toggle() } label: {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("イコライザ")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text(modeName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(equalizing ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(choosingPreset ? 180 : 0))
+                            .animation(Self.animation, value: choosingPreset)
                     }
-                    Spacer(minLength: 0)
-                    EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing, width: 104, height: 24)
                 }
-                .frame(height: 29)
-                .contentShape(Rectangle())
+                .frame(width: Self.dividerX - 8, alignment: .leading)
+                Rectangle().fill(Color(nsColor: .separatorColor.withAlphaComponent(0.26)))
+                    .frame(width: 0.5, height: 25)
+                    .padding(.leading, 8)
+                EQMeter(gains: equalizing ? sound.gains : Equalizer.flat, active: equalizing, width: nil, height: 24)
+                    .padding(.leading, 9.5)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("イコライザ \(modeName)")
-            .accessibilityHint(choosingPreset ? "選択肢を閉じる" : "選択肢を開く")
-            EQPresetTiles(
-                presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
-                selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
-                columns: 3
-            ) { preset in
-                withAnimation(Self.animation) {
-                    if preset.id == Self.offID {
-                        state.config.sound.eqEnabled = false
-                    } else {
-                        state.selectPreset(preset)
-                    }
-                    choosingPreset = false
-                }
-            }
-            .padding(.top, 8)
-            .modifier(Reveal(progress: choosingPreset ? 1 : 0))
+            .frame(height: 29)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("イコライザ \(modeName)")
+        .accessibilityHint(choosingPreset ? "選択肢を閉じる" : "選択肢を開く")
+    }
+
+    private var tiles: some View {
+        EQPresetTiles(
+            presets: [EQPreset(id: Self.offID, name: "オフ", gains: Equalizer.flat)] + sound.presets,
+            selectedID: equalizing ? sound.matchingPreset?.id : Self.offID,
+            columns: 3
+        ) { preset in
+            if preset.id == Self.offID {
+                state.config.sound.eqEnabled = false
+            } else {
+                state.selectPreset(preset)
+            }
+            choosingPreset = false
+        }
+        .padding(.top, 9)
     }
 }

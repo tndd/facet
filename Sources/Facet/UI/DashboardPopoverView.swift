@@ -461,11 +461,77 @@ final class BatteryAndScreenOnChartView: FlippedNSView {
     }
 }
 
+/// 高さを、すばやく動き出して行き過ぎずに止まるばねの動きで変える。
+/// 途中で行き先が変わっても、そのときの速さを引き継ぐ。
+@MainActor
+private final class HeightMotion: NSObject {
+    /// 大きいほど速い。28 で半分まで約 0.06 秒、ほぼ止まるまで約 0.24 秒。
+    private static let stiffness: Double = 28
+
+    private weak var view: NSView?
+    private let onChange: (CGFloat) -> Void
+    private var link: CADisplayLink?
+    private var target: Double = 0
+    private var offset: Double = 0
+    private var velocity: Double = 0
+    private var startedAt: Double = 0
+
+    init(view: NSView, onChange: @escaping (CGFloat) -> Void) {
+        self.view = view
+        self.onChange = onChange
+    }
+
+    func move(from current: CGFloat, to next: CGFloat) {
+        if link != nil {
+            guard Double(next) != target else { return }
+            velocity = state(at: CACurrentMediaTime() - startedAt).velocity
+        } else {
+            guard next != current else { return }
+            velocity = 0
+        }
+        // 画面に出ていない間は更新の通知が来ないので、動かさずに合わせる。
+        guard let view, let window = view.window, window.isVisible, window.screen != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            finish(at: next)
+            return
+        }
+        target = Double(next)
+        offset = Double(current) - target
+        startedAt = CACurrentMediaTime()
+        guard link == nil else { return }
+        let link = view.displayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// 臨界減衰のばね。
+    private func state(at time: Double) -> (offset: Double, velocity: Double) {
+        let k = Self.stiffness, c = velocity + k * offset, decay = exp(-k * time)
+        return ((offset + c * time) * decay, (velocity - k * c * time) * decay)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard view?.window?.isVisible == true else { return finish(at: CGFloat(target)) }
+        // 次に画面へ出る時刻の位置を描く。
+        let now = state(at: max(0, link.targetTimestamp - startedAt))
+        if abs(now.offset) < 0.4 && abs(now.velocity) < 20 { return finish(at: CGFloat(target)) }
+        onChange(CGFloat(((target + now.offset) * 2).rounded() / 2))
+    }
+
+    private func finish(at height: CGFloat) {
+        link?.invalidate()
+        link = nil
+        onChange(height)
+    }
+}
+
 /// Control Center–styled compact click popover:
 /// Compact horizontal bars + sound card + Battery card (Remaining Time / Drain Slope + 24h Battery) with capsule toggles on top.
 final class DashboardPopoverView: FlippedNSView {
     static let width: CGFloat = 282
-    private var soundHeight: CGFloat = 40
+    private static let soundPadding: CGFloat = 9
+    private var soundHeight: CGFloat = 31
+    private var soundContentHeight: CGFloat = 400
+    private lazy var soundMotion = HeightMotion(view: self) { [weak self] in self?.applySoundHeight($0) }
     /// 高さはサウンド欄の内容（アプリの数など）で変わる。
     var size: NSSize {
         NSSize(width: Self.width, height: 341 + soundHeight)
@@ -473,6 +539,8 @@ final class DashboardPopoverView: FlippedNSView {
     var onSizeChange: (() -> Void)?
 
     private let soundSurface = CardSurfaceView()
+    /// 開閉で隠れる部分を切り取る枠。中身の大きさは変えない。
+    private let soundClip = FlippedNSView()
     private var soundHost: NSView?
 
     private let effect = NSVisualEffectView()
@@ -492,7 +560,8 @@ final class DashboardPopoverView: FlippedNSView {
     var onOpenDrawerSettings: (() -> Void)?
 
     init() {
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: Self.width, height: 360)))
+        super.init(frame: .zero)
+        setFrameSize(size)
         effect.material = .popover
         effect.blendingMode = .behindWindow
         effect.state = .active
@@ -548,7 +617,9 @@ final class DashboardPopoverView: FlippedNSView {
         drawerPill.frame = NSRect(x: 168, y: pillY, width: bounds.width - 178, height: pillH)
 
         soundSurface.frame = NSRect(x: 10, y: pillY + pillH + 8, width: bounds.width - 20, height: soundHeight)
-        soundHost?.frame = soundSurface.bounds
+        soundClip.frame = soundSurface.bounds.insetBy(dx: 0, dy: Self.soundPadding)
+        let hostFrame = NSRect(x: 0, y: 0, width: soundSurface.bounds.width, height: soundContentHeight)
+        if let soundHost, soundHost.frame != hostFrame { soundHost.frame = hostFrame }
 
         metricsSurface.frame = NSRect(x: 10, y: soundSurface.frame.maxY + 8, width: bounds.width - 20, height: 89)
         metricsBars.frame = metricsSurface.bounds
@@ -667,21 +738,30 @@ final class DashboardPopoverView: FlippedNSView {
     }
 
     func installSoundCard(state: AppState) {
-        let card = SoundPopoverCard(state: state, store: state.soundStore) { [weak self] height in
-            DispatchQueue.main.async { self?.setSoundHeight(height) }
+        let card = SoundPopoverCard(state: state, store: state.soundStore) { [weak self] visible, full in
+            DispatchQueue.main.async { self?.setSoundHeight(visible: visible, full: full) }
         }
         let host = NSHostingView(rootView: card)
         host.sizingOptions = []
-        // 中身が現れるまで高さ 0 だと描画されないため、仮の大きさを与える。
-        host.frame = NSRect(x: 0, y: 0, width: Self.width - 20, height: soundHeight)
-        soundSurface.addSubview(host)
+        host.frame = NSRect(x: 0, y: 0, width: Self.width - 20, height: soundContentHeight)
+        soundClip.clipsToBounds = true
+        soundClip.addSubview(host)
+        soundSurface.addSubview(soundClip)
         soundHost = host
         needsLayout = true
     }
 
-    private func setSoundHeight(_ height: CGFloat) {
-        let height = ceil(height)
-        guard height > 0, height != soundHeight else { return }
+    private func setSoundHeight(visible: CGFloat, full: CGFloat) {
+        guard visible > 0 else { return }
+        if soundContentHeight != ceil(full) {
+            soundContentHeight = ceil(full)
+            needsLayout = true
+        }
+        soundMotion.move(from: soundHeight, to: ceil(visible) + Self.soundPadding * 2)
+    }
+
+    private func applySoundHeight(_ height: CGFloat) {
+        guard height != soundHeight else { return }
         soundHeight = height
         setFrameSize(size)
         needsLayout = true
