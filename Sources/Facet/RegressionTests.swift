@@ -14,7 +14,7 @@ func runRegressionTests() throws {
         ("launcher", { testLauncherPlacement(); try testLauncher(root: $0) }),
         ("notes", { try testNotes(root: $0); try testNoteConflict(root: $0) }),
         ("board", testNotesBoard),
-        ("drawer", testDrawer),
+        ("shelf", { _ in testShelf() }),
         ("telemetry", testTelemetry),
         ("antiSleepDisplay", { _ in testAntiSleepDisplay() })
     ]
@@ -390,94 +390,6 @@ private func testNotesBoard(root: URL) throws {
     escape(reopened)
     precondition(closeRequests == 1, "開き直した後の Esc でウィンドウを閉じられる")
     reopened.close()
-}
-
-/// メニューバーを操作せずに `StorageEngine` を動かすための模擬環境。
-@MainActor
-private final class FakeMenuBar {
-    final class Boundary: DrawerBoundary {
-        var length: CGFloat = 8
-        var windowID: CGWindowID? { 1 }
-        var removed = false
-        func remove() { removed = true }
-    }
-    let icon = MenuIcon(id: 2, pid: 999_999, bundleID: "test.icon", name: "Icon", detail: "",
-                        frame: CGRect(x: 800, y: 0, width: 20, height: 24), stableKey: "test.icon")
-    let boundary = Boundary()
-    var moves = 0
-    /// `true` の間は収納しても画面内に残り、収納の確認が失敗する。
-    var staysVisible = false
-    var moveGate: (() async throws -> Void)?
-
-    func system() -> DrawerSystem {
-        let icon = icon
-        return DrawerSystem(
-            makeBoundary: { self.boundary },
-            list: { _ in [icon] },
-            frame: { id in
-                if id == 1 { return CGRect(x: 900, y: 0, width: self.boundary.length, height: 24) }
-                if self.boundary.length > 100 && !self.staysVisible { return nil }
-                return icon.frame
-            },
-            stableFrame: { _ in CGRect(x: 900, y: 0, width: 8, height: 24) },
-            move: { _, _, _ in
-                try await self.moveGate?()
-                self.moves += 1
-            },
-            screens: { [(CGRect(x: 0, y: 0, width: 1440, height: 900), nil)] }
-        )
-    }
-}
-
-@MainActor
-private func testDrawer(root: URL) {
-    let defaults = UserDefaults(suiteName: "dev.tndd.Facet.regression.drawer")!
-    defaults.removePersistentDomain(forName: "dev.tndd.Facet.regression.drawer")
-    defer { defaults.removePersistentDomain(forName: "dev.tndd.Facet.regression.drawer") }
-    var finished = false
-    Task { @MainActor in
-        // 収納を確認できなければ仕切りを 8pt に戻し、エラーを返す。
-        let failing = FakeMenuBar()
-        failing.staysVisible = true
-        let first = StorageEngine(defaults: defaults, system: failing.system())
-        first.ownIconIsHidden = { true }
-        do {
-            try await first.setHidden(failing.icon, true)
-            preconditionFailure("収納の失敗が通知されない")
-        } catch {}
-        precondition(failing.boundary.length == 8 && !first.isBusy && !first.isCollapsed)
-
-        // 収納の確認中に打ち切られても、幅は戻る。
-        let cancelled = Task { @MainActor in try await first.rehide() }
-        while failing.boundary.length == 8 { await Task.yield() }
-        cancelled.cancel()
-        let cancelledResult = await cancelled.result
-        precondition((try? cancelledResult.get()) == nil && failing.boundary.length == 8 && !first.isBusy)
-
-        // 再収納の実行中は、並行する操作を受け付けない。
-        let bar = FakeMenuBar()
-        let engine = StorageEngine(defaults: defaults, system: bar.system())
-        engine.ownIconIsHidden = { true }
-        var release: CheckedContinuation<Void, Never>?
-        bar.moveGate = { await withCheckedContinuation { release = $0 } }
-        defaults.set(["test.icon"], forKey: "facet.drawer.selectedIdentities")
-        let reconcile = Task { @MainActor in try await engine.reconcile() }
-        while release == nil { await Task.yield() }
-        precondition(engine.isBusy)
-        do {
-            try await engine.setHidden(bar.icon, false)
-            preconditionFailure("処理中の操作が受け付けられた")
-        } catch {}
-        try? await engine.reconcile()
-        // 予約し直しで打ち切られても、移動と収納は最後まで行う。
-        reconcile.cancel()
-        bar.moveGate = nil
-        release?.resume()
-        _ = await reconcile.result
-        precondition(bar.moves == 1 && engine.selectedIDs == [2] && engine.isCollapsed && !engine.isBusy)
-        finished = true
-    }
-    spin { finished }
 }
 
 /// スリープ防止を切り替えても表示幅を変えず、余白まで半透明の緑で覆う。

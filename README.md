@@ -65,7 +65,7 @@ Facet はそれらを **外部 Swift パッケージ依存ゼロ・画面収録�
   - **非表示**：メニューバーを占有せず、ランチャー等から設定画面を前面表示
   - **単一アイコン**：枠内に3本のメーターを配したアイコン（スリープ防止 ON 時は緑色に変化）
   - **拡張モード**：CPU / GPU / RAM の状態バーを表示（スリープ防止中は背景が薄い緑色に変化）
-- **選択式メニューバーアイコン収納**：画面収録権限不要・ノッチ付き Mac 対応。サードパーティ製と macOS 標準アイコンを分けて個別に収納／復元可能
+- **二段式アイコン収納**：Facet のアイコンから「収納」で二段目を表示。「整理」でメニューバー／二段目／完全に隠すの間をドラッグして移動・並び替え（二段目を開いている間は、メニューバーのアイコンは⌘ドラッグで、二段目のアイコンはそのままドラッグで行き来できる。画面の並びがそのまま実際の並びになる。アクセシビリティ権限を使用、画面収録権限は不要）
 
 ### 5. システム監視 ＆ スリープ防止
 - **コンパクトなクリックポップオーバー**：CPU / GPU / メモリバー、サウンド欄、残り時間＆消費勾配サマリー、過去 24 時間のバッテリー残量グラフを表示
@@ -115,7 +115,7 @@ Facet はそれらを **外部 Swift パッケージ依存ゼロ・画面収録�
 
 # 関連分野のみ（各グループの名前は複数指定可、省略時はグループ全件）
 ./scripts/verify.sh core input launcher    # input / power / launcher / terminal / sound
-./scripts/verify.sh app terminal notes     # input / clipboard / terminal / launcher / notes / board / drawer / telemetry
+./scripts/verify.sh app terminal notes     # input / clipboard / terminal / launcher / notes / board / shelf / telemetry
 
 # トラックパッド実機で筆圧の監視登録と停止・再開を確認
 .build/debug/Facet --check-trackpad
@@ -153,6 +153,4 @@ Sources/
 
 ## ライセンス
 
-[GNU General Public License v3.0](LICENSE)（サードパーティ表記・利用条件は [THIRD_PARTY.md](THIRD_PARTY.md) を参照してください）。
-
-メニューバー項目の移動処理に Ice 由来のコードを組み込んでいるため、Facet は GPLv3 で配布しています。
+[GNU General Public License v3.0](LICENSE)

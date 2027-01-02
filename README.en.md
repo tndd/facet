@@ -65,7 +65,7 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
   - **Hidden**: Zero menu bar footprint; reopen settings anytime via a launcher
   - **Single Icon**: Framed icon with three meter bars (turns green when Anti-Sleep is active)
   - **Expanded**: Compact CPU / GPU / RAM bars with a translucent green background when Anti-Sleep is active
-- **Selective menu bar icon hiding**: Works without Screen Recording permission and supports notched Macs. Separates third-party and macOS system icons for individual hide/restore control
+- **Two-tier icon drawer**: Open a second bar from the Facet icon, then drag to move and reorder icons across the menu bar, the second bar and fully hidden (what you see is the real order) (uses Accessibility permission; no Screen Recording permission needed)
 
 ### 5. System Monitoring & Anti-Sleep
 - **Compact click popover**: CPU / GPU / Memory bars, sound controls, remaining time & drain-slope summary, and a 24-hour battery chart
@@ -132,7 +132,7 @@ Run the full suite locally before merging. GitHub Actions runs it on code and bu
 
 ```text
 Sources/
-├── Facet/          # AppKit / SwiftUI app (UI, Input, Launcher, Notes, Drawer, Power)
+├── Facet/          # AppKit / SwiftUI app (UI, Input, Launcher, Notes, Shelf, Power)
 ├── FacetCore/      # Config models, Eikana state machine, scroll/resize/launcher logic
 ├── MonitorCore/    # CPU / GPU / memory / battery sampling, Powerlog & sleep diagnostics
 ├── AntiSleepCore/  # Anti-sleep session & crash-recovery switch
@@ -146,6 +146,4 @@ Sources/
 
 ## License
 
-[GNU General Public License v3.0](LICENSE) (see [THIRD_PARTY.md](THIRD_PARTY.md) for third-party notices).
-
-Facet is distributed under GPLv3 because its menu bar item movement code incorporates code from Ice.
+[GNU General Public License v3.0](LICENSE)

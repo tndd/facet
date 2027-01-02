@@ -159,29 +159,6 @@ final class TrackpadTelemetryStore: ObservableObject {
     }
 }
 
-/// Menu bar icon drawer state store.
-@MainActor
-final class DrawerStore: ObservableObject {
-    private(set) var icons: [MenuIcon] = []
-    private(set) var hiddenIDs: Set<CGWindowID> = []
-    private(set) var isBusy: Bool = false
-    @Published var statusMessage: String?
-
-    func setBusy(_ busy: Bool) {
-        guard isBusy != busy else { return }
-        objectWillChange.send()
-        isBusy = busy
-    }
-
-    func update(icons newIcons: [MenuIcon], hiddenIDs newHidden: Set<CGWindowID>, isBusy newBusy: Bool) {
-        guard newIcons != icons || newHidden != hiddenIDs || newBusy != isBusy else { return }
-        objectWillChange.send()
-        icons = newIcons
-        hiddenIDs = newHidden
-        isBusy = newBusy
-    }
-}
-
 /// Isolated launcher metadata store so clipboard copies or app index updates never invalidate `MainSettingsView`.
 @MainActor
 final class LauncherSettingsStore: ObservableObject {

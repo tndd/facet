@@ -26,8 +26,6 @@ final class AppState: ObservableObject {
             if (selectedTab == .performance || selectedTab == .battery) && isSettingsWindowVisible {
                 monitoring.sampleOnce()
                 monitoring.refreshHeavyDashboardData(forcePowerlog: false)
-            } else if selectedTab == .menuBar && isSettingsWindowVisible {
-                refreshDrawerList()
             } else if selectedTab == .dashboard && isSettingsWindowVisible {
                 refreshConflicts()
             }
@@ -57,7 +55,7 @@ final class AppState: ObservableObject {
 
     private let monitoring: TelemetryCoordinator
     private let antiSleep: AntiSleepCoordinator
-    private let menuDrawer: DrawerCoordinator
+    let shelf: ShelfCoordinator
     private let launcher: LauncherCoordinator
     private let notes: NotesCoordinator
     let sound: SoundCoordinator
@@ -68,7 +66,6 @@ final class AppState: ObservableObject {
     var telemetry: LiveTelemetryStore { monitoring.telemetry }
     var analytics: PowerAnalyticsStore { monitoring.analytics }
     let trackpad = TrackpadTelemetryStore()
-    var drawer: DrawerStore { menuDrawer.store }
     var launcherStats: LauncherSettingsStore { launcher.stats }
     var noteStore: NoteStore { notes.store }
     var soundStore: SoundStore { sound.store }
@@ -106,7 +103,7 @@ final class AppState: ObservableObject {
         self.monitoring = TelemetryCoordinator(batteryHistoryURL: environment.batteryHistoryURL)
         self.antiSleep = AntiSleepCoordinator(isStaging: staging)
         self.sound = SoundCoordinator(processingAllowed: !staging)
-        self.menuDrawer = DrawerCoordinator(engine: StorageEngine(defaults: environment.defaults))
+        self.shelf = ShelfCoordinator(engine: ShelfEngine(defaults: environment.defaults))
         self.launcher = LauncherCoordinator(environment: environment, config: loaded, inputEngine: inputEngine, actions: actions)
         weak var weakSelf: AppState?
         self.notes = NotesCoordinator(
@@ -146,24 +143,13 @@ final class AppState: ObservableObject {
         antiSleep.onHelperAvailability = { [weak self] in self?.helperAvailable = $0 }
         antiSleep.onStatusVisualsChanged = visualsChanged
 
-        menuDrawer.engine.ownIconIsHidden = { [weak self] in self?.config.menuBarMode == .hidden }
-        menuDrawer.engine.mover.onMovingChanged = { [weak self] moving in
-            self?.inputEngine.setBypassForDrawer(moving)
-        }
-        menuDrawer.canReconcile = { [weak self] in
+        shelf.canReconcile = { [weak self] in
             guard let self else { return false }
-            return servicesRunning && !servicePolicy.paused
-        }
-        menuDrawer.needsList = { [weak self] in
-            guard let self else { return false }
-            return isSettingsWindowVisible && (selectedTab == .menuBar || selectedTab == .dashboard)
-        }
-        menuDrawer.checkConflicts = { [weak self] in
-            guard let self else { return true }
+            guard servicesRunning, !servicePolicy.paused else { return false }
             refreshConflicts()
-            return conflictingApps.contains(ConflictingApps.menuDrawer)
+            return !conflictingApps.contains(ConflictingApps.menuDrawer)
         }
-        menuDrawer.onStatusVisualsChanged = visualsChanged
+        shelf.onCountChanged = visualsChanged
 
         launcher.config = { [weak self] in self?.config.launcher ?? LauncherConfig() }
         launcher.isPaused = { [weak self] in self?.servicePolicy.paused ?? true }
@@ -193,7 +179,7 @@ final class AppState: ObservableObject {
 
         systemEvents.observePower { [weak self] in self?.handlePowerEvent($0) }
 
-        // In staging preview mode, skip system-wide power assertions & MenuDrawer auto-reconcile
+        // In staging preview mode, skip system-wide power assertions & shelf auto-reconcile
         // so it runs cleanly side-by-side with production /Applications/Facet.app!
         if isStaging {
             refreshConflicts()
@@ -207,19 +193,16 @@ final class AppState: ObservableObject {
             setAntiSleepEnabled(true)
         }
 
-        // Debounced reconcile on app launch/quit and display changes; skips expensive StatusWindows AX IPC
-        // when no drawer icons are stored/saved and the Menu Bar settings pane is not open.
+        // アプリの起動・終了と画面構成の変化のあとに、置き場所を合わせ直す。
         systemEvents.observeAppLaunchAndQuit { [weak self] in
-            self?.menuDrawer.scheduleReconcile(delayNanoseconds: 1_000_000_000)
+            self?.shelf.scheduleReconcile(delayNanoseconds: 1_500_000_000)
         }
         systemEvents.observeScreenChange { [weak self] in
-            self?.menuDrawer.scheduleReconcile(delayNanoseconds: 300_000_000)
+            self?.shelf.scheduleReconcile(delayNanoseconds: 800_000_000)
         }
 
         refreshConflicts()
-        if menuDrawer.engine.hasStoredOrSavedItems {
-            menuDrawer.scheduleReconcile(delayNanoseconds: 800_000_000)
-        }
+        shelf.scheduleReconcile(delayNanoseconds: 1_200_000_000)
     }
 
     private func handlePowerEvent(_ event: ServicePolicy.Event) {
@@ -258,7 +241,6 @@ final class AppState: ObservableObject {
     func shutdownServices() async {
         servicesRunning = false
         wakeRefresh?.cancel()
-        menuDrawer.stop()
         monitoring.stop()
         sound.stop()
         antiSleep.stopMonitoring()
@@ -271,7 +253,7 @@ final class AppState: ObservableObject {
             return
         }
         inputEngine.stop()
-        try? await menuDrawer.engine.restoreAll(keepSelection: true)
+        await shelf.shutdown()
         await antiSleep.shutdown()
     }
 
@@ -304,7 +286,6 @@ final class AppState: ObservableObject {
         ConflictingApps.terminateAll()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.refreshConflicts()
-            self?.refreshDrawerList()
         }
     }
 
@@ -358,9 +339,6 @@ final class AppState: ObservableObject {
         updateForceTouchLiveGate()
         if visible {
             monitoring.settingsBecameVisible()
-            if selectedTab == .menuBar || selectedTab == .dashboard {
-                refreshDrawerList()
-            }
         }
     }
 
@@ -398,20 +376,6 @@ final class AppState: ObservableObject {
 
     func setAntiSleepEnabled(_ enabled: Bool) {
         antiSleep.setEnabled(enabled)
-    }
-
-    // MARK: - MenuDrawer
-
-    func refreshDrawerList() {
-        menuDrawer.refreshList()
-    }
-
-    func toggleDrawerIcon(_ icon: MenuIcon) {
-        menuDrawer.toggle(icon)
-    }
-
-    func restoreAllDrawerIcons() {
-        menuDrawer.restoreAll()
     }
 
     // MARK: - Launcher & Clipboard

@@ -21,7 +21,6 @@ final class DashboardPopoverView: FlippedNSView {
     private let soundClip = FlippedNSView()
     private var soundHost: NSView?
 
-    private let effect = NSVisualEffectView()
     private let titleLabel = NSTextField(labelWithString: "Facet")
     private let settingsButton = NSButton()
     private let metricsSurface = CardSurfaceView()
@@ -35,16 +34,11 @@ final class DashboardPopoverView: FlippedNSView {
     var onOpenPerformance: (() -> Void)?
     var onOpenBattery: (() -> Void)?
     var onToggleAntiSleep: (() -> Void)?
-    var onOpenDrawerSettings: (() -> Void)?
+    var onOpenDrawer: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
         setFrameSize(size)
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        addSubview(effect)
-
         titleLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
         titleLabel.textColor = .secondaryLabelColor
         addSubview(titleLabel)
@@ -77,7 +71,7 @@ final class DashboardPopoverView: FlippedNSView {
         addSubview(antiSleepPill)
 
         drawerPill.symbol = .system("menubar.rectangle")
-        drawerPill.onClick = { [weak self] in self?.onOpenDrawerSettings?() }
+        drawerPill.onClick = { [weak self] in self?.onOpenDrawer?() }
         addSubview(drawerPill)
 
         updateControls(antiSleepOn: false, storedIconCount: 0)
@@ -87,7 +81,6 @@ final class DashboardPopoverView: FlippedNSView {
 
     override func layout() {
         super.layout()
-        effect.frame = bounds
         titleLabel.frame = NSRect(x: 13, y: 11, width: 140, height: 16)
         settingsButton.frame = NSRect(x: bounds.width - 32, y: 7, width: 24, height: 24)
 

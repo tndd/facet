@@ -178,3 +178,8 @@ enum StatusWindows {
         }.sorted { $0.frame.minX < $1.frame.minX }
     }
 }
+
+struct SwitchFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
