@@ -67,6 +67,9 @@ struct ShelfItem: Identifiable, Equatable {
     /// 今の位置（画面左上が原点）。
     func frame(of id: CGWindowID) -> CGRect? { system.frame(id) }
 
+    /// アイコンを置ける場所か。ノッチの左側などは含まない。
+    func canPlace(at point: CGPoint) -> Bool { system.usableAreas().contains { $0.contains(point) } }
+
     private func classify(_ icons: [MenuIcon]) -> [ShelfItem] {
         let innerX = inner?.windowID.flatMap(system.frame)?.midX
         let outerX = outer?.windowID.flatMap(system.frame)?.midX

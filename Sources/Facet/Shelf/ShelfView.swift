@@ -4,6 +4,8 @@ import SwiftUI
 /// 1枚の面が、二段目・整理画面・メニューバーの並びへ形を変える。
 struct ShelfView: View {
     @ObservedObject var model: ShelfModel
+    /// いつもの画面。同じ面に載せておくので、二段目へ変わるときに何も入れ替わらない。
+    let dashboard: NSView?
     let onPress: (ShelfItem) -> Void
     let onEdit: () -> Void
     let onDone: () -> Void
@@ -11,11 +13,15 @@ struct ShelfView: View {
     let onDismiss: () -> Void
     /// メニューバーからの⌘ドラッグ。`onPick` はアイコンを掴めたら `true` を返す。
     let onPick: (CGPoint) -> Bool
+    /// 二段目のアイコンを掴んだ。
+    let onLift: (ShelfItem, CGPoint) -> Void
     let onCarry: (CGPoint) -> Void
     let onDrop: (CGPoint) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lifting = false
 
+    private var inDashboard: Bool { model.stage == .dashboard }
     private var inEdit: Bool { model.stage == .edit }
     private var inShelf: Bool { model.stage == .shelf }
     private var radius: CGFloat { inEdit ? 14 : 12 }
@@ -24,13 +30,14 @@ struct ShelfView: View {
         let area = model.surface
         ZStack(alignment: .topLeading) {
             ShelfMaterial()
-            if let snapshot = model.snapshot {
-                Image(nsImage: snapshot)
-                    .frame(width: snapshot.size.width, height: snapshot.size.height)
+            if let dashboard {
+                Hosted(view: dashboard)
+                    .frame(width: model.dashboardSize.width, height: model.dashboardSize.height)
                     // 消える速さの指定は、面と一緒に動く位置には及ばせない。
-                    .animation(.easeOut(duration: 0.12)) { $0.opacity(model.visible ? 0 : 1) }
+                    .animation(.easeOut(duration: 0.12)) { $0.opacity(inDashboard ? 1 : 0) }
                     .frame(width: area.width, height: area.height, alignment: .top)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(inDashboard)
+                    .accessibilityHidden(!inDashboard)
             }
             lanes.opacity(inEdit ? 1 : 0).allowsHitTesting(inEdit)
             shelfControls(area).opacity(inShelf ? 1 : 0).allowsHitTesting(inShelf)
@@ -48,11 +55,24 @@ struct ShelfView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 透明な部分もこのパネルがクリックを受け取るので、ここで閉じる。
         .background(OutsideClick(action: onDismiss, pick: onPick, carry: onCarry, drop: onDrop))
+        .overlay(alignment: .topLeading) { barMark }
         .overlay(alignment: .topLeading) { carried }
+        .coordinateSpace(name: Self.space)
         .allowsHitTesting(!model.isBusy)
     }
 
     private var receives: Bool { model.incoming.map { model.plan[$0.id] == .shelf } ?? false }
+
+    private static let space = "panel"
+
+    @ViewBuilder private var barMark: some View {
+        if let x = model.barMark {
+            Capsule().fill(Color.accentColor)
+                .frame(width: 3, height: max(12, model.barBottom - 12))
+                .position(x: x, y: model.barBottom / 2)
+                .allowsHitTesting(false)
+        }
+    }
 
     /// カーソルについてくる、運んでいる途中のアイコン。
     @ViewBuilder private var carried: some View {
@@ -68,9 +88,8 @@ struct ShelfView: View {
 
     private var surfaceOpacity: Double {
         switch model.stage {
-        case .origin: return model.visible ? 0 : (model.snapshot == nil ? 0 : 1)
-        case .flight: return 0
-        default: return 1
+        case .origin, .flight: return 0
+        default: return model.visible ? 1 : 0
         }
     }
 
@@ -97,7 +116,7 @@ struct ShelfView: View {
         .scaleEffect(held == nil ? 1 : 1.1)
         .help(item.icon.title)
         .onTapGesture { if inShelf { onPress(item) } }
-        .gesture(drag(item), including: inEdit ? .all : .none)
+        .gesture(drag(item), including: inEdit || inShelf ? .all : .none)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.icon.title)
         .accessibilityAddTraits(.isButton)
@@ -111,15 +130,23 @@ struct ShelfView: View {
         }
         .accessibilityHidden(!model.isShown(item.id))
         .opacity(model.isShown(item.id) ? ((model.isBusy && inShelf) || model.incoming?.id == item.id ? 0.45 : 1) : 0)
-        .allowsHitTesting(model.isShown(item.id))
+        // 運んでいる途中で見えなくなっても、ドラッグは受け取り続ける。
+        .allowsHitTesting(model.isShown(item.id) || model.incoming?.id == item.id)
         .position(x: center.x + (held?.width ?? 0), y: center.y + (held?.height ?? 0))
         .zIndex(held == nil ? 0 : 1)
     }
 
     private func drag(_ item: ShelfItem) -> some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .global)
-            .onChanged { model.dragging = (item.id, $0.translation) }
+        DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                if inEdit { model.dragging = (item.id, value.translation); return }
+                // 途中で取り消された後の動きで、掴み直さない。
+                if !lifting { lifting = true; onLift(item, value.startLocation) }
+                onCarry(value.location)
+            }
             .onEnded { value in
+                if lifting { lifting = false; onDrop(value.location); return }
+                guard inEdit else { return }
                 let from = model.center(of: item.id)
                 let point = CGPoint(x: from.x + value.translation.width, y: from.y + value.translation.height)
                 withAnimation(ShelfMotion.morph(reduceMotion)) {
@@ -215,6 +242,12 @@ private struct HoverHighlight: ViewModifier {
             .background(.primary.opacity(lifted ? 0.16 : (enabled && hovered ? 0.1 : 0)), in: RoundedRectangle(cornerRadius: 8))
             .onHover { hovered = $0 }
     }
+}
+
+private struct Hosted: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 private struct OutsideClick: NSViewRepresentable {

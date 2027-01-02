@@ -4,8 +4,10 @@ import SwiftUI
 /// 二段目の表示状態と、状態ごとの配置。座標はすべてパネル左上が原点。
 @MainActor final class ShelfModel: ObservableObject {
     enum Stage: Equatable {
-        /// 元の場所（ポップオーバーや Facet のアイコン）に重なった形。
+        /// Facet のアイコンに重なった、消えている形。
         case origin(CGRect)
+        /// アイコンのクリックで開く、いつもの画面。
+        case dashboard
         case shelf
         case edit
         /// 二段目のアイコンが本来の位置へ飛んでいく形。
@@ -19,13 +21,18 @@ import SwiftUI
     @Published private(set) var order: [CGWindowID] = []
     @Published var isBusy = false
     @Published var message: String?
-    @Published var snapshot: NSImage?
+    /// いつもの画面の大きさ。
+    @Published var dashboardSize = CGSize.zero
     @Published var dragging: (id: CGWindowID, offset: CGSize)?
 
-    /// メニューバーから⌘ドラッグで運んでいる途中のアイコン。
+    /// 離したときに入る段と、左から何番目か。
+    enum Landing: Equatable { case shelf(Int), bar(Int) }
+
+    /// メニューバーと二段目の間で運んでいる途中のアイコン。
     struct Incoming {
         let id: CGWindowID
         var point: CGPoint
+        fileprivate(set) var landing: Landing?
         fileprivate let plan: [CGWindowID: ShelfTier]
         fileprivate let order: [CGWindowID]
     }
@@ -40,6 +47,10 @@ import SwiftUI
     var anchorX: CGFloat = 0
     var panelWidth: CGFloat = 0
     var barBottom: CGFloat = 0
+    /// Facet のアイコンの中央。
+    var iconX: CGFloat = 0
+    /// メニューバーの差し込む位置。
+    @Published var barMark: CGFloat?
 
     static let chip = CGSize(width: 66, height: 54)
     private static let slot: CGFloat = 38
@@ -54,6 +65,7 @@ import SwiftUI
         history = []
         dragging = nil
         incoming = nil
+        barMark = nil
     }
 
     func ids(in tier: ShelfTier) -> [CGWindowID] { order.filter { plan[$0] == tier } }
@@ -83,7 +95,7 @@ import SwiftUI
         return arranged
     }
 
-    // MARK: - メニューバーからの⌘ドラッグ
+    // MARK: - メニューバーと二段目の間のドラッグ
 
     func beginIncoming(_ id: CGWindowID, at point: CGPoint) {
         incoming = Incoming(id: id, point: point, plan: plan, order: order)
@@ -92,27 +104,46 @@ import SwiftUI
     /// 二段目の上にいれば入る位置。入れた後の幅で数えるので、面が広がっても行き来しない。
     func incomingSlot(at point: CGPoint) -> Int? {
         guard let incoming else { return nil }
-        let count = incoming.order.filter { incoming.plan[$0] == .shelf }.count
+        let count = others(in: .shelf).count
         let tray = shelfRect(count: count + 1)
-        guard tray.union(shelfRect(count: count)).insetBy(dx: -12, dy: -12).contains(point) else { return nil }
+        guard tray.union(shelfRect(count: max(count, ids(in: .shelf).count))).insetBy(dx: -12, dy: -12).contains(point) else { return nil }
         return min(max(Int((point.x - tray.minX - 6) / Self.slot), 0), count)
+    }
+
+    /// 運んでいるものを除いた、掴む前の並び。
+    func others(in tier: ShelfTier) -> [CGWindowID] {
+        guard let incoming else { return [] }
+        return incoming.order.filter { $0 != incoming.id && incoming.plan[$0] == tier }
+    }
+
+    /// 掴む前と置き場所か並びが変わるか。
+    var incomingChanges: Bool {
+        guard let incoming else { return false }
+        return ShelfTier.allCases.contains { tier in incoming.order.filter { incoming.plan[$0] == tier } != ids(in: tier) }
     }
 
     func moveIncoming(to point: CGPoint) { incoming?.point = point }
 
     /// 入る位置を空けて見せる。`nil` なら元の並びに戻す。
-    func previewIncoming(at slot: Int?) {
+    func previewIncoming(at landing: Landing?) {
         guard let incoming else { return }
         plan = incoming.plan
         order = incoming.order
-        guard let slot else { return }
-        order = arranged(incoming.id, to: .shelf, at: slot)
-        plan[incoming.id] = .shelf
+        self.incoming?.landing = landing
+        let tier: ShelfTier, index: Int
+        switch landing {
+        case .shelf(let slot): (tier, index) = (.shelf, slot)
+        case .bar(let slot): (tier, index) = (.bar, slot)
+        case nil: return
+        }
+        order = arranged(incoming.id, to: tier, at: index)
+        plan[incoming.id] = tier
     }
 
     func endIncoming(keep: Bool) {
         if !keep { previewIncoming(at: nil) }
         incoming = nil
+        barMark = nil
     }
 
     func undo() {
@@ -137,6 +168,9 @@ import SwiftUI
     var surface: CGRect {
         switch stage {
         case .origin(let rect): return rect
+        case .dashboard:
+            let x = min(max(8, iconX - dashboardSize.width / 2), panelWidth - 8 - dashboardSize.width)
+            return CGRect(origin: CGPoint(x: x, y: barBottom + 6), size: dashboardSize)
         case .shelf:
             return shelfRect(count: ids(in: .shelf).count)
         case .edit:
@@ -166,6 +200,9 @@ import SwiftUI
         switch stage {
         case .origin(let rect):
             return CGPoint(x: rect.width / 2, y: rect.height / 2)
+        case .dashboard:
+            // 「収納」ボタンのあたりから出てくる。
+            return CGPoint(x: dashboardSize.width - 62, y: 49)
         case .shelf:
             guard tier == .shelf, let index = ids(in: .shelf).firstIndex(of: id) else {
                 return CGPoint(x: surface.width - 36, y: 23)
@@ -187,7 +224,7 @@ import SwiftUI
 
     func isShown(_ id: CGWindowID) -> Bool {
         switch stage {
-        case .origin: return false
+        case .origin, .dashboard: return false
         case .shelf: return plan[id] == .shelf
         case .edit: return true
         case .flight(let frames): return frames[id] != nil

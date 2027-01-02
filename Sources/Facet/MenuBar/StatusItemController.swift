@@ -1,14 +1,14 @@
 import AppKit
 import FacetCore
 
-/// メニューバーのアイコンと、クリックで開くポップオーバー。
+/// メニューバーのアイコンと、クリックで開く画面。
 @MainActor
-final class StatusItemController: NSObject, NSPopoverDelegate {
+final class StatusItemController: NSObject {
     private let state: AppState
     private let onOpenSettings: (SettingsTab?) -> Void
     private let contextMenu: StatusItemMenu
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
+    private var isDashboardVisible = false
     private let dashboardView = DashboardPopoverView()
     private var appearanceObservation: NSKeyValueObservation?
     private var lastExpandedKey: MenuBarRenderer.ExpandedRenderKey?
@@ -19,7 +19,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         self.onOpenSettings = onOpenSettings
         contextMenu = StatusItemMenu(state: state, onOpenSettings: { onOpenSettings(nil) })
         super.init()
-        setupPopover()
+        setupDashboard()
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.updateAppearance() }
         }
@@ -28,7 +28,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// 計測値やスリープ防止の状態が変わったときに、表示中の部分を更新する。
     func refresh() {
         updateAppearance()
-        if popover.isShown {
+        if isDashboardVisible {
             updatePopoverData()
         }
     }
@@ -55,7 +55,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard let item = statusItem else { return }
         switch state.config.menuBarMode {
         case .hidden:
-            popover.performClose(nil)
+            state.shelf.close()
             item.isVisible = false
             lastExpandedKey = nil
             lastSingleIconAntiSleep = nil
@@ -98,33 +98,29 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     // MARK: - Click Popover (MenuPup-style)
-    private func setupPopover() {
-        let controller = NSViewController()
-        controller.view = dashboardView
-        popover.contentViewController = controller
+    private func setupDashboard() {
         dashboardView.installSoundCard(state: state)
         dashboardView.onSizeChange = { [weak self] in
             guard let self else { return }
-            // 開閉の途中の高さが続けて届くので、NSPopover 側のアニメーションは重ねない。
-            let animates = self.popover.animates
-            self.popover.animates = false
-            self.popover.contentSize = self.dashboardView.size
-            self.popover.animates = animates
+            self.state.shelf.resizeDashboard(self.dashboardView.size)
         }
-        popover.contentSize = dashboardView.size
-        popover.behavior = .transient
-        popover.delegate = self
+        state.shelf.dashboard = dashboardView
+        state.shelf.resizeDashboard(dashboardView.size)
+        state.shelf.onDashboardVisible = { [weak self] visible in
+            self?.isDashboardVisible = visible
+            self?.state.setPopoverVisible(visible)
+        }
 
         dashboardView.onSettings = { [weak self] in
-            self?.popover.performClose(nil)
+            self?.state.shelf.close()
             self?.onOpenSettings(nil)
         }
         dashboardView.onOpenPerformance = { [weak self] in
-            self?.popover.performClose(nil)
+            self?.state.shelf.close()
             self?.onOpenSettings(.performance)
         }
         dashboardView.onOpenBattery = { [weak self] in
-            self?.popover.performClose(nil)
+            self?.state.shelf.close()
             self?.onOpenSettings(.battery)
         }
         dashboardView.onToggleAntiSleep = { [weak self] in
@@ -134,13 +130,12 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     private func openShelf() {
-        guard !state.isStaging,
-              let button = statusItem?.button, let window = button.window, let screen = window.screen else {
-            popover.performClose(nil)
+        guard !state.isStaging else {
+            state.shelf.close()
             onOpenSettings(.menuBar)
             return
         }
-        state.shelf.open(under: window.frame, on: screen, from: popover)
+        state.shelf.openShelf()
     }
 
     private func updatePopoverData() {
@@ -162,7 +157,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             return
         }
         guard let event = NSApp.currentEvent else {
-            togglePopover(relativeTo: sender)
+            openDashboard(under: sender)
             return
         }
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
@@ -170,29 +165,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             sender.performClick(nil)
             statusItem?.menu = nil
         } else {
-            togglePopover(relativeTo: sender)
+            openDashboard(under: sender)
         }
     }
 
-    private func togglePopover(relativeTo button: NSStatusBarButton) {
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            updatePopoverData()
-            state.sound.refresh()
-            if !state.isStaging { state.shelf.prepare() }
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            // Make ONLY the popover window key — do NOT call activateAllWindows,
-            // otherwise a background settingsWindow would unexpectedly jump to the front!
-            popover.contentViewController?.view.window?.makeKey()
-        }
-    }
-
-    func popoverDidShow(_ notification: Notification) {
-        state.setPopoverVisible(true)
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        state.setPopoverVisible(false)
+    private func openDashboard(under button: NSStatusBarButton) {
+        guard let window = button.window, let screen = window.screen else { return }
+        updatePopoverData()
+        state.sound.refresh()
+        state.shelf.openDashboard(under: window.frame, on: screen, preparesShelf: !state.isStaging)
     }
 }

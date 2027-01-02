@@ -286,17 +286,39 @@ import AppKit
     for x in stride(from: tray.minX - 40, through: tray.maxX, by: 3) {
         let point = CGPoint(x: x, y: tray.midY)
         let slot = model.incomingSlot(at: point)
-        model.previewIncoming(at: slot)
+        model.previewIncoming(at: slot.map { .shelf($0) })
         precondition(model.incomingSlot(at: point) == slot)
         precondition(model.ids(in: .shelf).firstIndex(of: 1) == slot)
     }
-    model.previewIncoming(at: 0)
+    model.previewIncoming(at: .shelf(0))
     precondition(model.ids(in: .shelf) == [1, 2, 3])
     model.endIncoming(keep: false)
     precondition(model.plan == plan && model.order == order && model.incoming == nil)
     model.beginIncoming(1, at: .zero)
-    model.previewIncoming(at: 2)
+    model.previewIncoming(at: .shelf(2))
     model.endIncoming(keep: true)
     precondition(model.ids(in: .shelf) == [2, 3, 1] && model.incoming == nil)
+
+    // 二段目から運ぶ：バーの指した位置へ入り、掴んだ場所へ戻せば何も変わらない。
+    model.beginIncoming(3, at: .zero)
+    precondition(model.others(in: .shelf) == [2, 1])
+    model.previewIncoming(at: .shelf(1))
+    precondition(!model.incomingChanges)
+    let bars = model.ids(in: .bar)
+    model.previewIncoming(at: .bar(1))
+    precondition(model.incomingChanges && model.ids(in: .shelf) == [2, 1])
+    precondition(model.ids(in: .bar) == [bars[0], 3] + bars.dropFirst())
+    model.previewIncoming(at: .bar(bars.count))
+    precondition(model.ids(in: .bar) == bars + [3])
+    model.endIncoming(keep: false)
+    precondition(model.ids(in: .shelf) == [2, 3, 1] && model.ids(in: .bar) == bars)
+
+    // いつもの画面は、大きさどおりにアイコンの真下へ出て、画面からはみ出さない。
+    model.dashboardSize = CGSize(width: 300, height: 400)
+    model.iconX = 1_000
+    model.stage = .dashboard
+    precondition(model.surface == CGRect(x: 850, y: 43, width: 300, height: 400))
+    model.iconX = 1_460
+    precondition(model.surface.maxX == 1_462)
 }
 #endif

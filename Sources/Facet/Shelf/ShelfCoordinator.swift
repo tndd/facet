@@ -21,9 +21,14 @@ private final class ShelfPanel: NSPanel {
     @Published private(set) var isRestoring = false
     @Published private(set) var restoreFailure: String?
     private(set) var isOpen = false
+    /// 二段目と同じ面に載せる、いつもの画面。
+    var dashboard: NSView?
+    var onDashboardVisible: ((Bool) -> Void)?
     private var panel: ShelfPanel?
+    private var cursorTimer: Timer?
     private var origin = CGRect.zero
     private var monitors: [Any] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var closing: Task<Void, Never>?
     private var opening: Task<Void, Never>?
     private var prepared: (generation: Int, at: Date, items: Task<[ShelfItem], Never>)?
@@ -41,9 +46,9 @@ private final class ShelfPanel: NSPanel {
 
     // MARK: - 開閉
 
-    /// 一覧の取得はほかのアプリへの問い合わせで時間がかかるので、ポップオーバーを開いた時点で始めておく。
-    func prepare() {
-        guard !isOpen, !engine.isBusy else { return }
+    /// 一覧の取得はほかのアプリへの問い合わせで時間がかかるので、画面を開いた時点で始めておく。
+    private func prepare() {
+        guard !engine.isBusy else { return }
         prepared = (engine.generation, Date(), Task { @MainActor [engine] in await engine.items() })
     }
 
@@ -53,99 +58,127 @@ private final class ShelfPanel: NSPanel {
         return await prepared.items.value
     }
 
-    /// - Parameters:
-    ///   - icon: Facet のアイコンの位置（画面座標）。
-    ///   - popover: 変形の出発点。二段目の面が同じ場所に描き終わるまで、閉じずに残す。
-    func open(under icon: NSRect, on screen: NSScreen, from popover: NSPopover?) {
+    /// いつもの画面の大きさが変わった。
+    func resizeDashboard(_ size: CGSize) { model.dashboardSize = size }
+
+    /// Facet のアイコンの下に、いつもの画面を出す。
+    /// - Parameter icon: Facet のアイコンの位置（画面座標）。
+    func openDashboard(under icon: NSRect, on screen: NSScreen, preparesShelf: Bool) {
         guard !isOpen else { return }
-        guard !engine.isBusy else { popover?.performClose(nil); return }
-        closing?.cancel()
-        isOpen = true
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
+        let panel = place(under: icon, on: screen)
+        if preparesShelf { prepare() }
+        model.stage = .dashboard
+        show(panel)
+        onDashboardVisible?(true)
+        withAnimation(.easeOut(duration: 0.12)) { model.visible = true }
+    }
+
+    /// いつもの画面を、同じ面のまま二段目へ変える。
+    func openShelf() {
+        guard isOpen, model.stage == .dashboard, opening == nil else { return }
+        opening = Task { @MainActor in
+            while engine.isBusy, !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
+            let items = await latestItems()
+            guard !Task.isCancelled, isOpen else { return }
+            model.load(items)
+            // 同時に変形を始めると、載せたばかりのアイコンが途中を経ずに現れる。見えない形で1度描いてから動かす。
+            try? await Task.sleep(nanoseconds: 24_000_000)
+            guard !Task.isCancelled, isOpen else { return }
+            stopFollowingCursor()
+            panel?.ignoresMouseEvents = !takesInput
+            animate { model.stage = .shelf }
+            onDashboardVisible?(false)
+            opening = nil
+        }
+    }
+
+    /// 画面を経ずに二段目だけを出す。
+    func open(under icon: NSRect, on screen: NSScreen) {
+        guard !isOpen, !engine.isBusy else { return }
+        let panel = place(under: icon, on: screen)
         opening = Task { @MainActor in
             let items = await latestItems()
             guard !Task.isCancelled else { return }
-            let height = min(820, screen.frame.height)
-            panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), display: false)
-            func local(_ rect: NSRect) -> CGRect {
-                CGRect(x: rect.minX - panel.frame.minX, y: panel.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
-            }
-            origin = local(icon)
-            model.panelWidth = screen.frame.width
-            model.anchorX = origin.maxX
-            model.barBottom = origin.maxY
-            model.visible = false
-            model.message = nil
             model.load(items)
-            let source = popover.flatMap(Self.capture)
-            model.snapshot = source?.image
-            model.stage = .origin(source.map { local($0.frame) } ?? origin)
-            panel.ignoresMouseEvents = !takesInput
-            if let source {
-                // 真下で描き終えてから上を外すので、何も出ていない瞬間がない。
-                panel.level = source.window.level
-                panel.order(.below, relativeTo: source.window.windowNumber)
-            } else {
-                panel.level = .popUpMenu
-                panel.orderFrontRegardless()
-            }
-            installMonitors()
-            panel.contentView?.layoutSubtreeIfNeeded()
-            panel.displayIfNeeded()
-            CATransaction.flush()
-            try? await Task.sleep(nanoseconds: 34_000_000)
-            if let source, let popover { await Self.dissolve(source.window, of: popover) }
+            model.stage = .origin(origin)
+            show(panel)
+            try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled else { return }
-            panel.level = .popUpMenu
-            if takesInput { panel.makeKey() }
             animate {
                 model.visible = true
                 model.stage = .shelf
             }
+            opening = nil
         }
     }
 
-    private static func capture(_ popover: NSPopover) -> (window: NSWindow, frame: NSRect, image: NSImage)? {
-        guard popover.isShown, let view = popover.contentViewController?.view, let window = view.window,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
-        // 背景の素材は写しでは灰色に化けるので外し、面が持つ本物の素材に重ねる。
-        let materials = view.subviews.filter { $0 is NSVisualEffectView && !$0.isHidden }
-        materials.forEach { $0.isHidden = true }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        materials.forEach { $0.isHidden = false }
-        let image = NSImage(size: view.bounds.size)
-        image.addRepresentation(rep)
-        return (window, window.convertToScreen(view.convert(view.bounds, to: nil)), image)
+    private func place(under icon: NSRect, on screen: NSScreen) -> ShelfPanel {
+        closing?.cancel()
+        isOpen = true
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        let height = min(820, screen.frame.height)
+        panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), display: false)
+        origin = CGRect(x: icon.minX - panel.frame.minX, y: panel.frame.maxY - icon.maxY, width: icon.width, height: icon.height)
+        model.panelWidth = screen.frame.width
+        model.anchorX = origin.maxX
+        model.iconX = origin.midX
+        model.barBottom = origin.maxY
+        model.visible = false
+        model.message = nil
+        return panel
     }
 
-    /// 下の面と重なったまま短く溶かして閉じる。吹き出しの矢印や影の差を目立たせない。
-    private static func dissolve(_ window: NSWindow, of popover: NSPopover) async {
-        NSAnimationContext.runAnimationGroup({
-            $0.duration = 0.06
-            window.animator().alphaValue = 0
-        }, completionHandler: nil)
-        try? await Task.sleep(nanoseconds: 70_000_000)
-        let animates = popover.animates
-        popover.animates = false
-        popover.close()
-        popover.animates = animates
-        window.alphaValue = 1
+    private func show(_ panel: ShelfPanel) {
+        // いつもの画面では、面の外のクリックを下のアプリへ通す。
+        panel.ignoresMouseEvents = !takesInput || model.stage == .dashboard
+        panel.orderFrontRegardless()
+        if takesInput { panel.makeKey() }
+        installMonitors()
+        if model.stage == .dashboard { followCursor() }
+    }
+
+    /// パネルは画面の幅いっぱいにあるので、カーソルが面の上にいる間だけ操作を受け取る。
+    private func followCursor() {
+        stopFollowingCursor()
+        guard takesInput else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel, self.model.stage == .dashboard, NSEvent.pressedMouseButtons == 0 else { return }
+                let cursor = NSEvent.mouseLocation
+                let inside = self.model.surface.contains(CGPoint(x: cursor.x - panel.frame.minX, y: panel.frame.maxY - cursor.y))
+                if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cursorTimer = timer
+    }
+
+    private func stopFollowingCursor() {
+        cursorTimer?.invalidate()
+        cursorTimer = nil
     }
 
     func close() {
         guard isOpen, !model.isBusy else { return }
         isOpen = false
         opening?.cancel()
+        opening = nil
+        prepared = nil
         removeMonitors()
+        stopFollowingCursor()
         model.dragging = nil
         model.endIncoming(keep: false)
         panel?.ignoresMouseEvents = true
-        animate { model.stage = .origin(origin) }
+        if model.stage == .dashboard {
+            withAnimation(.easeOut(duration: 0.12)) { model.visible = false }
+            onDashboardVisible?(false)
+        } else {
+            animate { model.stage = .origin(origin) }
+        }
         closing = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: 320_000_000) } catch { return }
             panel?.orderOut(nil)
-            model.snapshot = nil
         }
         payReconcile()
     }
@@ -161,11 +194,13 @@ private final class ShelfPanel: NSPanel {
         panel.hidesOnDeactivate = false
         let host = NSHostingView(rootView: ShelfView(
             model: model,
+            dashboard: dashboard,
             onPress: { [weak self] in self?.press($0) },
             onEdit: { [weak self] in self?.edit() },
             onDone: { [weak self] in self?.finishEditing() },
             onDismiss: { [weak self] in self?.dismiss() },
             onPick: { [weak self] in self?.pick(at: $0) ?? false },
+            onLift: { [weak self] in self?.lift($0, at: $1) },
             onCarry: { [weak self] in self?.carry(to: $0) },
             onDrop: { [weak self] in self?.drop(at: $0) }
         ))
@@ -176,26 +211,59 @@ private final class ShelfPanel: NSPanel {
 
     /// 面の外のクリック。整理中は、まだ反映していない並べ替えを失わないように閉じない（Esc では閉じる）。
     func dismiss() {
-        guard model.stage == .shelf else { return }
+        guard model.stage == .shelf || model.stage == .dashboard else { return }
         close()
+    }
+
+    /// Facet のアイコンを押している。閉じるのはアイコン側の処理に任せ、離したときに開き直さないようにする。
+    private var isPressingIcon: Bool {
+        guard let panel, NSEvent.pressedMouseButtons != 0 else { return false }
+        let cursor = NSEvent.mouseLocation
+        return origin.insetBy(dx: 0, dy: -1).contains(CGPoint(x: cursor.x - panel.frame.minX, y: panel.frame.maxY - cursor.y))
     }
 
     private func installMonitors() {
         removeMonitors()
         guard takesInput else { return }
         if let outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.dismiss() }
+            MainActor.assumeIsolated {
+                guard let self, !self.isPressingIcon else { return }
+                self.dismiss()
+            }
         }) { monitors.append(outside) }
+        // 設定画面など、Facet のほかのウインドウを押したとき。
+        if let own = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let window = event.window, window !== self.panel, window.parent !== self.panel,
+                      CGWindowID(max(0, window.windowNumber)) != self.engine.ownIcon() else { return }
+                self.dismiss()
+            }
+            return event
+        }) { monitors.append(own) }
         if let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             guard event.keyCode == 53 else { return event }
             MainActor.assumeIsolated { self?.close() }
             return nil
         }) { monitors.append(escape) }
+        // ほかのアプリやランチャーへ移ったら、いつもの画面は閉じる。
+        let leave: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.model.stage == .dashboard, !self.isPressingIcon else { return }
+                self.close()
+            }
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers = [
+            (.default, NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main, using: leave)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: leave))
+        ]
     }
 
     private func removeMonitors() {
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
+        observers.forEach { $0.0.removeObserver($0.1) }
+        observers = []
     }
 
     // MARK: - 操作
@@ -223,20 +291,45 @@ private final class ShelfPanel: NSPanel {
         return true
     }
 
+    /// 二段目のアイコンを掴んだ。
+    func lift(_ item: ShelfItem, at point: CGPoint) {
+        guard model.stage == .shelf, !model.isBusy, model.incoming == nil else { return }
+        animate {
+            model.message = nil
+            model.beginIncoming(item.id, at: point)
+        }
+    }
+
     func carry(to point: CGPoint) {
         guard let incoming = model.incoming else { return }
         model.moveIncoming(to: point)
-        let slot = model.incomingSlot(at: point)
-        let now = model.plan[incoming.id] == .shelf ? model.ids(in: .shelf).firstIndex(of: incoming.id) : nil
-        if slot != now { animate { model.previewIncoming(at: slot) } }
+        let landing = landing(at: point)
+        guard landing != incoming.landing else { return }
+        animate { model.previewIncoming(at: landing) }
+        if case .bar(let index) = landing { model.barMark = barMark(at: index) } else { model.barMark = nil }
+    }
+
+    private func landing(at point: CGPoint) -> ShelfModel.Landing? {
+        guard let panel, point.y < model.barBottom else { return model.incomingSlot(at: point).map { .shelf($0) } }
+        let place = CGPoint(x: point.x + panel.frame.minX, y: max(point.y, 1) + panelTop)
+        guard engine.canPlace(at: place) else { return nil }
+        return .bar(model.others(in: .bar).filter { (engine.frame(of: $0)?.midX ?? .infinity) < place.x }.count)
+    }
+
+    /// 実際に入る場所。左隣のアイコンの右端か、先頭ならいちばん左。
+    private func barMark(at index: Int) -> CGFloat? {
+        let row = model.others(in: .bar)
+        let x = index > 0 ? engine.frame(of: row[index - 1])?.maxX
+            : (row + model.locked.map(\.id) + [engine.ownIcon()].compactMap { $0 }).compactMap { engine.frame(of: $0)?.minX }.filter { $0 > 0 }.min()
+        return x.map { $0 - (panel?.frame.minX ?? 0) }
     }
 
     func drop(at point: CGPoint) {
         guard model.incoming != nil else { return }
         carry(to: point)
-        let lands = model.incomingSlot(at: point) != nil
-        animate { model.endIncoming(keep: lands) }
-        if lands { finishEditing() }
+        let changes = model.incomingChanges
+        animate { model.endIncoming(keep: changes) }
+        if changes { finishEditing() }
     }
 
     /// パネルの上端（画面左上が原点）。
