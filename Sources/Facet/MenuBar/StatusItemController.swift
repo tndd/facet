@@ -42,6 +42,7 @@ final class StatusItemController: NSObject {
             item.autosaveName = state.isStaging ? "FacetStagingStatusItem" : "FacetMainStatusItem"
             if let button = item.button {
                 button.target = self
+                _ = StatusItemPressView(button: button)
                 // 長く閉じていたときは、クリックを待たずポインタが入った時点で再描画する。
                 button.addTrackingArea(NSTrackingArea(
                     rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
