@@ -46,6 +46,8 @@ final class StatusItemController: NSObject {
                 button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             }
             statusItem = item
+            // アイコンがバーに置かれてから。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.prewarmDashboard() }
             state.shelf.engine.ownIcon = { [weak item] in
                 guard let item, item.isVisible, let number = item.button?.window?.windowNumber, number > 0 else { return nil }
                 return CGWindowID(number)
@@ -167,6 +169,12 @@ final class StatusItemController: NSObject {
         } else {
             openDashboard(under: sender)
         }
+    }
+
+    private func prewarmDashboard() {
+        guard statusItem?.isVisible == true, let window = statusItem?.button?.window, let screen = window.screen else { return }
+        updatePopoverData()
+        state.shelf.prewarm(under: window.frame, on: screen)
     }
 
     private func openDashboard(under button: NSStatusBarButton) {

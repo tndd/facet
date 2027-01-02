@@ -61,6 +61,25 @@ private final class ShelfPanel: NSPanel {
     /// いつもの画面の大きさが変わった。
     func resizeDashboard(_ size: CGSize) { model.dashboardSize = size }
 
+    /// 面を初めて作って描くのは重いので、最初のクリックを待たせないように、見えない状態で一度済ませる。
+    func prewarm(under icon: NSRect, on screen: NSScreen) {
+        guard panel == nil, !isOpen else { return }
+        let panel = place(under: icon, on: screen)
+        isOpen = false
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        model.stage = .dashboard
+        model.visible = true
+        panel.orderFrontRegardless()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !isOpen else { return }
+            panel.orderOut(nil)
+            model.visible = false
+            panel.alphaValue = 1
+        }
+    }
+
     /// Facet のアイコンの下に、いつもの画面を出す。
     /// - Parameter icon: Facet のアイコンの位置（画面座標）。
     func openDashboard(under icon: NSRect, on screen: NSScreen, preparesShelf: Bool) {
@@ -80,8 +99,8 @@ private final class ShelfPanel: NSPanel {
         }
     }
 
-    /// 二段目と同じばねで、アイコンから広げる・アイコンへたたむ。動きを減らす設定では、濃さだけを変える。
-    private var dashboardMotion: Animation { ShelfMotion.morph(reducesMotion) ?? .easeOut(duration: 0.12) }
+    /// 二段目と似たばねを速くして、アイコンから広げる・アイコンへたたむ。
+    private var dashboardMotion: Animation? { reducesMotion ? nil : .spring(response: 0.22, dampingFraction: 0.86) }
 
     private var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -136,6 +155,7 @@ private final class ShelfPanel: NSPanel {
         isOpen = true
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        panel.alphaValue = 1
         let height = min(820, screen.frame.height)
         panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), display: false)
         origin = CGRect(x: icon.minX - panel.frame.minX, y: panel.frame.maxY - icon.maxY, width: icon.width, height: icon.height)
