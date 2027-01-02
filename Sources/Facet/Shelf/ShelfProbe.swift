@@ -174,6 +174,7 @@ import SwiftUI
             controller.applyMode()
             let shelf = state.shelf
             let savedTiers = UserDefaults.standard.object(forKey: "facet.shelf.tiers")
+            let savedOrder = UserDefaults.standard.object(forKey: "facet.shelf.order")
             @MainActor func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
             @MainActor func until(_ title: String, _ seconds: Double, _ done: @MainActor () -> Bool) async -> Bool {
                 let start = Date()
@@ -216,61 +217,70 @@ import SwiftUI
                 say("移せる他社製アイコンが無い"); exit(1)
             }
             say("対象: \(target.name)")
-            let rightNeighbor = icons.first { $0.frame.minX > target.frame.minX }
+            guard let other = icons.first(where: { $0.isMacStandard && $0.protectedReason == nil && $0.frame.minX >= 0 }) else {
+                say("移せる標準アイコンが無い"); exit(1)
+            }
+            say("相方: \(other.shelfLabel)")
+            let a = target.id, b = other.id
+            var original: [CGWindowID] = []
 
-            @MainActor func place(_ tier: ShelfTier, _ title: String) async {
+            /// 整理画面で並べ替えて「完了」し、画面の並びと実際の並びが一致するかを調べる。
+            @MainActor func arrange(_ title: String, _ change: () -> Void) async {
                 shelf.edit()
                 await pause(0.5)
-                shelf.model.move(target.id, to: tier)
+                change()
+                let wanted = ShelfTier.allCases.map { shelf.model.ids(in: $0) }
                 shelf.finishEditing()
-                _ = await until(title, 8) { !shelf.model.isBusy && shelf.model.items.first { $0.id == target.id }?.tier == tier }
-                await pause(0.6)
-                let x = StatusWindows.frame(target.id).map { Int($0.minX) }
-                say("  位置 x=\(x.map(String.init) ?? "なし") 残った入力状態: \(ShelfDrag.inputState)")
+                _ = await until("\(title) の適用", 10) { !shelf.model.isBusy }
+                await pause(0.8)
+                let actual = await shelf.engine.items().filter { $0.icon.protectedReason == nil }
+                let real = ShelfTier.allCases.map { tier in actual.filter { $0.tier == tier }.map(\.id) }
+                say("  画面 \(wanted) / 実際 \(real) → \(wanted == real && shelf.model.message == nil ? "一致" : "失敗")")
             }
 
-            if await openFromPopover("開く") {
-                await pause(0.7); shot("1-二段目")
-                await place(.shelf, "二段目へ移す")
-                shelf.close()
-                _ = await until("閉じる", 2) { panel() == nil }
-                if await openFromPopover("再び開く") {
-                    await pause(0.7); shot("2-収納後の二段目")
-                    let pid = target.pid
-                    let beforeMenus = ShelfPress.overlays(of: pid)
-                    if let item = shelf.model.items.first(where: { $0.id == target.id }) {
-                        shelf.press(item)
-                        let opened = await until("押すとメニューが開く", 3) { !ShelfPress.overlays(of: pid).subtracting(beforeMenus).isEmpty }
-                        if opened {
-                            say("  メニューが開いた位置のアイコン x=\(StatusWindows.frame(target.id).map { Int($0.minX) } ?? -1)")
-                            await pause(0.4)
-                            let source = CGEventSource(stateID: .hidSystemState)
-                            for down in [true, false] {
-                                CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap)
-                            }
-                        }
-                        _ = await until("閉じたら隠し直す", 5) { !shelf.isOpen && !shelf.engine.isBusy && (StatusWindows.frame(target.id)?.minX ?? -1) < 0 }
+            let parts = controller.probeParts
+            parts.button?.performClick(nil)
+            await pause(0.6)
+            func find(_ view: NSView) -> ControlCenterPillButton? {
+                if let pill = view as? ControlCenterPillButton, pill.title.hasPrefix("収納") { return pill }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            _ = find(parts.dashboard)?.accessibilityPerformPress()
+            var elapsed = 0.0
+            for (index, moment) in [0.06, 0.12, 0.2, 0.8].enumerated() {
+                await pause(moment - elapsed); elapsed = moment
+                shot("開く-\(index + 1)")
+            }
+            original = shelf.model.ids(in: .bar)
+            say("最初の並び: \(original)")
+            if !original.isEmpty {
+                await arrange("バーの中で並び替え") { shelf.model.move(a, to: .bar, at: 2) }
+                await arrange("2個を二段目へ") { shelf.model.move(a, to: .shelf); shelf.model.move(b, to: .shelf) }
+                shot("整理後の二段目")
+                await arrange("二段目の中で並び替え") { shelf.model.move(b, to: .shelf, at: 0) }
+                await arrange("完全に隠すへ逆順で") { shelf.model.move(a, to: .hidden); shelf.model.move(b, to: .hidden) }
+                await arrange("元の場所へ戻す") {
+                    for id in [b, a].sorted(by: { original.firstIndex(of: $0)! < original.firstIndex(of: $1)! }) {
+                        shelf.model.move(id, to: .bar, at: original.firstIndex(of: id)!)
                     }
                 }
-                await pause(0.5)
-                if await openFromPopover("整理し直す") {
-                    await place(.hidden, "完全に隠す")
-                    await pause(0.7); shot("3-完全に隠した後")
-                    say("  二段目に残っていない: \(!shelf.model.ids(in: .shelf).contains(target.id))")
-                    await place(.bar, "メニューバーへ戻す")
-                    shelf.close()
-                    await pause(0.5)
+                // 面の外を実際にクリックする。
+                let source = CGEventSource(stateID: .hidSystemState)
+                let cursor = CGEvent(source: nil)?.location ?? .zero
+                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: CGPoint(x: 200, y: 400), mouseButton: .left)?.post(tap: .cghidEventTap)
+                    await pause(0.05)
                 }
+                CGWarpMouseCursorPosition(cursor)
+                _ = await until("面の外のクリックで閉じる", 2) { !shelf.isOpen && panel() == nil }
             }
-            do {
-                if let rightNeighbor { try await ShelfDrag.move(target.id, beside: rightNeighbor.id, left: true) }
-            } catch { say("元の位置へ戻せない: \(error.localizedDescription)") }
             await shelf.shutdown()
             await pause(1)
             let after = order()
             say("終了後の並び: \(after.joined(separator: " "))")
             say("並びは開始前と同じ: \(before == after)")
             UserDefaults.standard.set(savedTiers, forKey: "facet.shelf.tiers")
+            UserDefaults.standard.set(savedOrder, forKey: "facet.shelf.order")
             say("終了")
             exit(0)
         }
@@ -309,13 +319,20 @@ import SwiftUI
             let top = screen.frame.maxY
             let facet = NSRect(x: screen.frame.maxX - 260, y: top - 37, width: 40, height: 37)
             shelf.open(under: facet, on: screen, from: (NSRect(x: facet.midX - 141, y: top - 37 - 420, width: 282, height: 410), NSImage(size: NSSize(width: 282, height: 410), flipped: false) { rect in
-                NSColor.systemTeal.setFill(); rect.fill(); return true
+                NSColor.systemTeal.setFill(); rect.fill()
+                // 引き伸ばされると楕円になるので、歪みが画像で分かる。
+                NSColor.white.setFill()
+                for row in 0..<6 { for column in 0..<4 {
+                    NSBezierPath(ovalIn: NSRect(x: 16 + column * 68, y: 16 + row * 68, width: 40, height: 40)).fill()
+                } }
+                return true
             }))
-            while !shelf.model.visible { await wait(4) }
+            // 実際と同じように、変形が始まる前に置き場所を決めておく。
+            while shelf.model.items.isEmpty { await wait(1) }
             for id in shelf.model.items.prefix(6).enumerated() {
                 shelf.model.move(id.element.id, to: id.offset < 4 ? .shelf : .hidden)
             }
-            await wait(70); shot("1-開く途中"); await wait(600); shot("2-二段目")
+            await wait(90); shot("1-開く途中"); await wait(600); shot("2-二段目")
             shelf.edit(); await wait(90); shot("3-整理へ変形中"); await wait(600); shot("4-整理")
             withAnimation(ShelfMotion.morph(false)) { shelf.model.stage = .shelf }
             await wait(600)

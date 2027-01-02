@@ -65,7 +65,7 @@ Facet consolidates them into a **single native Swift / AppKit + SwiftUI app** wi
   - **Hidden**: Zero menu bar footprint; reopen settings anytime via a launcher
   - **Single Icon**: Framed icon with three meter bars (turns green when Anti-Sleep is active)
   - **Expanded**: Compact CPU / GPU / RAM bars with a translucent green background when Anti-Sleep is active
-- **Two-tier icon drawer**: Open a second bar from the Facet icon, then drag icons between the menu bar, the second bar and fully hidden (uses Accessibility permission; no Screen Recording permission needed)
+- **Two-tier icon drawer**: Open a second bar from the Facet icon, then drag to move and reorder icons across the menu bar, the second bar and fully hidden (what you see is the real order) (uses Accessibility permission; no Screen Recording permission needed)
 
 ### 5. System Monitoring & Anti-Sleep
 - **Compact click popover**: CPU / GPU / Memory bars, sound controls, remaining time & drain-slope summary, and a 24-hour battery chart

@@ -31,7 +31,7 @@ struct ShelfFailure: LocalizedError {
     var makeSpacer: (_ name: String) -> ShelfSpacer
     var list: @Sendable () -> [MenuIcon]
     var frame: (CGWindowID) -> CGRect?
-    /// アイコンを仕切りの左または右の隣へ移す。
+    /// アイコンを、仕切りや別のアイコンの左または右の隣へ移す。
     var move: (_ icon: CGWindowID, _ spacer: CGWindowID, _ left: Bool) async throws -> Void
     /// アイコンを押し、開いたメニューが閉じるまで待つ。
     var press: (_ icon: MenuIcon) async throws -> Void
@@ -105,7 +105,7 @@ struct ShelfFailure: LocalizedError {
     #endif
 
     static func isPlaced(_ icon: CGRect, beside spacer: CGRect, left: Bool) -> Bool {
-        left ? icon.midX < spacer.midX : icon.midX > spacer.midX
+        abs(left ? icon.maxX - spacer.minX : icon.minX - spacer.maxX) <= 2
     }
 
     static func move(_ icon: CGWindowID, beside spacer: CGWindowID, left: Bool) async throws {

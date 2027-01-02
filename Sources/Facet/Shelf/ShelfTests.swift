@@ -104,6 +104,28 @@ import AppKit
     now = await tiers(engine)
     precondition(now[5] == .shelf && now[3] == .hidden)
 
+    // 指定した並びが、そのまま実際の左右の順になる。動かすのは順が合わないものだけ。
+    func sequence() async -> [CGWindowID] { await engine.items().map(\.id) }
+    var tiersNow = await tiers(engine)
+    try! await engine.apply(tiersNow, order: [3, 5, 2, 4, 1])
+    var arranged = await sequence()
+    precondition(arranged == [3, 5, 2, 4, 1], "\(arranged)")
+    var before = bar.moves
+    try! await engine.apply(tiersNow, order: [3, 5, 2, 4, 1])
+    precondition(bar.moves == before)
+    try! await engine.apply(tiersNow, order: [3, 2, 5, 4, 1])
+    precondition(bar.moves == before + 1)
+    // バーへ戻すときも、指定した位置に入る。
+    try! await engine.apply([1: .bar, 2: .bar, 3: .hidden, 4: .bar, 5: .shelf], order: [3, 5, 4, 2, 1])
+    arranged = await sequence()
+    precondition(arranged == [3, 5, 4, 2, 1], "\(arranged)")
+    before = bar.moves
+    try! await engine.apply([1: .bar, 2: .shelf, 3: .hidden, 4: .bar, 5: .shelf], order: [3, 5, 2, 4, 1])
+    precondition(bar.moves == before + 1)
+    tiersNow = await tiers(engine)
+    precondition(tiersNow[2] == .shelf)
+    precondition(ShelfEngine.settled([1, 2, 3, 4], wanted: [4, 1, 2, 3]) == [1, 2, 3])
+
     // 移動に失敗しても、すでに隠しているものは隠れたままで、記録は実際の並びに合う。
     bar.failMoves = true
     do { try await engine.apply([1: .shelf, 2: .shelf, 3: .hidden, 4: .bar, 5: .shelf]); preconditionFailure("失敗が伝わらない") } catch {}
@@ -151,5 +173,19 @@ import AppKit
     precondition(model.ids(in: .hidden) == [4, 1] && model.canUndo)
     model.undo()
     precondition(model.plan[1] == .bar && !model.canUndo)
+    // 段の中の並び替えと、落とした位置への差し込み。
+    let row = model.ids(in: .bar)
+    model.move(row[0], to: .bar, at: 2)
+    precondition(model.ids(in: .bar)[2] == row[0] && model.ids(in: .bar)[0] == row[1])
+    model.undo()
+    model.move(row[0], to: .bar, at: 0)
+    precondition(!model.canUndo, "同じ場所へ落としても履歴は増えない")
+    model.stage = .edit
+    for (index, id) in model.ids(in: .bar).enumerated() {
+        let drop = model.drop(id, at: model.center(of: id))
+        precondition(drop?.tier == .bar && drop?.index == index)
+    }
+    let shelfDrop = model.drop(1, at: model.center(of: 2))
+    precondition(shelfDrop?.tier == .shelf && shelfDrop?.index == 0)
 }
 #endif

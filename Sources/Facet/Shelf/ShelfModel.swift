@@ -44,12 +44,24 @@ import SwiftUI
 
     func ids(in tier: ShelfTier) -> [CGWindowID] { order.filter { plan[$0] == tier } }
 
-    func move(_ id: CGWindowID, to tier: ShelfTier) {
-        guard plan[id] != tier else { return }
+    /// - Parameter index: 移す先の段で何番目に置くか（左から）。省くと右端。
+    func move(_ id: CGWindowID, to tier: ShelfTier, at index: Int? = nil) {
+        let others = ids(in: tier).filter { $0 != id }
+        let slot = min(max(index ?? others.count, 0), others.count)
+        var arranged = order.filter { $0 != id }
+        if slot < others.count {
+            arranged.insert(id, at: arranged.firstIndex(of: others[slot])!)
+        } else if let last = others.last {
+            arranged.insert(id, at: arranged.firstIndex(of: last)! + 1)
+        } else {
+            arranged.append(id)
+        }
+        var next = plan
+        next[id] = tier
+        guard next != plan || arranged.filter({ next[$0] == tier }) != ids(in: tier) else { return }
         history.append((plan, order))
-        plan[id] = tier
-        order.removeAll { $0 == id }
-        order.append(id)
+        plan = next
+        order = arranged
     }
 
     func undo() {
@@ -130,5 +142,22 @@ import SwiftUI
 
     func lane(at point: CGPoint) -> ShelfTier? {
         lanes.first { $0.rect.insetBy(dx: -8, dy: -4).contains(point) }?.tier
+    }
+
+    /// `id` を `point` で離したときに入る段と、その中の順番。
+    func drop(_ id: CGWindowID, at point: CGPoint) -> (tier: ShelfTier, index: Int)? {
+        guard let tier = lane(at: point), let rect = lanes.first(where: { $0.tier == tier })?.rect else { return nil }
+        let column = min(max(Int((point.x - rect.minX - 6) / Self.chip.width), 0), columns - 1)
+        let row = max(Int((point.y - rect.minY - Self.laneHeader) / Self.chip.height), 0)
+        return (tier, min(row * columns + column, ids(in: tier).filter { $0 != id }.count))
+    }
+
+    /// 段の中で `index` 番目の左端。差し込む位置の目印に使う。
+    func insertionMark(in tier: ShelfTier, at index: Int) -> CGPoint {
+        let rect = lanes.first { $0.tier == tier }!.rect
+        let row = index > 0 && index % columns == 0 ? index / columns - 1 : index / columns
+        let column = index - row * columns
+        return CGPoint(x: rect.minX + 6 + Self.chip.width * CGFloat(column),
+                       y: rect.minY + Self.laneHeader + Self.chip.height * (CGFloat(row) + 0.5))
     }
 }

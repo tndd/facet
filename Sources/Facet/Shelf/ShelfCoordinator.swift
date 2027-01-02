@@ -95,17 +95,24 @@ private final class ShelfPanel: NSPanel {
             model: model,
             onPress: { [weak self] in self?.press($0) },
             onEdit: { [weak self] in self?.edit() },
-            onDone: { [weak self] in self?.finishEditing() }
+            onDone: { [weak self] in self?.finishEditing() },
+            onDismiss: { [weak self] in self?.dismiss() }
         ))
         host.sizingOptions = []
         panel.contentView = host
         return panel
     }
 
+    /// 面の外のクリック。整理中は、まだ反映していない並べ替えを失わないように閉じない（Esc では閉じる）。
+    func dismiss() {
+        guard model.stage == .shelf else { return }
+        close()
+    }
+
     private func installMonitors() {
         removeMonitors()
         if let outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.close() }
+            MainActor.assumeIsolated { self?.dismiss() }
         }) { monitors.append(outside) }
         if let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             guard event.keyCode == 53 else { return event }
@@ -130,13 +137,14 @@ private final class ShelfPanel: NSPanel {
 
     func finishEditing() {
         let plan = model.plan
+        let order = model.order
         setBusy(true)
         animate { model.stage = .shelf }
         Task { @MainActor in
             // 変形が終わってからカーソルを借りる。
             try? await Task.sleep(nanoseconds: 300_000_000)
             var failure: String?
-            do { try await engine.apply(plan) } catch { failure = error.localizedDescription }
+            do { try await engine.apply(plan, order: order) } catch { failure = error.localizedDescription }
             let items = await engine.items()
             animate {
                 model.load(items)

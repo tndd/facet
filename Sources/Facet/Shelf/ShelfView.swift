@@ -7,6 +7,8 @@ struct ShelfView: View {
     let onPress: (ShelfItem) -> Void
     let onEdit: () -> Void
     let onDone: () -> Void
+    /// 面の外がクリックされた。
+    let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -19,8 +21,12 @@ struct ShelfView: View {
         ZStack(alignment: .topLeading) {
             ShelfMaterial()
             if let snapshot = model.snapshot {
-                Image(nsImage: snapshot).resizable()
+                Image(nsImage: snapshot)
+                    .frame(width: snapshot.size.width, height: snapshot.size.height)
                     .opacity(model.visible ? 0 : 1)
+                    // 消える速さの指定は、面と一緒に動く位置には及ばせない。
+                    .animation(.easeOut(duration: 0.12), value: model.visible)
+                    .frame(width: area.width, height: area.height, alignment: .top)
                     .allowsHitTesting(false)
             }
             lanes.opacity(inEdit ? 1 : 0).allowsHitTesting(inEdit)
@@ -36,6 +42,8 @@ struct ShelfView: View {
         .opacity(surfaceOpacity)
         .offset(x: area.minX, y: area.minY)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // 透明な部分もこのパネルがクリックを受け取るので、ここで閉じる。
+        .background(OutsideClick(action: onDismiss))
         .allowsHitTesting(!model.isBusy)
     }
 
@@ -97,7 +105,7 @@ struct ShelfView: View {
                 let point = CGPoint(x: from.x + value.translation.width, y: from.y + value.translation.height)
                 withAnimation(ShelfMotion.morph(reduceMotion)) {
                     model.dragging = nil
-                    if let tier = model.lane(at: point) { model.move(item.id, to: tier) }
+                    if let drop = model.drop(item.id, at: point) { model.move(item.id, to: drop.tier, at: drop.index) }
                 }
             }
     }
@@ -133,9 +141,10 @@ struct ShelfView: View {
     // MARK: - 整理
 
     private var lanes: some View {
-        let target = model.dragging.flatMap { held -> ShelfTier? in
+        let target = model.dragging.flatMap { held -> (id: CGWindowID, tier: ShelfTier, index: Int)? in
             let center = model.center(of: held.id)
-            return model.lane(at: CGPoint(x: center.x + held.offset.width, y: center.y + held.offset.height))
+            let point = CGPoint(x: center.x + held.offset.width, y: center.y + held.offset.height)
+            return model.drop(held.id, at: point).map { (held.id, $0.tier, $0.index) }
         }
         return ZStack(alignment: .topLeading) {
             ForEach(model.lanes, id: \.tier) { lane in
@@ -145,8 +154,16 @@ struct ShelfView: View {
                     .padding(.leading, 10).padding(.top, 7)
                     .frame(width: lane.rect.width, height: lane.rect.height, alignment: .topLeading)
                     .background(.primary.opacity(lane.tier == .hidden ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: target == lane.tier ? 2 : 0))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: target?.tier == lane.tier ? 2 : 0))
                     .offset(x: lane.rect.minX, y: lane.rect.minY)
+            }
+            if let target {
+                // 掴んでいるアイコンを除いた並びで数えるので、元の段では目印を1つ分ずらす。
+                let from = model.ids(in: target.tier).firstIndex(of: target.id)
+                let mark = model.insertionMark(in: target.tier, at: target.index + (from.map { target.index > $0 ? 1 : 0 } ?? 0))
+                Capsule().fill(Color.accentColor)
+                    .frame(width: 2, height: 34)
+                    .offset(x: mark.x - 1, y: mark.y - 17)
             }
         }
     }
@@ -179,6 +196,20 @@ private struct HoverHighlight: ViewModifier {
             .background(.primary.opacity(lifted ? 0.16 : (enabled && hovered ? 0.1 : 0)), in: RoundedRectangle(cornerRadius: 8))
             .onHover { hovered = $0 }
     }
+}
+
+private struct OutsideClick: NSViewRepresentable {
+    let action: () -> Void
+
+    final class View: NSView {
+        var action: () -> Void = {}
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) { action() }
+        override func rightMouseDown(with event: NSEvent) { action() }
+    }
+
+    func makeNSView(context: Context) -> View { View() }
+    func updateNSView(_ view: View, context: Context) { view.action = action }
 }
 
 private struct ShelfMaterial: NSViewRepresentable {

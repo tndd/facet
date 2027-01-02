@@ -11,6 +11,7 @@ struct ShelfItem: Identifiable, Equatable {
 @MainActor final class ShelfEngine {
     static let narrow: CGFloat = 1
     private static let tiersKey = "facet.shelf.tiers"
+    private static let orderKey = "facet.shelf.order"
 
     private let defaults: UserDefaults
     private let system: ShelfSystem
@@ -29,6 +30,11 @@ struct ShelfItem: Identifiable, Equatable {
     private var savedTiers: [String: String] {
         get { defaults.dictionary(forKey: Self.tiersKey) as? [String: String] ?? [:] }
         set { defaults.set(newValue, forKey: Self.tiersKey) }
+    }
+
+    private var savedOrder: [String] {
+        get { defaults.stringArray(forKey: Self.orderKey) ?? [] }
+        set { defaults.set(newValue, forKey: Self.orderKey) }
     }
 
     var isActive: Bool { inner != nil }
@@ -113,21 +119,40 @@ struct ShelfItem: Identifiable, Equatable {
         return try await work()
     }
 
-    /// 置き場所をまとめて変える。途中で失敗しても、動かせた分はそのまま隠す。
-    func apply(_ plan: [CGWindowID: ShelfTier]) async throws {
-        try await exclusively { try await rearrange(plan, remember: true) }
+    /// 置き場所と並びをまとめて変える。途中で失敗しても、動かせた分はそのまま隠す。
+    /// - Parameter order: 左からの並び。省くと今の並びを保つ。
+    func apply(_ plan: [CGWindowID: ShelfTier], order: [CGWindowID]? = nil) async throws {
+        try await exclusively { try await rearrange(plan, order: order, remember: true) }
     }
 
-    private func rearrange(_ plan: [CGWindowID: ShelfTier], remember: Bool) async throws {
+    /// 段ごとの、左からの並び。macOS が移動を禁じる項目は数えない。
+    private func layout(_ items: [ShelfItem], order: [CGWindowID], plan: [CGWindowID: ShelfTier]) -> [ShelfTier: [CGWindowID]] {
+        let movable = items.filter { $0.icon.protectedReason == nil }
+        let tiers = Dictionary(uniqueKeysWithValues: movable.map { ($0.id, plan[$0.id] ?? $0.tier) })
+        let listed = order.filter { tiers[$0] != nil }
+        let all = listed + movable.map(\.id).filter { !listed.contains($0) }
+        return Dictionary(grouping: all) { tiers[$0]! }
+    }
+
+    /// `sequence` のうち、並び順が `wanted` と合っていて動かさずに済む最長の組。
+    static func settled(_ sequence: [CGWindowID], wanted: [CGWindowID]) -> Set<CGWindowID> {
+        let ranked = sequence.compactMap { id in wanted.firstIndex(of: id).map { (id: id, rank: $0) } }
+        var runs: [(rank: Int, ids: [CGWindowID])] = []
+        for item in ranked {
+            let best = runs.filter { $0.rank < item.rank }.max { $0.ids.count < $1.ids.count }
+            runs.append((item.rank, (best?.ids ?? []) + [item.id]))
+        }
+        return Set(runs.max { $0.ids.count < $1.ids.count }?.ids ?? [])
+    }
+
+    private func rearrange(_ plan: [CGWindowID: ShelfTier], order: [CGWindowID]?, remember: Bool) async throws {
         let current = await items()
         let changes = current.filter { item in plan[item.id].map { $0 != item.tier } ?? false }
-        if remember {
-            var saved = savedTiers
-            for item in current { if let key = item.icon.stableKey { saved[key] = (plan[item.id] ?? item.tier).rawValue } }
-            savedTiers = saved
-        }
-        guard !changes.isEmpty else { return }
         if let locked = changes.compactMap(\.icon.protectedReason).first { throw ShelfFailure(message: locked) }
+        if remember { save(current, plan: plan) }
+        let order = order ?? current.map(\.id)
+        let wanted = layout(current, order: order, plan: plan)
+        guard wanted != layout(current, order: current.map(\.id), plan: [:]) else { return }
 
         var failure: Error?
         do {
@@ -135,27 +160,43 @@ struct ShelfItem: Identifiable, Equatable {
             try await setLengths(inner: Self.narrow, outer: Self.narrow)
             onMovingChanged?(true)
             defer { onMovingChanged?(false) }
-            for item in changes {
-                guard let target = plan[item.id], let innerID = inner?.windowID, let outerID = outer?.windowID else { continue }
-                try requireVisible([item.id, innerID, outerID])
-                switch (item.tier, target) {
-                case (_, .bar): try await system.move(item.id, innerID, false)
-                case (_, .hidden): try await system.move(item.id, outerID, true)
-                case (.hidden, .shelf): try await system.move(item.id, outerID, false)
-                case (_, .shelf): try await system.move(item.id, innerID, true)
+            guard let innerID = inner?.windowID, let outerID = outer?.windowID else {
+                throw ShelfFailure(message: "仕切りを置けませんでした")
+            }
+            let shown = await items()
+            let have = layout(shown, order: shown.map(\.id), plan: [:])
+            func move(_ id: CGWindowID, beside neighbor: CGWindowID, left: Bool) async throws {
+                try requireVisible([id, neighbor])
+                try await system.move(id, neighbor, left)
+            }
+            // 完全に隠す段は右から、ほかは左から、仕切りを起点に順に並べる。
+            let hidden = wanted[.hidden] ?? []
+            let staying = Self.settled(have[.hidden] ?? [], wanted: hidden)
+            for (index, id) in hidden.enumerated().reversed() where !staying.contains(id) {
+                try await move(id, beside: index + 1 < hidden.count ? hidden[index + 1] : outerID, left: true)
+            }
+            for (tier, boundary) in [(ShelfTier.shelf, outerID), (.bar, innerID)] {
+                let row = wanted[tier] ?? []
+                let staying = Self.settled(have[tier] ?? [], wanted: row)
+                for (index, id) in row.enumerated() where !staying.contains(id) {
+                    try await move(id, beside: index > 0 ? row[index - 1] : boundary, left: false)
                 }
             }
         } catch { failure = error }
 
         let now = await items()
-        if remember {
-            // 実際に動いた結果を正とする。
-            var saved = savedTiers
-            for item in now { if let key = item.icon.stableKey { saved[key] = item.tier.rawValue } }
-            savedTiers = saved
-        }
+        // 実際に動いた結果を正とする。
+        if remember { save(now, plan: [:]) }
         if now.contains(where: { $0.tier != .bar }) { try await conceal() } else { removeSpacers() }
         if let failure { throw failure }
+    }
+
+    private func save(_ items: [ShelfItem], plan: [CGWindowID: ShelfTier]) {
+        var tiers = savedTiers
+        for item in items { if let key = item.icon.stableKey { tiers[key] = (plan[item.id] ?? item.tier).rawValue } }
+        savedTiers = tiers
+        let present = items.compactMap(\.icon.stableKey)
+        savedOrder = present + savedOrder.filter { !present.contains($0) }
     }
 
     private func requireVisible(_ ids: [CGWindowID]) throws {
@@ -191,11 +232,20 @@ struct ShelfItem: Identifiable, Equatable {
             if !isActive { try await makeSpacers() }
             let saved = savedTiers
             var plan: [CGWindowID: ShelfTier] = [:]
-            for item in await items() where item.icon.protectedReason == nil {
+            let found = await items()
+            for item in found where item.icon.protectedReason == nil {
                 let known = item.icon.stableKey.flatMap { saved[$0] }.flatMap(ShelfTier.init)
                 plan[item.id] = known ?? (item.tier == .bar ? .bar : .shelf)
             }
-            try await rearrange(plan, remember: false)
+            // 隠す側は覚えた並びに戻す。メニューバーは、手で並べ替えた今の順を保つ。
+            let rank = Dictionary(savedOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            let hiddenSide = found.filter { plan[$0.id] != .bar }.enumerated().sorted { a, b in
+                let x = a.element.icon.stableKey.flatMap { rank[$0] } ?? Int.max
+                let y = b.element.icon.stableKey.flatMap { rank[$0] } ?? Int.max
+                return x == y ? a.offset < b.offset : x < y
+            }.map(\.element.id)
+            let order = hiddenSide + found.filter { plan[$0.id] == .bar }.map(\.id)
+            try await rearrange(plan, order: order, remember: false)
             if await items().contains(where: { $0.tier != .bar }) { try await conceal() } else { removeSpacers() }
         }
     }
