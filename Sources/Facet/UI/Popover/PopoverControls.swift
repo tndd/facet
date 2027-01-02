@@ -168,20 +168,31 @@ final class ControlCenterPillButton: FlippedNSView {
         // 下のカードと角丸をそろえる。
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
 
+        // ライトでは半透明の黒だと下の白いカードより沈むため、白い面に輪郭と影を付けて浮かせる。
+        let raised = !dark && !isActive
         let bg: NSColor
         if isActive {
             bg = activeTint.blended(withFraction: isPressed ? 0.18 : (isHovered ? 0.08 : 0), of: .black) ?? activeTint
+        } else if dark {
+            bg = NSColor.white.withAlphaComponent(isPressed ? 0.18 : (isHovered ? 0.13 : 0.08))
         } else {
-            let baseAlpha: CGFloat = dark ? (isPressed ? 0.18 : (isHovered ? 0.13 : 0.08))
-                                          : (isPressed ? 0.12 : (isHovered ? 0.08 : 0.05))
-            bg = (dark ? NSColor.white : NSColor.black).withAlphaComponent(baseAlpha)
+            bg = NSColor(white: isPressed ? 0.88 : (isHovered ? 0.95 : 1), alpha: 1)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        if raised && !isPressed {
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
+            shadow.shadowBlurRadius = 2
+            shadow.shadowOffset = NSSize(width: 0, height: -1)
+            shadow.set()
         }
         bg.setFill()
         path.fill()
+        NSGraphicsContext.restoreGraphicsState()
 
         let border: NSColor = isActive
             ? activeTint.withAlphaComponent(0.45)
-            : (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08))
+            : (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.20))
         border.setStroke()
         path.lineWidth = 0.6
         path.stroke()
