@@ -26,6 +26,14 @@ if CommandLine.arguments.contains("--check-trackpad") {
     exit(0)
 }
 
+if CommandLine.arguments.contains("--check-shelf-target") {
+    MainActor.assumeIsolated { ShelfProbe.runTarget() }
+}
+if let index = CommandLine.arguments.firstIndex(of: "--check-shelf"), CommandLine.arguments.count > index + 1 {
+    let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+    MainActor.assumeIsolated { ShelfProbe.run(output: output) }
+}
+
 if CommandLine.arguments.dropFirst().first == "--regression-tests" {
     try MainActor.assumeIsolated { try runRegressionTests() }
     exit(0)
