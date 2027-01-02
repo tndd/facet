@@ -192,7 +192,7 @@ final class StatusItemController: NSObject {
     private func openDashboard(under button: NSStatusBarButton) {
         guard let window = button.window, let screen = window.screen else { return }
         updatePopoverData()
-        state.sound.refresh()
+        state.sound.dashboardWillOpen()
         state.shelf.openDashboard(under: window.frame, on: screen, preparesShelf: !state.isStaging)
     }
 }
