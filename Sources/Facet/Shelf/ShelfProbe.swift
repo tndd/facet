@@ -119,9 +119,12 @@ import SwiftUI
                 try await engine.press(shelf) { say("  戻った位置: \($0.values.map { Int($0.minX) })") }
                 await watcher.value
                 _ = await dump("押し終わり \(String(format: "%.2f", Date().timeIntervalSince(start)))秒")
-                try await step("入れ替え", [a: .hidden, b: .shelf])
+                for round in 1...4 {
+                    try await step("入れ替え\(round)", round % 2 == 1 ? [a: .hidden, b: .shelf] : [a: .shelf, b: .hidden])
+                    say("  残った入力状態: " + ShelfDrag.inputState + (ShelfDrag.userIsIdle() ? "" : " → 失敗"))
+                }
                 try await step("すべてバーへ", [a: .bar, b: .bar])
-            } catch { say("エラー: \(error.localizedDescription)"); _ = await dump("エラー時") }
+            } catch { say("エラー: \(error.localizedDescription) " + ShelfDrag.inputState); _ = await dump("エラー時") }
             await engine.shutdown()
             try? await Task.sleep(nanoseconds: 500_000_000)
             say("他のアイコンの並びは不変: \(before == others())")

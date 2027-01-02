@@ -87,13 +87,22 @@ struct ShelfFailure: LocalizedError {
 
 /// macOS 標準の「⌘ を押しながらドラッグ」を再現して、アイコンの並びを変える。
 @MainActor enum ShelfDrag {
-    private static func userIsIdle() -> Bool {
+    static func userIsIdle() -> Bool {
         let held = CGEventSource.flagsState(.hidSystemState)
             .intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
         return held.isEmpty
             && !CGEventSource.buttonState(.hidSystemState, button: .left)
             && !CGEventSource.buttonState(.hidSystemState, button: .right)
     }
+
+    #if DEBUG
+    static var inputState: String {
+        func state(_ id: CGEventSourceStateID) -> String {
+            String(format: "0x%llx", CGEventSource.flagsState(id).rawValue) + (CGEventSource.buttonState(id, button: .left) ? "+左ボタン" : "")
+        }
+        return "hid=\(state(.hidSystemState)) session=\(state(.combinedSessionState))"
+    }
+    #endif
 
     static func isPlaced(_ icon: CGRect, beside spacer: CGRect, left: Bool) -> Bool {
         left ? icon.midX < spacer.midX : icon.midX > spacer.midX
@@ -137,9 +146,16 @@ struct ShelfFailure: LocalizedError {
             CGWarpMouseCursorPosition(cursor)
             CGDisplayShowCursor(CGMainDisplayID())
         }
+        func release() {
+            post(.leftMouseUp, to)
+            // ⌘ 付きのイベントだけで終えると、システムに ⌘ が押されたままの状態として残る。
+            let clear = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: cursor, mouseButton: .left)
+            clear?.flags = []
+            clear?.post(tap: .cghidEventTap)
+        }
         post(.leftMouseDown, from)
-        // 途中で取り消されても、ボタンを押したままにはしない。
-        defer { post(.leftMouseUp, to) }
+        // 途中で取り消されても、ボタンや ⌘ を押したままにはしない。
+        defer { release() }
         try await Task.sleep(nanoseconds: 30_000_000)
         let steps = 10
         for step in 1...steps {
