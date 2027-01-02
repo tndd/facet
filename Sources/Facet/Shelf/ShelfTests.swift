@@ -90,6 +90,7 @@ import AppKit
 
     let bar = FakeBar()
     let engine = ShelfEngine(defaults: defaults, system: bar.system())
+    await checkDashboardWarmup(engine)
     func tiers(_ engine: ShelfEngine) async -> [CGWindowID: ShelfTier] {
         Dictionary(uniqueKeysWithValues: await engine.items().map { ($0.id, $0.tier) })
     }
@@ -237,6 +238,29 @@ import AppKit
     precondition(!moving && !engine.isBusy && moves == 1)
     _ = await work.result
     precondition(bar.moves == moves)
+}
+
+/// 準備中に開き、そのまま閉じて開き直しても、古い後始末が表示を取り消さない。
+@MainActor private func checkDashboardWarmup(_ engine: ShelfEngine) async {
+    _ = NSApplication.shared
+    guard let screen = NSScreen.main else { return }
+    let shelf = ShelfCoordinator(engine: engine)
+    shelf.takesInput = false
+    shelf.resizeDashboard(CGSize(width: 282, height: 372))
+    let icon = CGRect(x: screen.frame.midX, y: screen.frame.maxY - 24, width: 24, height: 24)
+    var changes: [Bool] = []
+    shelf.onDashboardVisible = { changes.append($0) }
+    precondition(shelf.canPrewarmDashboard)
+    shelf.prewarm(under: icon, on: screen)
+    precondition(!shelf.isOpen && !shelf.canPrewarmDashboard && changes.isEmpty)
+    shelf.openDashboard(under: icon, on: screen, preparesShelf: false)
+    shelf.close()
+    precondition(!shelf.canPrewarmDashboard)
+    shelf.openDashboard(under: icon, on: screen, preparesShelf: false)
+    try? await Task.sleep(for: .milliseconds(400))
+    precondition(shelf.isOpen && shelf.model.visible && shelf.model.folded == nil)
+    shelf.close()
+    precondition(changes == [true, false, true, false])
 }
 
 @MainActor private func checkShelfLayout() {

@@ -42,12 +42,15 @@ final class StatusItemController: NSObject {
             item.autosaveName = state.isStaging ? "FacetStagingStatusItem" : "FacetMainStatusItem"
             if let button = item.button {
                 button.target = self
+                // 長く閉じていたときは、クリックを待たずポインタが入った時点で再描画する。
+                button.addTrackingArea(NSTrackingArea(
+                    rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                    owner: self, userInfo: nil
+                ))
                 button.action = #selector(statusItemClicked(_:))
                 button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             }
             statusItem = item
-            // アイコンがバーに置かれてから。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.prewarmDashboard() }
             state.shelf.engine.ownIcon = { [weak item] in
                 guard let item, item.isVisible, let number = item.button?.window?.windowNumber, number > 0 else { return nil }
                 return CGWindowID(number)
@@ -66,6 +69,8 @@ final class StatusItemController: NSObject {
             lastSingleIconAntiSleep = nil
             item.isVisible = true
             updateAppearance()
+            // アイコンの配置が確定する次のイベントループで初回描画を済ませる。
+            DispatchQueue.main.async { [weak self] in self?.prewarmDashboard() }
         }
     }
 
@@ -171,8 +176,15 @@ final class StatusItemController: NSObject {
         }
     }
 
+    @objc private func mouseEntered(with event: NSEvent) {
+        prewarmDashboard()
+    }
+
+    @objc private func mouseExited(with event: NSEvent) {}
+
     private func prewarmDashboard() {
-        guard statusItem?.isVisible == true, let window = statusItem?.button?.window, let screen = window.screen else { return }
+        guard state.shelf.canPrewarmDashboard, statusItem?.isVisible == true,
+              let window = statusItem?.button?.window, let screen = window.screen else { return }
         updatePopoverData()
         state.shelf.prewarm(under: window.frame, on: screen)
     }

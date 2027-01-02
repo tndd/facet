@@ -61,22 +61,33 @@ private final class ShelfPanel: NSPanel {
     /// いつもの画面の大きさが変わった。
     func resizeDashboard(_ size: CGSize) { model.dashboardSize = size }
 
-    /// 面を初めて作って描くのは重いので、最初のクリックを待たせないように、見えない状態で一度済ませる。
+    private var lastDashboardUse: ContinuousClock.Instant?
+
+    // 通り過ぎるたびに描画しない。閉じる途中の再配置も避ける。
+    var canPrewarmDashboard: Bool {
+        guard !isOpen else { return false }
+        guard let lastDashboardUse else { return true }
+        return lastDashboardUse.duration(to: .now) >= .seconds(10)
+    }
+
+    /// 起動時と、しばらく使わなかった後のポインタ進入時に実寸で描画する。
     func prewarm(under icon: NSRect, on screen: NSScreen) {
-        guard panel == nil, !isOpen else { return }
+        guard canPrewarmDashboard else { return }
+        lastDashboardUse = .now
         let panel = place(under: icon, on: screen)
         isOpen = false
         panel.alphaValue = 0
+        model.folded = nil
         panel.ignoresMouseEvents = true
         model.stage = .dashboard
         model.visible = true
         panel.orderFrontRegardless()
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !isOpen else { return }
+        // 実際の開閉が始まったら place がこの後始末を取り消す。
+        closing = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             panel.orderOut(nil)
             model.visible = false
-            panel.alphaValue = 1
+            model.folded = reducesMotion ? nil : origin
         }
     }
 
@@ -155,12 +166,10 @@ private final class ShelfPanel: NSPanel {
         isOpen = true
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        panel.alphaValue = 1
         let height = min(820, screen.frame.height)
         panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), display: false)
         origin = CGRect(x: icon.minX - panel.frame.minX, y: panel.frame.maxY - icon.maxY, width: icon.width, height: icon.height)
         model.panelWidth = screen.frame.width
-        model.folded = nil
         model.anchorX = origin.maxX
         model.iconX = origin.midX
         model.barBottom = origin.maxY
@@ -172,6 +181,12 @@ private final class ShelfPanel: NSPanel {
     private func show(_ panel: ShelfPanel) {
         // いつもの画面では、面の外のクリックを下のアプリへ通す。
         panel.ignoresMouseEvents = !takesInput || model.stage == .dashboard
+        if panel.alphaValue == 0 {
+            // 準備中の実寸の面が一瞬見えないよう、開始位置を反映してから表示する。
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            panel.alphaValue = 1
+        }
         panel.orderFrontRegardless()
         if takesInput { panel.makeKey() }
         installMonitors()
@@ -210,6 +225,7 @@ private final class ShelfPanel: NSPanel {
         model.dragging = nil
         model.endIncoming(keep: false)
         panel?.ignoresMouseEvents = true
+        lastDashboardUse = .now
         if model.stage == .dashboard {
             withAnimation(dashboardMotion) {
                 model.folded = reducesMotion ? nil : origin
