@@ -124,6 +124,32 @@ import SwiftUI
                     say("  残った入力状態: " + ShelfDrag.inputState + (ShelfDrag.userIsIdle() ? "" : " → 失敗"))
                 }
                 try await step("すべてバーへ", [a: .bar, b: .bar])
+
+                // 画面側の処理も通す：開く → 整理 → 完了 → 閉じる → 開く → 押す。
+                let screenSide = ShelfCoordinator(engine: engine)
+                let screen = NSScreen.screens[0]
+                let icon = NSRect(x: screen.frame.maxX - 300, y: screen.frame.maxY - 37, width: 40, height: 37)
+                @MainActor func until(_ title: String, _ seconds: Double, _ done: () -> Bool) async {
+                    let start = Date()
+                    while !done(), Date().timeIntervalSince(start) < seconds { try? await Task.sleep(nanoseconds: 20_000_000) }
+                    say("画面 \(title): \(done() ? "成功" : "失敗") \(String(format: "%.2f", Date().timeIntervalSince(start)))秒 \(screenSide.model.message ?? "")")
+                }
+                func panelVisible() -> Bool { NSApp.windows.contains { $0 is NSPanel && $0.isVisible } }
+                screenSide.open(under: icon, on: screen, from: nil)
+                await until("開く", 2) { screenSide.model.stage == .shelf && panelVisible() }
+                screenSide.edit()
+                screenSide.model.move(a, to: .shelf)
+                screenSide.model.move(b, to: .hidden)
+                screenSide.finishEditing()
+                await until("完了で置き場所が変わる", 6) { !screenSide.model.isBusy && screenSide.storedCount == 1 }
+                screenSide.close()
+                await until("閉じる", 2) { !panelVisible() }
+                screenSide.open(under: icon, on: screen, from: nil)
+                await until("再び開く", 2) { screenSide.model.stage == .shelf && screenSide.model.ids(in: .shelf) == [a] }
+                screenSide.press(screenSide.model.items.first { $0.id == a }!)
+                await until("押すとバーへ変形する", 2) { if case .flight = screenSide.model.stage { return true } else { return false } }
+                await until("メニューが閉じたら片付く", 4) { !screenSide.isOpen && !panelVisible() && !engine.isBusy }
+                try await engine.apply([a: .bar, b: .bar])
             } catch { say("エラー: \(error.localizedDescription) " + ShelfDrag.inputState); _ = await dump("エラー時") }
             await engine.shutdown()
             try? await Task.sleep(nanoseconds: 500_000_000)
