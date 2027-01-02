@@ -29,6 +29,10 @@ if CommandLine.arguments.contains("--check-trackpad") {
 if CommandLine.arguments.contains("--check-shelf-target") {
     MainActor.assumeIsolated { ShelfProbe.runTarget() }
 }
+if let index = CommandLine.arguments.firstIndex(of: "--check-shelf-real"), CommandLine.arguments.count > index + 1 {
+    let folder = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+    MainActor.assumeIsolated { ShelfProbe.runReal(folder: folder) }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--check-shelf-ui"), CommandLine.arguments.count > index + 1 {
     let folder = URL(fileURLWithPath: CommandLine.arguments[index + 1])
     MainActor.assumeIsolated { ShelfProbe.runUI(folder: folder) }

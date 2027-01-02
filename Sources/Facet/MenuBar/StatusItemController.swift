@@ -33,6 +33,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
     }
 
+    #if DEBUG
+    /// 実機検証で、本物のアイコンと「収納」ボタンを押すための入口。
+    var probeParts: (button: NSStatusBarButton?, dashboard: NSView) { (statusItem?.button, dashboardView) }
+    #endif
+
     // MARK: - Menu Bar 3 Modes (Hidden / Single Icon / Expanded)
     func applyMode() {
         // Keep the same NSStatusItem alive and toggle `isVisible` instead of calling `removeStatusItem`.

@@ -158,6 +158,126 @@ import SwiftUI
         app.run()
     }
 
+    /// `--check-shelf-real`：本物の「収納」ボタンから開き、他社製アイコンを1個だけ移して元の並びへ戻す。
+    /// 起動中の Facet は先に終了させておく。
+    static func runReal(folder: URL) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        var log = ""
+        func say(_ text: String) {
+            log += text + "\n"
+            try? log.write(to: folder.appendingPathComponent("real.log"), atomically: true, encoding: .utf8)
+        }
+        Task { @MainActor in
+            let state = AppState()
+            let controller = StatusItemController(state: state) { _ in say("設定画面を開こうとした → 失敗") }
+            controller.applyMode()
+            let shelf = state.shelf
+            let savedTiers = UserDefaults.standard.object(forKey: "facet.shelf.tiers")
+            @MainActor func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+            @MainActor func until(_ title: String, _ seconds: Double, _ done: @MainActor () -> Bool) async -> Bool {
+                let start = Date()
+                while !done(), Date().timeIntervalSince(start) < seconds { await pause(0.02) }
+                let ok = done()
+                say("\(title): \(ok ? "成功" : "失敗") \(String(format: "%.2f", Date().timeIntervalSince(start)))秒 \(shelf.model.message ?? "")")
+                return ok
+            }
+            @MainActor func panel() -> NSWindow? { NSApp.windows.first { $0 is NSPanel && $0.isVisible && $0.level == .popUpMenu && $0.frame.height > 300 } }
+            @MainActor func shot(_ name: String) {
+                guard let window = panel(), let screen = window.screen,
+                      let image = CGWindowListCreateImage(CGRect(x: screen.frame.maxX - 760, y: 0, width: 760, height: 420),
+                                                          .optionIncludingWindow, CGWindowID(window.windowNumber), .nominalResolution) else { return }
+                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                    .write(to: folder.appendingPathComponent(name + ".png"))
+            }
+            /// 画面に出ている他社・標準アイコンの並び（左から）。
+            @MainActor func order() -> [String] {
+                StatusWindows.list(excludingPID: getpid()).filter { $0.frame.minX >= 0 }.map { "\($0.bundleID)#\($0.id)" }
+            }
+            @MainActor func openFromPopover(_ title: String) async -> Bool {
+                let parts = controller.probeParts
+                parts.button?.performClick(nil)
+                await pause(0.6)
+                func find(_ view: NSView) -> ControlCenterPillButton? {
+                    if let pill = view as? ControlCenterPillButton, pill.title.hasPrefix("収納") { return pill }
+                    return view.subviews.lazy.compactMap(find).first
+                }
+                guard let pill = find(parts.dashboard), parts.dashboard.window != nil else { say("\(title): ポップオーバーの「収納」が無い → 失敗"); return false }
+                guard pill.accessibilityPerformPress() else { return false }
+                return await until("\(title)（「収納」ボタン → 二段目）", 2) { shelf.model.stage == .shelf && panel() != nil }
+            }
+
+            await pause(1.5)
+            say("アクセシビリティ: \(AXIsProcessTrusted())")
+            let before = order()
+            say("開始前の並び: \(before.joined(separator: " "))")
+            let icons = StatusWindows.list(excludingPID: getpid())
+            guard let target = icons.first(where: { !$0.isMacStandard && $0.protectedReason == nil && $0.stableKey != nil && $0.frame.minX >= 0 && $0.frame.width < 60 }) else {
+                say("移せる他社製アイコンが無い"); exit(1)
+            }
+            say("対象: \(target.name)")
+            let rightNeighbor = icons.first { $0.frame.minX > target.frame.minX }
+
+            @MainActor func place(_ tier: ShelfTier, _ title: String) async {
+                shelf.edit()
+                await pause(0.5)
+                shelf.model.move(target.id, to: tier)
+                shelf.finishEditing()
+                _ = await until(title, 8) { !shelf.model.isBusy && shelf.model.items.first { $0.id == target.id }?.tier == tier }
+                await pause(0.6)
+                let x = StatusWindows.frame(target.id).map { Int($0.minX) }
+                say("  位置 x=\(x.map(String.init) ?? "なし") 残った入力状態: \(ShelfDrag.inputState)")
+            }
+
+            if await openFromPopover("開く") {
+                await pause(0.7); shot("1-二段目")
+                await place(.shelf, "二段目へ移す")
+                shelf.close()
+                _ = await until("閉じる", 2) { panel() == nil }
+                if await openFromPopover("再び開く") {
+                    await pause(0.7); shot("2-収納後の二段目")
+                    let pid = target.pid
+                    let beforeMenus = ShelfPress.overlays(of: pid)
+                    if let item = shelf.model.items.first(where: { $0.id == target.id }) {
+                        shelf.press(item)
+                        let opened = await until("押すとメニューが開く", 3) { !ShelfPress.overlays(of: pid).subtracting(beforeMenus).isEmpty }
+                        if opened {
+                            say("  メニューが開いた位置のアイコン x=\(StatusWindows.frame(target.id).map { Int($0.minX) } ?? -1)")
+                            await pause(0.4)
+                            let source = CGEventSource(stateID: .hidSystemState)
+                            for down in [true, false] {
+                                CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap)
+                            }
+                        }
+                        _ = await until("閉じたら隠し直す", 5) { !shelf.isOpen && !shelf.engine.isBusy && (StatusWindows.frame(target.id)?.minX ?? -1) < 0 }
+                    }
+                }
+                await pause(0.5)
+                if await openFromPopover("整理し直す") {
+                    await place(.hidden, "完全に隠す")
+                    await pause(0.7); shot("3-完全に隠した後")
+                    say("  二段目に残っていない: \(!shelf.model.ids(in: .shelf).contains(target.id))")
+                    await place(.bar, "メニューバーへ戻す")
+                    shelf.close()
+                    await pause(0.5)
+                }
+            }
+            do {
+                if let rightNeighbor { try await ShelfDrag.move(target.id, beside: rightNeighbor.id, left: true) }
+            } catch { say("元の位置へ戻せない: \(error.localizedDescription)") }
+            await shelf.shutdown()
+            await pause(1)
+            let after = order()
+            say("終了後の並び: \(after.joined(separator: " "))")
+            say("並びは開始前と同じ: \(before == after)")
+            UserDefaults.standard.set(savedTiers, forKey: "facet.shelf.tiers")
+            say("終了")
+            exit(0)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { say("時間切れ"); exit(1) }
+        app.run()
+    }
+
     /// `--check-shelf-ui`：見本のアイコンで各状態と変形の途中を画像に残す。本物のアイコンは動かさない。
     static func runUI(folder: URL) {
         let app = NSApplication.shared
