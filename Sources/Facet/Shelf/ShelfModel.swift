@@ -22,6 +22,17 @@ import SwiftUI
     @Published var snapshot: NSImage?
     @Published var dragging: (id: CGWindowID, offset: CGSize)?
 
+    /// メニューバーから⌘ドラッグで運んでいる途中のアイコン。
+    struct Incoming {
+        let id: CGWindowID
+        var point: CGPoint
+        fileprivate let plan: [CGWindowID: ShelfTier]
+        fileprivate let order: [CGWindowID]
+    }
+    @Published private(set) var incoming: Incoming?
+    /// macOS が移動を禁じているもの。
+    private(set) var locked: [MenuIcon] = []
+
     private var history: [(plan: [CGWindowID: ShelfTier], order: [CGWindowID])] = []
     var canUndo: Bool { !history.isEmpty }
 
@@ -37,16 +48,28 @@ import SwiftUI
 
     func load(_ items: [ShelfItem]) {
         self.items = items.filter { $0.icon.protectedReason == nil }
+        locked = items.map(\.icon).filter { $0.protectedReason != nil }
         plan = Dictionary(uniqueKeysWithValues: self.items.map { ($0.id, $0.tier) })
         order = self.items.map(\.id)
         history = []
         dragging = nil
+        incoming = nil
     }
 
     func ids(in tier: ShelfTier) -> [CGWindowID] { order.filter { plan[$0] == tier } }
 
     /// - Parameter index: 移す先の段で何番目に置くか（左から）。省くと右端。
     func move(_ id: CGWindowID, to tier: ShelfTier, at index: Int? = nil) {
+        let arranged = arranged(id, to: tier, at: index)
+        var next = plan
+        next[id] = tier
+        guard next != plan || arranged.filter({ next[$0] == tier }) != ids(in: tier) else { return }
+        history.append((plan, order))
+        plan = next
+        order = arranged
+    }
+
+    private func arranged(_ id: CGWindowID, to tier: ShelfTier, at index: Int?) -> [CGWindowID] {
         let others = ids(in: tier).filter { $0 != id }
         let slot = min(max(index ?? others.count, 0), others.count)
         var arranged = order.filter { $0 != id }
@@ -57,12 +80,39 @@ import SwiftUI
         } else {
             arranged.append(id)
         }
-        var next = plan
-        next[id] = tier
-        guard next != plan || arranged.filter({ next[$0] == tier }) != ids(in: tier) else { return }
-        history.append((plan, order))
-        plan = next
-        order = arranged
+        return arranged
+    }
+
+    // MARK: - メニューバーからの⌘ドラッグ
+
+    func beginIncoming(_ id: CGWindowID, at point: CGPoint) {
+        incoming = Incoming(id: id, point: point, plan: plan, order: order)
+    }
+
+    /// 二段目の上にいれば入る位置。入れた後の幅で数えるので、面が広がっても行き来しない。
+    func incomingSlot(at point: CGPoint) -> Int? {
+        guard let incoming else { return nil }
+        let count = incoming.order.filter { incoming.plan[$0] == .shelf }.count
+        let tray = shelfRect(count: count + 1)
+        guard tray.union(shelfRect(count: count)).insetBy(dx: -12, dy: -12).contains(point) else { return nil }
+        return min(max(Int((point.x - tray.minX - 6) / Self.slot), 0), count)
+    }
+
+    func moveIncoming(to point: CGPoint) { incoming?.point = point }
+
+    /// 入る位置を空けて見せる。`nil` なら元の並びに戻す。
+    func previewIncoming(at slot: Int?) {
+        guard let incoming else { return }
+        plan = incoming.plan
+        order = incoming.order
+        guard let slot else { return }
+        order = arranged(incoming.id, to: .shelf, at: slot)
+        plan[incoming.id] = .shelf
+    }
+
+    func endIncoming(keep: Bool) {
+        if !keep { previewIncoming(at: nil) }
+        incoming = nil
     }
 
     func undo() {
@@ -79,13 +129,16 @@ import SwiftUI
         return CGRect(x: x, y: barBottom + 6, width: width, height: height)
     }
 
+    private func shelfRect(count: Int) -> CGRect {
+        let icons = count == 0 ? 168 : CGFloat(count) * Self.slot
+        return rightAligned(width: max(icons + 76, message == nil ? 0 : 330), height: message == nil ? 46 : 72)
+    }
+
     var surface: CGRect {
         switch stage {
         case .origin(let rect): return rect
         case .shelf:
-            let count = ids(in: .shelf).count
-            let icons = count == 0 ? 130 : CGFloat(count) * Self.slot
-            return rightAligned(width: max(icons + 76, message == nil ? 0 : 330), height: message == nil ? 46 : 72)
+            return shelfRect(count: ids(in: .shelf).count)
         case .edit:
             return rightAligned(width: 520, height: lanes.last!.rect.maxY + 50)
         case .flight(let frames):

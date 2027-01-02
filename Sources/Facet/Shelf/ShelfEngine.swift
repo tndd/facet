@@ -19,6 +19,8 @@ struct ShelfItem: Identifiable, Equatable {
     private var outer: ShelfSpacer?
     private(set) var isBusy = false
     private var isStopping = false
+    /// 並べ替えや押下のたびに増える。先に取っておいた一覧が古くなったかを見分ける。
+    private(set) var generation = 0
     /// 画面に出ている Facet 自身のアイコン。これを隠すと、収納を開けなくなる。
     var ownIcon: () -> CGWindowID? = { nil }
     var onChange: (() -> Void)?
@@ -61,6 +63,9 @@ struct ShelfItem: Identifiable, Equatable {
         let icons = await Task.detached(priority: .userInitiated) { list() }.value
         return classify(icons)
     }
+
+    /// 今の位置（画面左上が原点）。
+    func frame(of id: CGWindowID) -> CGRect? { system.frame(id) }
 
     private func classify(_ icons: [MenuIcon]) -> [ShelfItem] {
         let innerX = inner?.windowID.flatMap(system.frame)?.midX
@@ -153,6 +158,7 @@ struct ShelfItem: Identifiable, Equatable {
     private func exclusively<T>(_ work: () async throws -> T) async throws -> T {
         guard !isBusy, !isStopping else { throw ShelfFailure(message: "アイコンを処理中です", isTemporary: true) }
         isBusy = true
+        generation += 1
         defer { isBusy = false; onChange?() }
         return try await work()
     }

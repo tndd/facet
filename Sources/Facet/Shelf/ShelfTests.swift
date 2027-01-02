@@ -276,5 +276,27 @@ import AppKit
     }
     let shelfDrop = model.drop(1, at: model.center(of: 2))
     precondition(shelfDrop?.tier == .shelf && shelfDrop?.index == 0)
+
+    // メニューバーから運ぶ：二段目の上では入る位置が空き、外れれば元へ戻る。同じ場所にいる間は位置が変わらない。
+    model.stage = .shelf
+    let plan = model.plan, order = model.order
+    let tray = model.surface
+    model.beginIncoming(1, at: .zero)
+    precondition(model.incomingSlot(at: CGPoint(x: tray.midX, y: 10)) == nil)
+    for x in stride(from: tray.minX - 40, through: tray.maxX, by: 3) {
+        let point = CGPoint(x: x, y: tray.midY)
+        let slot = model.incomingSlot(at: point)
+        model.previewIncoming(at: slot)
+        precondition(model.incomingSlot(at: point) == slot)
+        precondition(model.ids(in: .shelf).firstIndex(of: 1) == slot)
+    }
+    model.previewIncoming(at: 0)
+    precondition(model.ids(in: .shelf) == [1, 2, 3])
+    model.endIncoming(keep: false)
+    precondition(model.plan == plan && model.order == order && model.incoming == nil)
+    model.beginIncoming(1, at: .zero)
+    model.previewIncoming(at: 2)
+    model.endIncoming(keep: true)
+    precondition(model.ids(in: .shelf) == [2, 3, 1] && model.incoming == nil)
 }
 #endif

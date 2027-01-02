@@ -100,7 +100,7 @@ import SwiftUI
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             say("アクセシビリティ: \(AXIsProcessTrusted())")
-            let others = { StatusWindows.list().filter { $0.pid != pid && $0.pid != getpid() }.map { "\($0.id)@\(Int($0.frame.minX))" } }
+            let others = { StatusWindows.list().filter { $0.pid != pid && $0.pid != getpid() }.map { "\($0.name)#\($0.id)" } }
             let before = others()
             var system = ShelfSystem.live(prefix: spacerPrefix)
             system.list = { StatusWindows.list().filter { $0.pid == pid } }
@@ -156,13 +156,31 @@ import SwiftUI
                 await until("開く", 2) { screenSide.model.stage == .shelf && panelVisible() }
                 screenSide.edit()
                 screenSide.model.move(a, to: .shelf)
-                screenSide.model.move(b, to: .hidden)
+                screenSide.model.move(b, to: .bar)
                 screenSide.finishEditing()
                 await until("完了で置き場所が変わる", 6) { !screenSide.model.isBusy && screenSide.storedCount == 1 }
                 screenSide.dismiss()
                 await until("外側クリックの処理で閉じる", 2) { !panelVisible() }
                 screenSide.open(under: icon, on: screen, from: nil)
                 await until("再び開く", 2) { screenSide.model.stage == .shelf && screenSide.model.ids(in: .shelf) == [a] }
+                // ⌘ドラッグ。本物のカーソルと入力は使わず、面がバーの上でいちばん手前にあることと、受け取った後の動きを分けて確かめる。
+                if let panel = NSApp.windows.first(where: { $0 is NSPanel && $0.isVisible }), let from = StatusWindows.frame(b) {
+                    let tray = screenSide.model.surface
+                    let start = NSPoint(x: from.midX - panel.frame.minX, y: panel.frame.height - from.midY)
+                    // 面は左へ1つ分広がるので、今の左端の少し外が先頭になる。
+                    let end = NSPoint(x: tray.minX - 10, y: panel.frame.height - tray.midY)
+                    panel.ignoresMouseEvents = false
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    let front = NSWindow.windowNumber(at: panel.convertPoint(toScreen: start), belowWindowWithWindowNumber: 0)
+                    say("  バーの上で面が手前: \(front == panel.windowNumber ? "成功" : "失敗")")
+                    for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+                        NSEvent.mouseEvent(with: type, location: point, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(panel.sendEvent)
+                        try await Task.sleep(nanoseconds: 15_000_000)
+                    }
+                }
+                await until("⌘ドラッグで二段目に入る", 6) { !screenSide.model.isBusy && screenSide.model.ids(in: .shelf) == [b, a] && screenSide.storedCount == 2 }
+                say("  二段目の並び: \(screenSide.model.ids(in: .shelf).map { $0 == a ? "a" : "b" }) \(screenSide.storedCount)件")
                 screenSide.press(screenSide.model.items.first { $0.id == a }!)
                 await until("押すとバーへ変形する", 2) { if case .flight = screenSide.model.stage { return true } else { return false } }
                 await until("面が消えたら片付く", 4) { !screenSide.isOpen && !panelVisible() && !engine.isBusy }
@@ -170,7 +188,8 @@ import SwiftUI
             } catch { say("エラー: \(error.localizedDescription) → 失敗"); _ = await dump("エラー時") }
             await engine.shutdown()
             try? await Task.sleep(nanoseconds: 500_000_000)
-            say("他のアイコンの並びは不変: \(before == others())")
+            let after = others()
+            say("他のアイコンの並びは不変: \(before == after)" + (before == after ? "" : " → 失敗 \(before) → \(after)"))
             say("終了")
             cleanUp()
             exit(0)
@@ -200,7 +219,7 @@ import SwiftUI
             shelf.takesInput = false
             @MainActor func shot(_ name: String) {
                 let area = CGRect(x: NSScreen.screens[0].frame.maxX - 760, y: 0, width: 760, height: 460)
-                guard let window = NSApp.windows.first(where: { $0 is NSPanel && $0.isVisible }),
+                guard let window = NSApp.windows.first(where: { $0 is NSPanel && $0.isVisible && $0.frame.width > 1_000 }),
                       let image = CGWindowListCreateImage(area, .optionIncludingWindow, CGWindowID(window.windowNumber), .nominalResolution) else { return }
                 let rep = NSBitmapImageRep(cgImage: image)
                 try? rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
@@ -209,21 +228,68 @@ import SwiftUI
             let screen = NSScreen.screens[0]
             let top = screen.frame.maxY
             let facet = NSRect(x: screen.frame.maxX - 260, y: top - 37, width: 40, height: 37)
-            shelf.open(under: facet, on: screen, from: (NSRect(x: facet.midX - 141, y: top - 37 - 420, width: 282, height: 410), NSImage(size: NSSize(width: 282, height: 410), flipped: false) { rect in
-                NSColor.systemTeal.setFill(); rect.fill()
-                // 引き伸ばされると楕円になるので、歪みが画像で分かる。
-                NSColor.white.setFill()
-                for row in 0..<6 { for column in 0..<4 {
-                    NSBezierPath(ovalIn: NSRect(x: 16 + column * 68, y: 16 + row * 68, width: 40, height: 40)).fill()
-                } }
-                return true
-            }))
+            // 本物のポップオーバーから開き、入れ替わりの間を続けて撮る。何も出ていない瞬間があれば、覆われた割合が落ちる。
+            let anchor = NSPanel(contentRect: facet, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            anchor.level = .statusBar
+            anchor.isOpaque = false
+            anchor.backgroundColor = .clear
+            anchor.contentView = NSView()
+            anchor.orderFrontRegardless()
+            let dashboard = DashboardPopoverView()
+            let content = NSViewController()
+            content.view = dashboard
+            let popover = NSPopover()
+            popover.contentViewController = content
+            popover.contentSize = dashboard.size
+            popover.show(relativeTo: anchor.contentView!.bounds, of: anchor.contentView!, preferredEdge: .minY)
+            shelf.prepare()
+            await wait(700)
+            let before = dashboard.window!.frame
+            let crop = CGRect(x: before.minX, y: top - before.maxY, width: before.width, height: before.height)
+            var film: [(ms: Int, image: CGImage)] = []
+            let began = Date()
+            let filming = Task { @MainActor in
+                while Date().timeIntervalSince(began) < 0.6 {
+                    let ids = NSApp.windows.filter { $0.isVisible && $0 !== anchor }.map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
+                    var raw = ids
+                    let list = CFArrayCreate(nil, &raw, raw.count, nil)!
+                    if let image = CGImage(windowListFromArrayScreenBounds: crop, windowArray: list, imageOption: .nominalResolution) {
+                        film.append((Int(Date().timeIntervalSince(began) * 1_000), image))
+                    }
+                    await wait(8)
+                }
+            }
+            shelf.open(under: facet, on: screen, from: popover)
             // 実際と同じように、変形が始まる前に置き場所を決めておく。
             while shelf.model.items.isEmpty { await wait(1) }
             for id in shelf.model.items.prefix(6).enumerated() {
                 shelf.model.move(id.element.id, to: id.offset < 4 ? .shelf : .hidden)
             }
-            await wait(90); shot("1-開く途中"); await wait(600); shot("2-二段目")
+            await filming.value
+            func coverage(_ image: CGImage) -> Int {
+                let rep = NSBitmapImageRep(cgImage: image)
+                var hit = 0, all = 0
+                // 閉じるまで変わらない、上端近くの帯だけを見る。
+                for x in stride(from: 20, to: rep.pixelsWide - 20, by: 8) { for y in stride(from: 24, to: 44, by: 4) {
+                    all += 1
+                    if (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 { hit += 1 }
+                } }
+                return hit * 100 / max(all, 1)
+            }
+            let report = film.map { "\($0.ms)ms \(coverage($0.image))%" }.joined(separator: "\n")
+            try? report.write(to: folder.appendingPathComponent("film.txt"), atomically: true, encoding: .utf8)
+            for (index, frame) in film.enumerated() {
+                try? NSBitmapImageRep(cgImage: frame.image).representation(using: .png, properties: [:])?
+                    .write(to: folder.appendingPathComponent(String(format: "film-%02d-%03dms.png", index, frame.ms)))
+            }
+            shot("2-二段目")
+            if let id = shelf.model.ids(in: .bar).first {
+                let over = CGPoint(x: shelf.model.surface.midX - 40, y: shelf.model.surface.midY)
+                shelf.model.beginIncoming(id, at: over)
+                shelf.carry(to: over)
+                await wait(500); shot("2b-⌘ドラッグで運ぶ途中")
+                shelf.model.endIncoming(keep: false)
+            }
             shelf.edit(); await wait(90); shot("3-整理へ変形中"); await wait(600); shot("4-整理")
             withAnimation(ShelfMotion.morph(false)) { shelf.model.stage = .shelf }
             await wait(600)

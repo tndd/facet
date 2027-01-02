@@ -9,6 +9,10 @@ struct ShelfView: View {
     let onDone: () -> Void
     /// 面の外がクリックされた。
     let onDismiss: () -> Void
+    /// メニューバーからの⌘ドラッグ。`onPick` はアイコンを掴めたら `true` を返す。
+    let onPick: (CGPoint) -> Bool
+    let onCarry: (CGPoint) -> Void
+    let onDrop: (CGPoint) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -23,9 +27,8 @@ struct ShelfView: View {
             if let snapshot = model.snapshot {
                 Image(nsImage: snapshot)
                     .frame(width: snapshot.size.width, height: snapshot.size.height)
-                    .opacity(model.visible ? 0 : 1)
                     // 消える速さの指定は、面と一緒に動く位置には及ばせない。
-                    .animation(.easeOut(duration: 0.12), value: model.visible)
+                    .animation(.easeOut(duration: 0.12)) { $0.opacity(model.visible ? 0 : 1) }
                     .frame(width: area.width, height: area.height, alignment: .top)
                     .allowsHitTesting(false)
             }
@@ -37,14 +40,30 @@ struct ShelfView: View {
         .frame(width: area.width, height: area.height, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.accentColor, lineWidth: receives ? 2 : 0))
         .compositingGroup()
         .shadow(color: .black.opacity(0.22), radius: 9, y: 4)
         .opacity(surfaceOpacity)
         .offset(x: area.minX, y: area.minY)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 透明な部分もこのパネルがクリックを受け取るので、ここで閉じる。
-        .background(OutsideClick(action: onDismiss))
+        .background(OutsideClick(action: onDismiss, pick: onPick, carry: onCarry, drop: onDrop))
+        .overlay(alignment: .topLeading) { carried }
         .allowsHitTesting(!model.isBusy)
+    }
+
+    private var receives: Bool { model.incoming.map { model.plan[$0.id] == .shelf } ?? false }
+
+    /// カーソルについてくる、運んでいる途中のアイコン。
+    @ViewBuilder private var carried: some View {
+        if let incoming = model.incoming, let item = model.items.first(where: { $0.id == incoming.id }) {
+            ShelfIconImage(icon: item.icon)
+                .frame(width: 26, height: 26)
+                .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                .position(incoming.point)
+                .allowsHitTesting(false)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+        }
     }
 
     private var surfaceOpacity: Double {
@@ -91,7 +110,7 @@ struct ShelfView: View {
             }
         }
         .accessibilityHidden(!model.isShown(item.id))
-        .opacity(model.isShown(item.id) ? (model.isBusy && inShelf ? 0.45 : 1) : 0)
+        .opacity(model.isShown(item.id) ? ((model.isBusy && inShelf) || model.incoming?.id == item.id ? 0.45 : 1) : 0)
         .allowsHitTesting(model.isShown(item.id))
         .position(x: center.x + (held?.width ?? 0), y: center.y + (held?.height ?? 0))
         .zIndex(held == nil ? 0 : 1)
@@ -115,8 +134,8 @@ struct ShelfView: View {
     private func shelfControls(_ area: CGRect) -> some View {
         ZStack(alignment: .topLeading) {
             if model.ids(in: .shelf).isEmpty {
-                Text("二段目は空です").font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize().position(x: 70, y: 23)
+                Text("⌘ドラッグでアイコンを追加").font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize().position(x: 90, y: 23)
             }
             Group {
                 if model.isBusy {
@@ -200,16 +219,42 @@ private struct HoverHighlight: ViewModifier {
 
 private struct OutsideClick: NSViewRepresentable {
     let action: () -> Void
+    let pick: (CGPoint) -> Bool
+    let carry: (CGPoint) -> Void
+    let drop: (CGPoint) -> Void
 
     final class View: NSView {
         var action: () -> Void = {}
+        var pick: (CGPoint) -> Bool = { _ in false }
+        var carry: (CGPoint) -> Void = { _ in }
+        var drop: (CGPoint) -> Void = { _ in }
+        private var carrying = false
+
+        /// パネル左上を原点とした位置。
+        private func point(_ event: NSEvent) -> CGPoint {
+            CGPoint(x: event.locationInWindow.x, y: (window?.frame.height ?? 0) - event.locationInWindow.y)
+        }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { action() }
+        override func mouseDown(with event: NSEvent) {
+            carrying = event.modifierFlags.contains(.command) && pick(point(event))
+            if !carrying { action() }
+        }
+        override func mouseDragged(with event: NSEvent) { if carrying { carry(point(event)) } }
+        override func mouseUp(with event: NSEvent) {
+            guard carrying else { return }
+            carrying = false
+            drop(point(event))
+        }
         override func rightMouseDown(with event: NSEvent) { action() }
     }
 
     func makeNSView(context: Context) -> View { View() }
-    func updateNSView(_ view: View, context: Context) { view.action = action }
+    func updateNSView(_ view: View, context: Context) {
+        view.action = action
+        view.pick = pick
+        view.carry = carry
+        view.drop = drop
+    }
 }
 
 private struct ShelfMaterial: NSViewRepresentable {

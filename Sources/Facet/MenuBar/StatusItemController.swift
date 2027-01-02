@@ -140,22 +140,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             onOpenSettings(.menuBar)
             return
         }
-        var source: (frame: NSRect, image: NSImage?)?
-        if let popoverWindow = dashboardView.window {
-            let bounds = dashboardView.bounds
-            let image = dashboardView.bitmapImageRepForCachingDisplay(in: bounds).map { rep -> NSImage in
-                dashboardView.cacheDisplay(in: bounds, to: rep)
-                let image = NSImage(size: bounds.size)
-                image.addRepresentation(rep)
-                return image
-            }
-            source = (popoverWindow.convertToScreen(dashboardView.convert(bounds, to: nil)), image)
-        }
-        // 同じ場所から二段目へ変形させるため、ポップオーバー自体の閉じる動きは付けない。
-        popover.animates = false
-        popover.performClose(nil)
-        popover.animates = true
-        state.shelf.open(under: window.frame, on: screen, from: source)
+        state.shelf.open(under: window.frame, on: screen, from: popover)
     }
 
     private func updatePopoverData() {
@@ -195,6 +180,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         } else {
             updatePopoverData()
             state.sound.refresh()
+            if !state.isStaging { state.shelf.prepare() }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             // Make ONLY the popover window key — do NOT call activateAllWindows,
             // otherwise a background settingsWindow would unexpectedly jump to the front!
