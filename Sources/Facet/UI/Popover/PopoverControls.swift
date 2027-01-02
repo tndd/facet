@@ -173,7 +173,7 @@ final class ControlCenterPillButton: FlippedNSView {
             bg = activeTint.blended(withFraction: isPressed ? 0.18 : (isHovered ? 0.08 : 0), of: .black) ?? activeTint
         } else {
             let baseAlpha: CGFloat = dark ? (isPressed ? 0.18 : (isHovered ? 0.13 : 0.08))
-                                          : (isPressed ? 0.12 : (isHovered ? 0.08 : 0.05))
+                                          : (isPressed ? 0.145 : (isHovered ? 0.105 : 0.075))
             bg = (dark ? NSColor.white : NSColor.black).withAlphaComponent(baseAlpha)
         }
         bg.setFill()
@@ -181,7 +181,7 @@ final class ControlCenterPillButton: FlippedNSView {
 
         let border: NSColor = isActive
             ? activeTint.withAlphaComponent(0.45)
-            : (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08))
+            : (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.11))
         border.setStroke()
         path.lineWidth = 0.6
         path.stroke()
