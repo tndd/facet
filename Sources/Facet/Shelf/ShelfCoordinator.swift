@@ -6,20 +6,28 @@ private final class ShelfPanel: NSPanel {
 }
 
 /// 二段目の開閉と、並べ替え・押下の進行。
-@MainActor final class ShelfCoordinator {
+@MainActor final class ShelfCoordinator: ObservableObject {
     let engine: ShelfEngine
     let model = ShelfModel()
     /// 自動で並べ直してよい状態か。
     var canReconcile: () -> Bool = { false }
     var onCountChanged: (() -> Void)?
+    /// `false` なら面を出すだけで、クリックもキー入力も受け取らない。検証で作業の邪魔をしないために使う。
+    var takesInput = true
 
     private(set) var storedCount = 0
+    /// 二段目と、完全に隠したものの合計。
+    @Published private(set) var concealedCount = 0
+    @Published private(set) var isRestoring = false
+    @Published private(set) var restoreFailure: String?
     private(set) var isOpen = false
     private var panel: ShelfPanel?
     private var origin = CGRect.zero
     private var monitors: [Any] = []
     private var closing: Task<Void, Never>?
     private var reconcileTask: Task<Void, Never>?
+    /// 二段目を開いている間に見送った並べ直し。
+    private var owesReconcile = false
 
     init(engine: ShelfEngine) {
         self.engine = engine
@@ -56,9 +64,9 @@ private final class ShelfPanel: NSPanel {
         Task { @MainActor in
             model.load(await engine.items())
             guard isOpen else { return }
-            panel.ignoresMouseEvents = false
+            panel.ignoresMouseEvents = !takesInput
             panel.orderFrontRegardless()
-            panel.makeKey()
+            if takesInput { panel.makeKey() }
             installMonitors()
             // 出発点の形を1度描いてから変形を始める。
             try? await Task.sleep(nanoseconds: 16_000_000)
@@ -73,6 +81,7 @@ private final class ShelfPanel: NSPanel {
         guard isOpen, !model.isBusy else { return }
         isOpen = false
         removeMonitors()
+        model.dragging = nil
         panel?.ignoresMouseEvents = true
         animate { model.stage = .origin(origin) }
         closing = Task { @MainActor in
@@ -80,6 +89,7 @@ private final class ShelfPanel: NSPanel {
             panel?.orderOut(nil)
             model.snapshot = nil
         }
+        payReconcile()
     }
 
     private func makePanel() -> ShelfPanel {
@@ -111,6 +121,7 @@ private final class ShelfPanel: NSPanel {
 
     private func installMonitors() {
         removeMonitors()
+        guard takesInput else { return }
         if let outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.dismiss() }
         }) { monitors.append(outside) }
@@ -152,6 +163,7 @@ private final class ShelfPanel: NSPanel {
                 setBusy(false)
             }
             updateCount(items)
+            payReconcile()
         }
     }
 
@@ -170,6 +182,7 @@ private final class ShelfPanel: NSPanel {
                 setBusy(false)
                 isOpen = false
                 panel.orderOut(nil)
+                payReconcile()
             } catch {
                 animate {
                     setBusy(false)
@@ -183,7 +196,7 @@ private final class ShelfPanel: NSPanel {
 
     private func setBusy(_ busy: Bool) {
         model.isBusy = busy
-        panel?.ignoresMouseEvents = busy
+        panel?.ignoresMouseEvents = busy || !takesInput
     }
 
     // MARK: - 起動・終了
@@ -192,18 +205,49 @@ private final class ShelfPanel: NSPanel {
         guard engine.isActive || engine.hasSavedItems else { return }
         reconcileTask?.cancel()
         reconcileTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: delayNanoseconds) } catch { return }
-            guard let self, canReconcile(), !isOpen else { return }
+            do {
+                try await Task.sleep(nanoseconds: delayNanoseconds)
+                // 頼まれていない移動なので、手が止まるまで待つ。
+                while !ShelfDrag.userIsIdle() { try await Task.sleep(nanoseconds: 300_000_000) }
+            } catch { return }
+            guard let self, canReconcile() else { return }
+            guard !isOpen, !engine.isBusy else { owesReconcile = true; return }
             // 並べ直しの途中で取り消さないよう、ここからは別の Task で進める。
             await Task { @MainActor in
-                try? await self.engine.reconcile()
+                do { try await self.engine.reconcile() } catch {
+                    if (error as? ShelfFailure)?.isTemporary == true { self.owesReconcile = true }
+                }
                 self.updateCount(await self.engine.items())
             }.value
+            if !Task.isCancelled { payReconcile(after: 10) }
+        }
+    }
+
+    private func payReconcile(after seconds: UInt64 = 1) {
+        guard owesReconcile else { return }
+        owesReconcile = false
+        scheduleReconcile(delayNanoseconds: seconds * 1_000_000_000)
+    }
+
+    /// 二段目と完全に隠したものを、すべてメニューバーへ戻す。Facet のアイコンを出していなくても設定画面から使える。
+    func restoreAll() {
+        guard !isRestoring, !isOpen else { return }
+        isRestoring = true
+        restoreFailure = nil
+        Task { @MainActor in
+            do {
+                let plan = Dictionary(uniqueKeysWithValues: await engine.items().filter { $0.icon.protectedReason == nil }.map { ($0.id, ShelfTier.bar) })
+                try await engine.apply(plan)
+            } catch { restoreFailure = error.localizedDescription }
+            updateCount(await engine.items())
+            isRestoring = false
+            payReconcile()
         }
     }
 
     private func updateCount(_ items: [ShelfItem]) {
         storedCount = items.filter { $0.tier == .shelf }.count
+        concealedCount = items.filter { $0.tier != .bar }.count
         onCountChanged?()
     }
 

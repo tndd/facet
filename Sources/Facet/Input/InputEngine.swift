@@ -49,7 +49,6 @@ final class InputEngine {
     private let mouseMonitor = ExternalMouseMonitor()
     private var commandHeld = false
     private var swallowedKeyCodes: Set<UInt16> = []
-    private var bypassForDrawer = false
     private var captureHandler: ((UInt16) -> Void)?
     private var frontmostBundleID: String?
     private var frontmostIsGecko = false
@@ -81,27 +80,6 @@ final class InputEngine {
         if !wantsMouseMoved {
             mouseMoveTap.setEnabled(false)
             dragTap.setEnabled(false)
-        }
-    }
-
-    func setBypassForDrawer(_ bypassing: Bool) {
-        lock.lock()
-        bypassForDrawer = bypassing
-        lock.unlock()
-        if bypassing {
-            mouseMoveTap.setEnabled(false)
-            dragTap.setEnabled(false)
-            if Thread.isMainThread {
-                eikana.cancelCurrentTap()
-                hoverDrag.reset()
-                swallowedKeyCodes.removeAll()
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    self?.eikana.cancelCurrentTap()
-                    self?.hoverDrag.reset()
-                    self?.swallowedKeyCodes.removeAll()
-                }
-            }
         }
     }
 
@@ -259,7 +237,7 @@ final class InputEngine {
 
     private func handleScrollEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         lock.lock()
-        let passThrough = suspended || bypassForDrawer
+        let passThrough = suspended
         let snap = inputSnapshot
         let isGecko = frontmostIsGecko
         lock.unlock()
@@ -286,7 +264,6 @@ final class InputEngine {
     private func handleMouseMovedEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         lock.lock()
         let isSuspended = suspended
-        let bypassing = bypassForDrawer
         let snap = inputSnapshot
         lock.unlock()
 
@@ -296,11 +273,6 @@ final class InputEngine {
             return Unmanaged.passUnretained(event)
         }
         guard type == .mouseMoved else { return Unmanaged.passUnretained(event) }
-
-        if bypassing {
-            mouseMoveTap.setEnabled(false)
-            return Unmanaged.passUnretained(event)
-        }
 
         let now = ProcessInfo.processInfo.systemUptime
         if hoverDrag.handleMouseMoved(cursor: event.location, flags: event.flags, config: snap.windowControl, now: now) {
@@ -315,10 +287,9 @@ final class InputEngine {
     private func handleLeftDragEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         lock.lock()
         let isSuspended = suspended
-        let bypassing = bypassForDrawer
         lock.unlock()
 
-        if isSuspended || bypassing {
+        if isSuspended {
             dragTap.setEnabled(false)
             return Unmanaged.passUnretained(event)
         }
@@ -344,7 +315,6 @@ final class InputEngine {
 
         lock.lock()
         let isSuspended = suspended
-        let bypassing = bypassForDrawer
         let snap = inputSnapshot
         let capture = captureHandler
         let frontBundle = frontmostBundleID
@@ -353,10 +323,6 @@ final class InputEngine {
         if isSuspended { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             mainTap.recoverIfDisabled()
-            return Unmanaged.passUnretained(event)
-        }
-
-        if bypassing {
             return Unmanaged.passUnretained(event)
         }
 

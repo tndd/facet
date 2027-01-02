@@ -57,7 +57,7 @@ struct MainSettingsView: View {
                 case .battery:     BatteryAnalyticsPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
                 case .keys:        KeysTriggersPane(state: state, trackpad: state.trackpad)
                 case .mouse:       WindowMousePane(state: state)
-                case .menuBar:     MenuBarSettingsPane(state: state)
+                case .menuBar:     MenuBarSettingsPane(state: state, shelf: state.shelf)
                 case .launcher:    LauncherSettingsPane(state: state, launcherStats: state.launcherStats)
                 case .notes:       NotesSettingsPane(store: state.noteStore, detailUIScale: $state.config.notes.detailUIScale, bodyFontSizePx: $state.config.notes.bodyFontSizePx, quickNotePrefixes: $state.config.notes.quickNotePrefixes, onOpenBoard: { state.openNotesBoard() })
                 case .sound:       SoundSettingsPane(state: state, store: state.soundStore)

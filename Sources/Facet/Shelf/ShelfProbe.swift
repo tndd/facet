@@ -3,13 +3,22 @@ import AppKit
 import SwiftUI
 
 /// `--check-shelf`：自前のダミーアイコンだけを動かし、二段構えの収納が実機で成り立つかを調べる。
+///
+/// 稼働中の Facet を終了させず、本物のアイコンと本番の設定には触れない。カーソルは、手が止まっているときにだけ一瞬借りる。
 @MainActor enum ShelfProbe {
     private static let names = ["FacetProbeA", "FacetProbeB"]
+    private static let suite = "dev.tndd.Facet.shelf-probe"
+    private static let spacerPrefix = "FacetProbeSpacer"
 
-    private final class Target: NSObject, NSMenuDelegate {
-        func menuWillOpen(_ menu: NSMenu) {
-            let timer = Timer(timeInterval: 0.8, repeats: false) { _ in MainActor.assumeIsolated { menu.cancelTracking() } }
-            RunLoop.main.add(timer, forMode: .common)
+    /// 押すと、キー入力を奪わない小さな面を少しの間だけ出す。
+    @MainActor private final class Target: NSObject {
+        @objc func pressed(_ sender: NSStatusBarButton) {
+            let panel = NSPanel(contentRect: NSRect(x: 40, y: 40, width: 60, height: 20), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = .popUpMenu
+            panel.ignoresMouseEvents = true
+            panel.isReleasedWhenClosed = false
+            panel.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { panel.orderOut(nil) }
         }
     }
 
@@ -23,18 +32,49 @@ import SwiftUI
             item.autosaveName = name
             item.button?.title = String(name.last!)
             item.button?.setAccessibilityIdentifier(name)
-            let menu = NSMenu()
-            menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
-            menu.delegate = target
-            item.menu = menu
+            item.button?.target = target
+            item.button?.action = #selector(Target.pressed(_:))
             return item
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { exit(0) }
         withExtendedLifetime((items, target)) { app.run() }
     }
 
-    /// - Parameter resuming: 前回の検証が残したダミーの pid。指定すると、再起動後に置き場所が戻るかを調べる。
-    static func run(output: URL, resuming: pid_t? = nil, leaving: Bool = false) {
+    /// 操作の邪魔をしていた時間を、別スレッドで細かく測る。
+    private final class Disturbance: @unchecked Sendable {
+        private let lock = NSLock()
+        private var running = true
+        private var command = 0.0, away = 0.0, longest = 0.0
+        private let home = CGEvent(source: nil)?.location ?? .zero
+
+        func start() {
+            Thread.detachNewThread { [self] in
+                var last = ProcessInfo.processInfo.systemUptime, run = 0.0
+                while lock.withLock({ running }) {
+                    usleep(300)
+                    let now = ProcessInfo.processInfo.systemUptime, step = now - last
+                    last = now
+                    let held = [CGEventSourceStateID.combinedSessionState, .hidSystemState].contains { CGEventSource.flagsState($0).contains(.maskCommand) }
+                    let moved = CGEvent(source: nil).map { hypot($0.location.x - home.x, $0.location.y - home.y) > 1 } ?? false
+                    run = moved ? run + step : 0
+                    lock.withLock {
+                        if held { command += step }
+                        if moved { away += step }
+                        longest = max(longest, run)
+                    }
+                }
+            }
+        }
+
+        func stop() -> String {
+            lock.withLock {
+                running = false
+                return String(format: "⌘ %.1fms カーソル 計%.0fms・最長%.0fms", command * 1_000, away * 1_000, longest * 1_000)
+            }
+        }
+    }
+
+    static func run(output: URL) {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         var log = ""
@@ -42,39 +82,29 @@ import SwiftUI
             log += text + "\n"
             try? log.write(to: output, atomically: true, encoding: .utf8)
         }
+        let process = Process()
+        process.executableURL = Bundle.main.executableURL
+        process.arguments = ["--check-shelf-target"]
+        try? process.run()
+        let pid = process.processIdentifier
+        let defaults = UserDefaults(suiteName: suite)!
+        func cleanUp() {
+            kill(pid, SIGTERM)
+            defaults.removePersistentDomain(forName: suite)
+            for name in names + ["Inner", "Outer"].map({ spacerPrefix + $0 }) {
+                UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
+            }
+        }
+        defaults.removePersistentDomain(forName: suite)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 40) { say("時間切れ → 失敗"); cleanUp(); exit(1) }
         Task { @MainActor in
-            let pid: pid_t
-            if let resuming { pid = resuming } else {
-                let process = Process()
-                process.executableURL = Bundle.main.executableURL
-                process.arguments = ["--check-shelf-target"]
-                try? process.run()
-                pid = process.processIdentifier
-            }
-            let suite = "dev.tndd.Facet.shelf-probe"
-            let defaults = UserDefaults(suiteName: suite)!
-            if resuming == nil {
-                defaults.removePersistentDomain(forName: suite)
-                for name in ["FacetShelfInner", "FacetShelfOuter"] {
-                    UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
-                }
-            }
-            defer {
-                if leaving { exit(0) }
-                kill(pid, SIGTERM)
-                defaults.removePersistentDomain(forName: suite)
-                for name in names + ["FacetShelfInner", "FacetShelfOuter"] {
-                    UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
-                }
-                exit(0)
-            }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             say("アクセシビリティ: \(AXIsProcessTrusted())")
             let others = { StatusWindows.list().filter { $0.pid != pid && $0.pid != getpid() }.map { "\($0.id)@\(Int($0.frame.minX))" } }
             let before = others()
-            var system = ShelfSystem.live()
+            var system = ShelfSystem.live(prefix: spacerPrefix)
             system.list = { StatusWindows.list().filter { $0.pid == pid } }
-            let engine = ShelfEngine(defaults: defaults, system: system)
+            var engine = ShelfEngine(defaults: defaults, system: system)
             @MainActor func dump(_ title: String) async -> [ShelfItem] {
                 let items = await engine.items()
                 say("\(title): " + items.map { "\($0.icon.detail) \($0.tier.rawValue) x=\(Int($0.icon.frame.minX))" }.joined(separator: " / "))
@@ -82,51 +112,38 @@ import SwiftUI
             }
             do {
                 var items = await dump("初期")
-                guard items.count == 2 else { say("ダミーが見つからない"); return }
+                guard items.count == 2 else { say("ダミーが見つからない → 失敗"); cleanUp(); exit(1) }
                 let a = items[0].id, b = items[1].id
-                @MainActor func step(_ title: String, _ plan: [CGWindowID: ShelfTier]) async throws {
-                    let start = Date()
-                    try await engine.apply(plan)
-                    let seconds = Date().timeIntervalSince(start)
-                    items = await dump("\(title) \(String(format: "%.2f", seconds))秒")
-                    let ok = items.allSatisfy { plan[$0.id] == $0.tier }
-                    say(ok ? "  → 成功" : "  → 失敗")
+                @MainActor func step(_ title: String, _ plan: [CGWindowID: ShelfTier], order: [CGWindowID]? = nil) async throws {
+                    let start = Date(), disturbance = Disturbance()
+                    disturbance.start()
+                    defer { _ = disturbance.stop() }
+                    try await engine.apply(plan, order: order)
+                    let cost = disturbance.stop()
+                    items = await dump("\(title) \(String(format: "%.2f", Date().timeIntervalSince(start)))秒")
+                    let placed = items.allSatisfy { plan[$0.id] == $0.tier } && (order == nil || items.map(\.id) == order)
+                    say("  → \(placed ? "成功" : "失敗") \(cost) ⌘の残り \(CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) ? "あり → 失敗" : "なし")")
                 }
-                if resuming != nil {
-                    let start = Date()
-                    try await engine.reconcile()
-                    items = await dump("再起動後の復元 \(String(format: "%.2f", Date().timeIntervalSince(start)))秒")
-                    say(items.filter { $0.tier == .shelf }.count == 1 && items.filter { $0.tier == .hidden }.count == 1 ? "  → 成功" : "  → 失敗")
-                    try await step("すべてバーへ", [a: .bar, b: .bar])
-                    say("終了")
-                    return
-                }
+                try await step("バーの中で並び替え", [a: .bar, b: .bar], order: [b, a])
                 try await step("aを二段目、bを完全に隠す", [a: .shelf, b: .hidden])
-                if leaving {
-                    await engine.shutdown()
-                    say("pid=\(pid)")
-                    return
-                }
-                let shelf = items.first { $0.tier == .shelf }!
-                let watcher = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 800_000_000)
-                    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-                    let menus = windows.filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) > 25 }
-                    say("  開いたメニュー: \(menus.map { $0[kCGWindowBounds as String]! })")
-                    _ = await dump("  押している間")
-                }
-                let start = Date()
-                try await engine.press(shelf) { say("  戻った位置: \($0.values.map { Int($0.minX) })") }
-                await watcher.value
-                _ = await dump("押し終わり \(String(format: "%.2f", Date().timeIntervalSince(start)))秒")
-                for round in 1...4 {
-                    try await step("入れ替え\(round)", round % 2 == 1 ? [a: .hidden, b: .shelf] : [a: .shelf, b: .hidden])
-                    say("  残った入力状態: " + ShelfDrag.inputState + (ShelfDrag.userIsIdle() ? "" : " → 失敗"))
-                }
-                try await step("すべてバーへ", [a: .bar, b: .bar])
+                try await engine.press(items.first { $0.tier == .shelf }!) { say("  押すために戻った位置: \($0.values.map { Int($0.minX) })") }
+                _ = await dump("押し終わり")
+                try await step("入れ替え", [a: .hidden, b: .shelf])
+                try await step("二段目に並べる", [a: .shelf, b: .shelf], order: [b, a])
 
-                // 画面側の処理も通す：開く → 整理 → 完了 → 閉じる → 開く → 押す。
+                // 起動し直した後と同じ状態から、覚えた置き場所へ戻す。
+                let tiers = defaults.object(forKey: "facet.shelf.tiers")
+                try await engine.apply([a: .bar, b: .bar])
+                defaults.set(tiers, forKey: "facet.shelf.tiers")
+                engine = ShelfEngine(defaults: defaults, system: system)
+                try await engine.reconcile()
+                let restored = await engine.items()
+                say("起動時の復元: \(restored.map(\.tier.rawValue)) → \(restored.allSatisfy { $0.tier == .shelf } ? "成功" : "失敗")")
+                try await engine.apply([a: .bar, b: .bar])
+
+                // 画面側の処理も通す。面は出すが、クリックもキー入力も受け取らせない。
                 let screenSide = ShelfCoordinator(engine: engine)
+                screenSide.takesInput = false
                 let screen = NSScreen.screens[0]
                 let icon = NSRect(x: screen.frame.maxX - 300, y: screen.frame.maxY - 37, width: 40, height: 37)
                 @MainActor func until(_ title: String, _ seconds: Double, _ done: @MainActor () -> Bool) async {
@@ -142,149 +159,22 @@ import SwiftUI
                 screenSide.model.move(b, to: .hidden)
                 screenSide.finishEditing()
                 await until("完了で置き場所が変わる", 6) { !screenSide.model.isBusy && screenSide.storedCount == 1 }
-                screenSide.close()
-                await until("閉じる", 2) { !panelVisible() }
+                screenSide.dismiss()
+                await until("外側クリックの処理で閉じる", 2) { !panelVisible() }
                 screenSide.open(under: icon, on: screen, from: nil)
                 await until("再び開く", 2) { screenSide.model.stage == .shelf && screenSide.model.ids(in: .shelf) == [a] }
                 screenSide.press(screenSide.model.items.first { $0.id == a }!)
                 await until("押すとバーへ変形する", 2) { if case .flight = screenSide.model.stage { return true } else { return false } }
-                await until("メニューが閉じたら片付く", 4) { !screenSide.isOpen && !panelVisible() && !engine.isBusy }
+                await until("面が消えたら片付く", 4) { !screenSide.isOpen && !panelVisible() && !engine.isBusy }
                 try await engine.apply([a: .bar, b: .bar])
-            } catch { say("エラー: \(error.localizedDescription) " + ShelfDrag.inputState); _ = await dump("エラー時") }
+            } catch { say("エラー: \(error.localizedDescription) → 失敗"); _ = await dump("エラー時") }
             await engine.shutdown()
             try? await Task.sleep(nanoseconds: 500_000_000)
             say("他のアイコンの並びは不変: \(before == others())")
-        }
-        app.run()
-    }
-
-    /// `--check-shelf-real`：本物の「収納」ボタンから開き、他社製アイコンを1個だけ移して元の並びへ戻す。
-    /// 起動中の Facet は先に終了させておく。
-    static func runReal(folder: URL) {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        var log = ""
-        func say(_ text: String) {
-            log += text + "\n"
-            try? log.write(to: folder.appendingPathComponent("real.log"), atomically: true, encoding: .utf8)
-        }
-        Task { @MainActor in
-            let state = AppState()
-            let controller = StatusItemController(state: state) { _ in say("設定画面を開こうとした → 失敗") }
-            controller.applyMode()
-            let shelf = state.shelf
-            let savedTiers = UserDefaults.standard.object(forKey: "facet.shelf.tiers")
-            let savedOrder = UserDefaults.standard.object(forKey: "facet.shelf.order")
-            @MainActor func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
-            @MainActor func until(_ title: String, _ seconds: Double, _ done: @MainActor () -> Bool) async -> Bool {
-                let start = Date()
-                while !done(), Date().timeIntervalSince(start) < seconds { await pause(0.02) }
-                let ok = done()
-                say("\(title): \(ok ? "成功" : "失敗") \(String(format: "%.2f", Date().timeIntervalSince(start)))秒 \(shelf.model.message ?? "")")
-                return ok
-            }
-            @MainActor func panel() -> NSWindow? { NSApp.windows.first { $0 is NSPanel && $0.isVisible && $0.level == .popUpMenu && $0.frame.height > 300 } }
-            @MainActor func shot(_ name: String) {
-                guard let window = panel(), let screen = window.screen,
-                      let image = CGWindowListCreateImage(CGRect(x: screen.frame.maxX - 760, y: 0, width: 760, height: 420),
-                                                          .optionIncludingWindow, CGWindowID(window.windowNumber), .nominalResolution) else { return }
-                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
-                    .write(to: folder.appendingPathComponent(name + ".png"))
-            }
-            /// 画面に出ている他社・標準アイコンの並び（左から）。
-            @MainActor func order() -> [String] {
-                StatusWindows.list(excludingPID: getpid()).filter { $0.frame.minX >= 0 }.map { "\($0.bundleID)#\($0.id)" }
-            }
-            @MainActor func openFromPopover(_ title: String) async -> Bool {
-                let parts = controller.probeParts
-                parts.button?.performClick(nil)
-                await pause(0.6)
-                func find(_ view: NSView) -> ControlCenterPillButton? {
-                    if let pill = view as? ControlCenterPillButton, pill.title.hasPrefix("収納") { return pill }
-                    return view.subviews.lazy.compactMap(find).first
-                }
-                guard let pill = find(parts.dashboard), parts.dashboard.window != nil else { say("\(title): ポップオーバーの「収納」が無い → 失敗"); return false }
-                guard pill.accessibilityPerformPress() else { return false }
-                return await until("\(title)（「収納」ボタン → 二段目）", 2) { shelf.model.stage == .shelf && panel() != nil }
-            }
-
-            await pause(1.5)
-            say("アクセシビリティ: \(AXIsProcessTrusted())")
-            let before = order()
-            say("開始前の並び: \(before.joined(separator: " "))")
-            let icons = StatusWindows.list(excludingPID: getpid())
-            guard let target = icons.first(where: { !$0.isMacStandard && $0.protectedReason == nil && $0.stableKey != nil && $0.frame.minX >= 0 && $0.frame.width < 60 }) else {
-                say("移せる他社製アイコンが無い"); exit(1)
-            }
-            say("対象: \(target.name)")
-            guard let other = icons.first(where: { $0.isMacStandard && $0.protectedReason == nil && $0.frame.minX >= 0 }) else {
-                say("移せる標準アイコンが無い"); exit(1)
-            }
-            say("相方: \(other.shelfLabel)")
-            let a = target.id, b = other.id
-            var original: [CGWindowID] = []
-
-            /// 整理画面で並べ替えて「完了」し、画面の並びと実際の並びが一致するかを調べる。
-            @MainActor func arrange(_ title: String, _ change: () -> Void) async {
-                shelf.edit()
-                await pause(0.5)
-                change()
-                let wanted = ShelfTier.allCases.map { shelf.model.ids(in: $0) }
-                shelf.finishEditing()
-                _ = await until("\(title) の適用", 10) { !shelf.model.isBusy }
-                await pause(0.8)
-                let actual = await shelf.engine.items().filter { $0.icon.protectedReason == nil }
-                let real = ShelfTier.allCases.map { tier in actual.filter { $0.tier == tier }.map(\.id) }
-                say("  画面 \(wanted) / 実際 \(real) → \(wanted == real && shelf.model.message == nil ? "一致" : "失敗")")
-            }
-
-            let parts = controller.probeParts
-            parts.button?.performClick(nil)
-            await pause(0.6)
-            func find(_ view: NSView) -> ControlCenterPillButton? {
-                if let pill = view as? ControlCenterPillButton, pill.title.hasPrefix("収納") { return pill }
-                return view.subviews.lazy.compactMap(find).first
-            }
-            _ = find(parts.dashboard)?.accessibilityPerformPress()
-            var elapsed = 0.0
-            for (index, moment) in [0.06, 0.12, 0.2, 0.8].enumerated() {
-                await pause(moment - elapsed); elapsed = moment
-                shot("開く-\(index + 1)")
-            }
-            original = shelf.model.ids(in: .bar)
-            say("最初の並び: \(original)")
-            if !original.isEmpty {
-                await arrange("バーの中で並び替え") { shelf.model.move(a, to: .bar, at: 2) }
-                await arrange("2個を二段目へ") { shelf.model.move(a, to: .shelf); shelf.model.move(b, to: .shelf) }
-                shot("整理後の二段目")
-                await arrange("二段目の中で並び替え") { shelf.model.move(b, to: .shelf, at: 0) }
-                await arrange("完全に隠すへ逆順で") { shelf.model.move(a, to: .hidden); shelf.model.move(b, to: .hidden) }
-                await arrange("元の場所へ戻す") {
-                    for id in [b, a].sorted(by: { original.firstIndex(of: $0)! < original.firstIndex(of: $1)! }) {
-                        shelf.model.move(id, to: .bar, at: original.firstIndex(of: id)!)
-                    }
-                }
-                // 面の外を実際にクリックする。
-                let source = CGEventSource(stateID: .hidSystemState)
-                let cursor = CGEvent(source: nil)?.location ?? .zero
-                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-                    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: CGPoint(x: 200, y: 400), mouseButton: .left)?.post(tap: .cghidEventTap)
-                    await pause(0.05)
-                }
-                CGWarpMouseCursorPosition(cursor)
-                _ = await until("面の外のクリックで閉じる", 2) { !shelf.isOpen && panel() == nil }
-            }
-            await shelf.shutdown()
-            await pause(1)
-            let after = order()
-            say("終了後の並び: \(after.joined(separator: " "))")
-            say("並びは開始前と同じ: \(before == after)")
-            UserDefaults.standard.set(savedTiers, forKey: "facet.shelf.tiers")
-            UserDefaults.standard.set(savedOrder, forKey: "facet.shelf.order")
             say("終了")
+            cleanUp()
             exit(0)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { say("時間切れ"); exit(1) }
         app.run()
     }
 
@@ -304,9 +194,10 @@ import SwiftUI
                 func remove() {}
             }
             let fixed = icons
-            let system = ShelfSystem(makeSpacer: { _ in Spacer() }, list: { fixed }, frame: { _ in nil },
+            let system = ShelfSystem(makeSpacer: { _, _ in Spacer() }, list: { fixed }, frame: { _ in nil },
                                      move: { _, _, _ in }, press: { _ in }, usableAreas: { [] })
-            let shelf = ShelfCoordinator(engine: ShelfEngine(defaults: UserDefaults(suiteName: "dev.tndd.Facet.shelf-probe")!, system: system))
+            let shelf = ShelfCoordinator(engine: ShelfEngine(defaults: UserDefaults(suiteName: suite)!, system: system))
+            shelf.takesInput = false
             @MainActor func shot(_ name: String) {
                 let area = CGRect(x: NSScreen.screens[0].frame.maxX - 760, y: 0, width: 760, height: 460)
                 guard let window = NSApp.windows.first(where: { $0 is NSPanel && $0.isVisible }),

@@ -40,6 +40,7 @@ import SwiftUI
         plan = Dictionary(uniqueKeysWithValues: self.items.map { ($0.id, $0.tier) })
         order = self.items.map(\.id)
         history = []
+        dragging = nil
     }
 
     func ids(in tier: ShelfTier) -> [CGWindowID] { order.filter { plan[$0] == tier } }

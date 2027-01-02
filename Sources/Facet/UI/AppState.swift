@@ -143,9 +143,6 @@ final class AppState: ObservableObject {
         antiSleep.onHelperAvailability = { [weak self] in self?.helperAvailable = $0 }
         antiSleep.onStatusVisualsChanged = visualsChanged
 
-        shelf.engine.onMovingChanged = { [weak self] moving in
-            self?.inputEngine.setBypassForDrawer(moving)
-        }
         shelf.canReconcile = { [weak self] in
             guard let self else { return false }
             guard servicesRunning, !servicePolicy.paused else { return false }

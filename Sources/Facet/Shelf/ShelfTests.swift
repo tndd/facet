@@ -15,6 +15,14 @@ import AppKit
     nonisolated(unsafe) var order: [CGWindowID] = [1, 2, 3, 4]
     nonisolated(unsafe) var spacers: [CGWindowID: Spacer] = [:]
     var moves = 0
+    var made = 0
+    /// 覚えている仕切りの位置（左から何番目か）。
+    var rememberedIndex = 0
+    /// 名前を問い合わせても答えない項目。
+    nonisolated(unsafe) var nameless: Set<CGWindowID> = []
+    /// Facet 自身のアイコン。一覧には出ない。
+    nonisolated(unsafe) var own: CGWindowID?
+    var onMove: (() async -> Void)?
     var failMoves = false
     var onPress: (() -> Void)?
     private var nextID: CGWindowID = 100
@@ -30,18 +38,19 @@ import AppKit
     }
 
     private func icons() -> [MenuIcon] {
-        order.filter { spacers[$0] == nil }.map {
-            MenuIcon(id: $0, pid: 1, bundleID: "test.\($0)", name: "\($0)", detail: "", frame: frame($0)!, stableKey: "test.\($0)")
+        order.filter { spacers[$0] == nil && $0 != own }.map {
+            MenuIcon(id: $0, pid: 1, bundleID: "test.\($0)", name: "\($0)", detail: "", frame: frame($0)!, stableKey: nameless.contains($0) ? nil : "test.\($0)")
         }
     }
 
     func system() -> ShelfSystem {
         ShelfSystem(
-            makeSpacer: { _ in
+            makeSpacer: { name, fresh in
+                self.made += 1
                 let spacer = Spacer(id: self.nextID, bar: self)
                 self.nextID += 1
                 self.spacers[spacer.id] = spacer
-                self.order.insert(spacer.id, at: 0)
+                self.order.insert(spacer.id, at: fresh ? 0 : min(self.rememberedIndex, self.order.count))
                 return spacer
             },
             list: { DispatchQueue.main.sync { MainActor.assumeIsolated { self.icons() } } },
@@ -49,9 +58,10 @@ import AppKit
             move: { icon, spacer, left in
                 if self.failMoves { throw ShelfFailure(message: "失敗") }
                 self.moves += 1
-                self.order.removeAll { $0 == icon }
+                await self.onMove?()
+                self.order.removeAll { $0 == icon.id }
                 let index = self.order.firstIndex(of: spacer)!
-                self.order.insert(icon, at: left ? index : index + 1)
+                self.order.insert(icon.id, at: left ? index : index + 1)
             },
             press: { _ in self.onPress?() },
             usableAreas: { [CGRect(x: 825, y: 0, width: 645, height: 60)] }
@@ -147,7 +157,86 @@ import AppKit
     try! await restarted.apply([1: .bar, 2: .bar, 3: .bar, 4: .bar])
     precondition(next.spacers.isEmpty && !restarted.isActive && restarted.hasSavedItems)
 
+    await checkShelfSafety()
     checkShelfLayout()
+}
+
+/// 利用者の邪魔をしない、取り残さないための決まり。
+@MainActor private func checkShelfSafety() async {
+    let suite = "dev.tndd.Facet.regression.shelf-safety"
+    let defaults = UserDefaults(suiteName: suite)!
+    func clear() { defaults.removePersistentDomain(forName: suite) }
+    clear()
+    defer { clear() }
+    func tiers(_ engine: ShelfEngine) async -> [CGWindowID: ShelfTier] {
+        Dictionary(uniqueKeysWithValues: await engine.items().map { ($0.id, $0.tier) })
+    }
+
+    // 名前の取れない項目や、途中で名前が取れなくなった項目も、並べ直しで別の段へ移らない。
+    var bar = FakeBar()
+    bar.nameless = [2]
+    var engine = ShelfEngine(defaults: defaults, system: bar.system())
+    try! await engine.apply([1: .hidden, 2: .hidden, 3: .shelf, 4: .bar])
+    bar.nameless = [1, 2]
+    var moves = bar.moves
+    try! await engine.reconcile()
+    var now = await tiers(engine)
+    precondition(now == [1: .hidden, 2: .hidden, 3: .shelf, 4: .bar] && bar.moves == moves)
+    precondition((defaults.dictionary(forKey: "facet.shelf.tiers") ?? [:]).keys.allSatisfy { !$0.hasPrefix("#") })
+
+    // 隠すものが起動していなければ、仕切りも出さない。
+    clear()
+    defaults.set(["test.9": "hidden"], forKey: "facet.shelf.tiers")
+    bar = FakeBar()
+    engine = ShelfEngine(defaults: defaults, system: bar.system())
+    try! await engine.reconcile()
+    precondition(bar.made == 0 && !engine.isActive)
+
+    // 失敗した並べ直しは、同じ状態では繰り返さない。アイコンが増えれば試し直す。
+    clear()
+    defaults.set(["test.1": "hidden"], forKey: "facet.shelf.tiers")
+    bar = FakeBar()
+    bar.failMoves = true
+    engine = ShelfEngine(defaults: defaults, system: bar.system())
+    do { try await engine.reconcile(); preconditionFailure("失敗が伝わらない") } catch {}
+    let made = bar.made
+    try! await engine.reconcile()
+    precondition(bar.made == made)
+    bar.failMoves = false
+    bar.order.append(5)
+    try! await engine.reconcile()
+    now = await tiers(engine)
+    precondition(now[1] == .hidden)
+
+    // 仕切りが Facet のアイコンより右に戻ってきたら、左端から置き直す。Facet は隠れない。
+    clear()
+    bar = FakeBar()
+    bar.order = [1, 50, 2, 3]
+    bar.own = 50
+    bar.rememberedIndex = 2
+    engine = ShelfEngine(defaults: defaults, system: bar.system())
+    engine.ownIcon = { 50 }
+    try! await engine.apply([1: .bar, 2: .shelf, 3: .hidden])
+    now = await tiers(engine)
+    precondition(now == [1: .bar, 2: .shelf, 3: .hidden] && bar.isOnScreen(50))
+
+    // 終了するときは、進行中の移動が済むのを待ち、次の移動は始めない。
+    clear()
+    bar = FakeBar()
+    engine = ShelfEngine(defaults: defaults, system: bar.system())
+    var moving = false
+    bar.onMove = {
+        moving = true
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        moving = false
+    }
+    let work = Task { @MainActor in try await engine.apply([1: .hidden, 2: .hidden, 3: .hidden, 4: .hidden]) }
+    while !moving { await Task.yield() }
+    await engine.shutdown()
+    moves = bar.moves
+    precondition(!moving && !engine.isBusy && moves == 1)
+    _ = await work.result
+    precondition(bar.moves == moves)
 }
 
 @MainActor private func checkShelfLayout() {
