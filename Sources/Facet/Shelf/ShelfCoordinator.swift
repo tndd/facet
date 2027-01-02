@@ -25,6 +25,7 @@ private final class ShelfPanel: NSPanel {
     var dashboard: NSView?
     var onDashboardVisible: ((Bool) -> Void)?
     private var panel: ShelfPanel?
+    private weak var dashboardHost: NSView?
     private var cursorTimer: Timer?
     private var origin = CGRect.zero
     private var monitors: [Any] = []
@@ -41,7 +42,7 @@ private final class ShelfPanel: NSPanel {
     }
 
     private func animate(_ change: () -> Void) {
-        withAnimation(ShelfMotion.morph(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), change)
+        withAnimation(ShelfMotion.morph(reducesMotion), change)
     }
 
     // MARK: - 開閉
@@ -61,16 +62,90 @@ private final class ShelfPanel: NSPanel {
     /// いつもの画面の大きさが変わった。
     func resizeDashboard(_ size: CGSize) { model.dashboardSize = size }
 
+    private var lastDashboardUse: ContinuousClock.Instant?
+
+    // 通り過ぎるたびに描画しない。閉じる途中の再配置も避ける。
+    var canPrewarmDashboard: Bool {
+        guard !isOpen else { return false }
+        guard let lastDashboardUse else { return true }
+        return lastDashboardUse.duration(to: .now) >= .seconds(10)
+    }
+
+    /// 起動時と、しばらく使わなかった後のポインタ進入時に実寸で描画する。
+    func prewarm(under icon: NSRect, on screen: NSScreen) {
+        guard canPrewarmDashboard else { return }
+        lastDashboardUse = .now
+        var anchor = icon
+        // 起動直後のステータス項目にはまだ画面外の仮座標が入っていることがある。
+        if !screen.frame.intersects(anchor) {
+            anchor.origin = CGPoint(x: screen.frame.midX - icon.width / 2, y: screen.frame.maxY - icon.height)
+        }
+        let panel = place(under: anchor, on: screen)
+        isOpen = false
+        panel.alphaValue = 0
+        // 準備中は透明なウインドウもメニューバーより下の階層に置く。
+        panel.level = .normal
+        model.folded = nil
+        panel.ignoresMouseEvents = true
+        model.stage = .dashboard
+        model.visible = true
+        panel.orderFrontRegardless()
+        // 実際の開閉が始まったら place がこの後始末を取り消す。
+        closing = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            panel.orderOut(nil)
+            model.visible = false
+        }
+    }
+
     /// Facet のアイコンの下に、いつもの画面を出す。
     /// - Parameter icon: Facet のアイコンの位置（画面座標）。
     func openDashboard(under icon: NSRect, on screen: NSScreen, preparesShelf: Bool) {
         guard !isOpen else { return }
         let panel = place(under: icon, on: screen)
         if preparesShelf { prepare() }
+        model.folded = nil
         model.stage = .dashboard
+        model.visible = true
+        animateDashboardEntrance()
         show(panel)
         onDashboardVisible?(true)
-        withAnimation(.easeOut(duration: 0.12)) { model.visible = true }
+    }
+
+    private let response = 0.22
+    private let damping = 0.86
+    private var dashboardMotion: Animation? { reducesMotion ? nil : .spring(response: response, dampingFraction: damping) }
+
+    private var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    /// 実寸で一度レイアウトし、合成時に面全体をアイコンから広げる。
+    /// SwiftUI の frame を毎フレーム変えると、ぼかしと AppKit のカードも再描画される。
+    private func animateDashboardEntrance() {
+        guard let host = dashboardHost, let layer = host.layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.07
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "dashboardFade")
+        let surface = model.surface
+        guard !reducesMotion, !surface.isEmpty else { return }
+        let sx = origin.width / surface.width
+        let sy = origin.height / surface.height
+        // 親の NSView は左下原点、面とアイコンは左上原点。支点は AppKit が決める。
+        let center = CGPoint(x: layer.anchorPoint.x * host.bounds.width,
+                             y: (1 - layer.anchorPoint.y) * host.bounds.height)
+        var start = CATransform3DMakeScale(sx, sy, 1)
+        start.m41 = origin.midX - center.x - sx * (surface.midX - center.x)
+        start.m42 = center.y - origin.midY + sy * (surface.midY - center.y)
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = start
+        spring.toValue = CATransform3DIdentity
+        let frequency = 2 * CGFloat.pi / response
+        spring.stiffness = frequency * frequency
+        spring.damping = 2 * damping * frequency
+        spring.duration = spring.settlingDuration
+        layer.add(spring, forKey: "dashboardEntrance")
     }
 
     /// いつもの画面を、同じ面のまま二段目へ変える。
@@ -114,6 +189,8 @@ private final class ShelfPanel: NSPanel {
 
     private func place(under icon: NSRect, on screen: NSScreen) -> ShelfPanel {
         closing?.cancel()
+        dashboardHost?.layer?.removeAnimation(forKey: "dashboardEntrance")
+        dashboardHost?.layer?.removeAnimation(forKey: "dashboardFade")
         isOpen = true
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -132,6 +209,12 @@ private final class ShelfPanel: NSPanel {
     private func show(_ panel: ShelfPanel) {
         // いつもの画面では、面の外のクリックを下のアプリへ通す。
         panel.ignoresMouseEvents = !takesInput || model.stage == .dashboard
+        if panel.alphaValue == 0 {
+            panel.level = .popUpMenu
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            panel.alphaValue = 1
+        }
         panel.orderFrontRegardless()
         if takesInput { panel.makeKey() }
         installMonitors()
@@ -170,8 +253,12 @@ private final class ShelfPanel: NSPanel {
         model.dragging = nil
         model.endIncoming(keep: false)
         panel?.ignoresMouseEvents = true
+        lastDashboardUse = .now
         if model.stage == .dashboard {
-            withAnimation(.easeOut(duration: 0.12)) { model.visible = false }
+            withAnimation(dashboardMotion) {
+                model.folded = reducesMotion ? nil : origin
+                model.visible = false
+            }
             onDashboardVisible?(false)
         } else {
             animate { model.stage = .origin(origin) }
@@ -205,7 +292,14 @@ private final class ShelfPanel: NSPanel {
             onDrop: { [weak self] in self?.drop(at: $0) }
         ))
         host.sizingOptions = []
-        panel.contentView = host
+        let container = NSView()
+        container.wantsLayer = true
+        host.wantsLayer = true
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        panel.contentView = container
+        dashboardHost = host
         return panel
     }
 

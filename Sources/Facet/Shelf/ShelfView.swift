@@ -50,7 +50,10 @@ struct ShelfView: View {
         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.accentColor, lineWidth: receives ? 2 : 0))
         .compositingGroup()
         .shadow(color: .black.opacity(0.22), radius: 9, y: 4)
-        .opacity(surfaceOpacity)
+        // 開くときのフェードはホストのレイヤーだけで行う。
+        .transaction {
+            if inDashboard { $0.animation = model.visible ? nil : .easeOut(duration: 0.16) }
+        } body: { $0.opacity(surfaceOpacity) }
         .offset(x: area.minX, y: area.minY)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // 透明な部分もこのパネルがクリックを受け取るので、ここで閉じる。

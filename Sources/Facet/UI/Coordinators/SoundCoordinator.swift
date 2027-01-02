@@ -87,6 +87,20 @@ final class SoundCoordinator {
         reconcile(rescan: rescan)
     }
 
+    /// 音量・出力装置・再生アプリは各リスナーが更新している。通知のない許可だけを
+    /// 表示と並行して調べ、変更時は最新の状態を改めて読み直す。
+    func dashboardWillOpen() {
+        guard pinnedApps.isEmpty, failed.isEmpty else {
+            refresh()
+            return
+        }
+        Task { [weak self] in
+            let permission = await Task.detached { AudioCapturePermission.status }.value
+            guard let self, running, permission != store.permission else { return }
+            reconcile()
+        }
+    }
+
     /// 画面を開くときに、通知の来ない許可の状態を確認し直す。
     func refresh() {
         pinnedApps = []

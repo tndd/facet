@@ -90,6 +90,7 @@ import AppKit
 
     let bar = FakeBar()
     let engine = ShelfEngine(defaults: defaults, system: bar.system())
+    await checkDashboardWarmup(engine)
     func tiers(_ engine: ShelfEngine) async -> [CGWindowID: ShelfTier] {
         Dictionary(uniqueKeysWithValues: await engine.items().map { ($0.id, $0.tier) })
     }
@@ -237,6 +238,40 @@ import AppKit
     precondition(!moving && !engine.isBusy && moves == 1)
     _ = await work.result
     precondition(bar.moves == moves)
+}
+
+/// 準備中に開き、そのまま閉じて開き直しても、古い後始末が表示を取り消さない。
+@MainActor private func checkDashboardWarmup(_ engine: ShelfEngine) async {
+    _ = NSApplication.shared
+    guard let screen = NSScreen.main else { return }
+    let shelf = ShelfCoordinator(engine: engine)
+    shelf.takesInput = false
+    shelf.resizeDashboard(CGSize(width: 282, height: 372))
+    let icon = CGRect(x: screen.frame.midX, y: screen.frame.maxY - 24, width: 24, height: 24)
+    var changes: [Bool] = []
+    shelf.onDashboardVisible = { changes.append($0) }
+    precondition(shelf.canPrewarmDashboard)
+    // ステータス項目が画面外の仮座標を返す起動直後も、実寸で準備する。
+    let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+    shelf.prewarm(under: icon.offsetBy(dx: 0, dy: -screen.frame.height), on: screen)
+    let panel = NSApp.windows.first { !before.contains(ObjectIdentifier($0)) && $0 is NSPanel && $0.isVisible }!
+    precondition(panel.level.rawValue < NSWindow.Level.statusBar.rawValue && panel.alphaValue == 0)
+    precondition(shelf.model.surface.minY == icon.height + 6)
+    precondition(!shelf.isOpen && !shelf.canPrewarmDashboard && changes.isEmpty)
+    shelf.openDashboard(under: icon, on: screen, preparesShelf: false)
+    precondition(panel.level == .popUpMenu && panel.alphaValue == 1)
+    precondition(shelf.model.visible && shelf.model.folded == nil)
+    let layer = panel.contentView?.subviews.first?.layer
+    precondition(layer?.animation(forKey: "dashboardFade") != nil)
+    let expands = layer?.animation(forKey: "dashboardEntrance") != nil
+    precondition(expands != NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    shelf.close()
+    precondition(!shelf.canPrewarmDashboard)
+    shelf.openDashboard(under: icon, on: screen, preparesShelf: false)
+    try? await Task.sleep(for: .milliseconds(400))
+    precondition(shelf.isOpen && shelf.model.visible && shelf.model.folded == nil)
+    shelf.close()
+    precondition(changes == [true, false, true, false])
 }
 
 @MainActor private func checkShelfLayout() {

@@ -23,6 +23,8 @@ import SwiftUI
     @Published var message: String?
     /// いつもの画面の大きさ。
     @Published var dashboardSize = CGSize.zero
+    /// いつもの画面を出し入れする間の、アイコンに重なった小さい形。`nil` なら開ききった形。
+    @Published var folded: CGRect?
     @Published var dragging: (id: CGWindowID, offset: CGSize)?
 
     /// 離したときに入る段と、左から何番目か。
@@ -169,6 +171,7 @@ import SwiftUI
         switch stage {
         case .origin(let rect): return rect
         case .dashboard:
+            if let folded { return folded }
             let x = min(max(8, iconX - dashboardSize.width / 2), panelWidth - 8 - dashboardSize.width)
             return CGRect(origin: CGPoint(x: x, y: barBottom + 6), size: dashboardSize)
         case .shelf:

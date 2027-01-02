@@ -36,6 +36,10 @@ func runRegressionTests() throws {
 
 @MainActor
 private func testInput() {
+    precondition(StatusItemPressView.handles(.leftMouseDown, modifiers: []))
+    precondition(!StatusItemPressView.handles(.leftMouseDown, modifiers: [.command, .shift]))
+    precondition(!StatusItemPressView.handles(.leftMouseDown, modifiers: .control))
+    precondition(!StatusItemPressView.handles(.rightMouseDown, modifiers: []))
     precondition(ForceTouchMonitor.gestureType == 29 && ForceTouchMonitor.gestureType != NSEvent.EventType.pressure.rawValue)
     for symbol in ["+", "=", "＋", "＝"] { precondition(BoardZoom.step(symbol) == 5) }
     for symbol in ["-", "−", "－"] { precondition(BoardZoom.step(symbol) == -5) }
