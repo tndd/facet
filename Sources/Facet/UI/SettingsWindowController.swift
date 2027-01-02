@@ -21,9 +21,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let tab { state.selectedTab = tab }
         state.refreshPermissionsAndEngines()
         state.refreshConflicts()
-        if state.selectedTab == .menuBar || state.selectedTab == .dashboard {
-            state.refreshDrawerList()
-        }
 
         let win: NSWindow
         if let existing = window {

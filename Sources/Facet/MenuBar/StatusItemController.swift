@@ -130,7 +130,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     private func openShelf() {
-        guard !state.isStaging, !state.usesLegacyDrawer,
+        guard !state.isStaging,
               let button = statusItem?.button, let window = button.window, let screen = window.screen else {
             popover.performClose(nil)
             onOpenSettings(.menuBar)
@@ -163,7 +163,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         )
         dashboardView.updateControls(
             antiSleepOn: state.antiSleepState.isActive,
-            storedIconCount: state.usesLegacyDrawer ? state.drawer.hiddenIDs.count : state.shelf.storedCount
+            storedIconCount: state.shelf.storedCount
         )
     }
 

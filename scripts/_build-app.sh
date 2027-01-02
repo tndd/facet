@@ -30,8 +30,6 @@ mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources/Notices"
 cp "$bin_path" "$app_dir/Contents/MacOS/Facet"
 cp Resources/Facet.icns "$app_dir/Contents/Resources/Facet.icns"
 cp LICENSE "$app_dir/Contents/Resources/Notices/LICENSE"
-cp THIRD_PARTY.md "$app_dir/Contents/Resources/Notices/"
-cp THIRD_PARTY/Ice-GPL-3.0.txt "$app_dir/Contents/Resources/Notices/"
 
 cat > "$app_dir/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

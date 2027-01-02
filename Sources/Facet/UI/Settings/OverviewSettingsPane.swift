@@ -5,7 +5,6 @@ import ServiceManagement
 
 struct OverviewSettingsPane: View {
     @ObservedObject var state: AppState
-    @ObservedObject var drawer: DrawerStore
     @State private var showResetConfirm = false
 
     private var appVersion: String {
@@ -198,8 +197,8 @@ struct OverviewSettingsPane: View {
                         label: state.multitouchDevices > 0 ? "トラックパッド接続" : "トラックパッド未検出",
                         isOK: state.multitouchDevices > 0
                     )
-                    if !drawer.hiddenIDs.isEmpty {
-                        Text("収納 \(drawer.hiddenIDs.count)件")
+                    if state.shelf.storedCount > 0 {
+                        Text("収納 \(state.shelf.storedCount)件")
                             .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }

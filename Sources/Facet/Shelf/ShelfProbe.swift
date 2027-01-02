@@ -129,12 +129,12 @@ import SwiftUI
                 let screenSide = ShelfCoordinator(engine: engine)
                 let screen = NSScreen.screens[0]
                 let icon = NSRect(x: screen.frame.maxX - 300, y: screen.frame.maxY - 37, width: 40, height: 37)
-                @MainActor func until(_ title: String, _ seconds: Double, _ done: () -> Bool) async {
+                @MainActor func until(_ title: String, _ seconds: Double, _ done: @MainActor () -> Bool) async {
                     let start = Date()
                     while !done(), Date().timeIntervalSince(start) < seconds { try? await Task.sleep(nanoseconds: 20_000_000) }
                     say("画面 \(title): \(done() ? "成功" : "失敗") \(String(format: "%.2f", Date().timeIntervalSince(start)))秒 \(screenSide.model.message ?? "")")
                 }
-                func panelVisible() -> Bool { NSApp.windows.contains { $0 is NSPanel && $0.isVisible } }
+                @MainActor func panelVisible() -> Bool { NSApp.windows.contains { $0 is NSPanel && $0.isVisible } }
                 screenSide.open(under: icon, on: screen, from: nil)
                 await until("開く", 2) { screenSide.model.stage == .shelf && panelVisible() }
                 screenSide.edit()
@@ -177,7 +177,7 @@ import SwiftUI
             let system = ShelfSystem(makeSpacer: { _ in Spacer() }, list: { fixed }, frame: { _ in nil },
                                      move: { _, _, _ in }, press: { _ in }, usableAreas: { [] })
             let shelf = ShelfCoordinator(engine: ShelfEngine(defaults: UserDefaults(suiteName: "dev.tndd.Facet.shelf-probe")!, system: system))
-            func shot(_ name: String) {
+            @MainActor func shot(_ name: String) {
                 let area = CGRect(x: NSScreen.screens[0].frame.maxX - 760, y: 0, width: 760, height: 460)
                 guard let window = NSApp.windows.first(where: { $0 is NSPanel && $0.isVisible }),
                       let image = CGWindowListCreateImage(area, .optionIncludingWindow, CGWindowID(window.windowNumber), .nominalResolution) else { return }

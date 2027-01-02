@@ -52,12 +52,12 @@ struct MainSettingsView: View {
         } detail: {
             Group {
                 switch state.selectedTab {
-                case .dashboard:   OverviewSettingsPane(state: state, drawer: state.drawer)
+                case .dashboard:   OverviewSettingsPane(state: state)
                 case .performance: PerformanceMonitorPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
                 case .battery:     BatteryAnalyticsPane(state: state, telemetry: state.telemetry, analytics: state.analytics)
                 case .keys:        KeysTriggersPane(state: state, trackpad: state.trackpad)
                 case .mouse:       WindowMousePane(state: state)
-                case .menuBar:     MenuBarDrawerPane(state: state, drawer: state.drawer)
+                case .menuBar:     MenuBarSettingsPane(state: state)
                 case .launcher:    LauncherSettingsPane(state: state, launcherStats: state.launcherStats)
                 case .notes:       NotesSettingsPane(store: state.noteStore, detailUIScale: $state.config.notes.detailUIScale, bodyFontSizePx: $state.config.notes.bodyFontSizePx, quickNotePrefixes: $state.config.notes.quickNotePrefixes, onOpenBoard: { state.openNotesBoard() })
                 case .sound:       SoundSettingsPane(state: state, store: state.soundStore)
