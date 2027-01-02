@@ -251,9 +251,20 @@ import AppKit
     var changes: [Bool] = []
     shelf.onDashboardVisible = { changes.append($0) }
     precondition(shelf.canPrewarmDashboard)
-    shelf.prewarm(under: icon, on: screen)
+    // ステータス項目が画面外の仮座標を返す起動直後も、実寸で準備する。
+    let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+    shelf.prewarm(under: icon.offsetBy(dx: 0, dy: -screen.frame.height), on: screen)
+    let panel = NSApp.windows.first { !before.contains(ObjectIdentifier($0)) && $0 is NSPanel && $0.isVisible }!
+    precondition(panel.level.rawValue < NSWindow.Level.statusBar.rawValue && panel.alphaValue == 0)
+    precondition(shelf.model.surface.minY == icon.height + 6)
     precondition(!shelf.isOpen && !shelf.canPrewarmDashboard && changes.isEmpty)
     shelf.openDashboard(under: icon, on: screen, preparesShelf: false)
+    precondition(panel.level == .popUpMenu && panel.alphaValue == 1)
+    precondition(shelf.model.visible && shelf.model.folded == nil)
+    let layer = panel.contentView?.subviews.first?.layer
+    precondition(layer?.animation(forKey: "dashboardFade") != nil)
+    let expands = layer?.animation(forKey: "dashboardEntrance") != nil
+    precondition(expands != NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     shelf.close()
     precondition(!shelf.canPrewarmDashboard)
     shelf.openDashboard(under: icon, on: screen, preparesShelf: false)
