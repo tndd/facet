@@ -29,9 +29,17 @@ if CommandLine.arguments.contains("--check-trackpad") {
 if CommandLine.arguments.contains("--check-shelf-target") {
     MainActor.assumeIsolated { ShelfProbe.runTarget() }
 }
+if let index = CommandLine.arguments.firstIndex(of: "--check-shelf-ui"), CommandLine.arguments.count > index + 1 {
+    let folder = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+    MainActor.assumeIsolated { ShelfProbe.runUI(folder: folder) }
+}
 if let index = CommandLine.arguments.firstIndex(of: "--check-shelf"), CommandLine.arguments.count > index + 1 {
     let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-    MainActor.assumeIsolated { ShelfProbe.run(output: output) }
+    MainActor.assumeIsolated { ShelfProbe.run(
+        output: output,
+        resuming: CommandLine.arguments.firstIndex(of: "--resume").flatMap { pid_t(CommandLine.arguments[$0 + 1]) },
+        leaving: CommandLine.arguments.contains("--leave")
+    ) }
 }
 
 if CommandLine.arguments.dropFirst().first == "--regression-tests" {

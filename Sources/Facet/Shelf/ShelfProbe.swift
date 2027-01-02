@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 
 /// `--check-shelf`：自前のダミーアイコンだけを動かし、二段構えの収納が実機で成り立つかを調べる。
 @MainActor enum ShelfProbe {
@@ -32,7 +33,8 @@ import AppKit
         withExtendedLifetime((items, target)) { app.run() }
     }
 
-    static func run(output: URL) {
+    /// - Parameter resuming: 前回の検証が残したダミーの pid。指定すると、再起動後に置き場所が戻るかを調べる。
+    static func run(output: URL, resuming: pid_t? = nil, leaving: Bool = false) {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         var log = ""
@@ -41,19 +43,25 @@ import AppKit
             try? log.write(to: output, atomically: true, encoding: .utf8)
         }
         Task { @MainActor in
-            let process = Process()
-            process.executableURL = Bundle.main.executableURL
-            process.arguments = ["--check-shelf-target"]
-            try? process.run()
-            let pid = process.processIdentifier
+            let pid: pid_t
+            if let resuming { pid = resuming } else {
+                let process = Process()
+                process.executableURL = Bundle.main.executableURL
+                process.arguments = ["--check-shelf-target"]
+                try? process.run()
+                pid = process.processIdentifier
+            }
             let suite = "dev.tndd.Facet.shelf-probe"
             let defaults = UserDefaults(suiteName: suite)!
-            defaults.removePersistentDomain(forName: suite)
-            for name in ["FacetShelfInner", "FacetShelfOuter"] {
-                UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
+            if resuming == nil {
+                defaults.removePersistentDomain(forName: suite)
+                for name in ["FacetShelfInner", "FacetShelfOuter"] {
+                    UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
+                }
             }
             defer {
-                process.terminate()
+                if leaving { exit(0) }
+                kill(pid, SIGTERM)
                 defaults.removePersistentDomain(forName: suite)
                 for name in names + ["FacetShelfInner", "FacetShelfOuter"] {
                     UserDefaults.standard.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
@@ -84,7 +92,21 @@ import AppKit
                     let ok = items.allSatisfy { plan[$0.id] == $0.tier }
                     say(ok ? "  → 成功" : "  → 失敗")
                 }
+                if resuming != nil {
+                    let start = Date()
+                    try await engine.reconcile()
+                    items = await dump("再起動後の復元 \(String(format: "%.2f", Date().timeIntervalSince(start)))秒")
+                    say(items.filter { $0.tier == .shelf }.count == 1 && items.filter { $0.tier == .hidden }.count == 1 ? "  → 成功" : "  → 失敗")
+                    try await step("すべてバーへ", [a: .bar, b: .bar])
+                    say("終了")
+                    return
+                }
                 try await step("aを二段目、bを完全に隠す", [a: .shelf, b: .hidden])
+                if leaving {
+                    await engine.shutdown()
+                    say("pid=\(pid)")
+                    return
+                }
                 let shelf = items.first { $0.tier == .shelf }!
                 let watcher = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 800_000_000)
@@ -103,6 +125,57 @@ import AppKit
             await engine.shutdown()
             try? await Task.sleep(nanoseconds: 500_000_000)
             say("他のアイコンの並びは不変: \(before == others())")
+        }
+        app.run()
+    }
+
+    /// `--check-shelf-ui`：見本のアイコンで各状態と変形の途中を画像に残す。本物のアイコンは動かさない。
+    static func runUI(folder: URL) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            var icons = StatusWindows.list(excludingPID: getpid()).filter { $0.protectedReason == nil }
+            for index in icons.count..<max(icons.count, 7) {
+                icons.append(MenuIcon(id: CGWindowID(900_000 + index), pid: 0, bundleID: "probe.\(index)", name: "見本\(index)",
+                                      detail: "", frame: CGRect(x: CGFloat(1_000 + index * 24), y: 0, width: 24, height: 37), stableKey: nil))
+            }
+            final class Spacer: ShelfSpacer {
+                var length: CGFloat = 1
+                var windowID: CGWindowID? { nil }
+                func remove() {}
+            }
+            let fixed = icons
+            let system = ShelfSystem(makeSpacer: { _ in Spacer() }, list: { fixed }, frame: { _ in nil },
+                                     move: { _, _, _ in }, press: { _ in }, usableAreas: { [] })
+            let shelf = ShelfCoordinator(engine: ShelfEngine(defaults: UserDefaults(suiteName: "dev.tndd.Facet.shelf-probe")!, system: system))
+            func shot(_ name: String) {
+                let area = CGRect(x: NSScreen.screens[0].frame.maxX - 760, y: 0, width: 760, height: 460)
+                guard let window = NSApp.windows.first(where: { $0 is NSPanel && $0.isVisible }),
+                      let image = CGWindowListCreateImage(area, .optionIncludingWindow, CGWindowID(window.windowNumber), .nominalResolution) else { return }
+                let rep = NSBitmapImageRep(cgImage: image)
+                try? rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
+            }
+            func wait(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
+            let screen = NSScreen.screens[0]
+            let top = screen.frame.maxY
+            let facet = NSRect(x: screen.frame.maxX - 260, y: top - 37, width: 40, height: 37)
+            shelf.open(under: facet, on: screen, from: (NSRect(x: facet.midX - 141, y: top - 37 - 420, width: 282, height: 410), NSImage(size: NSSize(width: 282, height: 410), flipped: false) { rect in
+                NSColor.systemTeal.setFill(); rect.fill(); return true
+            }))
+            while !shelf.model.visible { await wait(4) }
+            for id in shelf.model.items.prefix(6).enumerated() {
+                shelf.model.move(id.element.id, to: id.offset < 4 ? .shelf : .hidden)
+            }
+            await wait(70); shot("1-開く途中"); await wait(600); shot("2-二段目")
+            shelf.edit(); await wait(90); shot("3-整理へ変形中"); await wait(600); shot("4-整理")
+            withAnimation(ShelfMotion.morph(false)) { shelf.model.stage = .shelf }
+            await wait(600)
+            let frames = Dictionary(uniqueKeysWithValues: shelf.model.ids(in: .shelf).enumerated().map {
+                ($0.element, CGRect(x: facet.minX - 130 + CGFloat($0.offset) * 30, y: 0, width: 30, height: 37))
+            })
+            withAnimation(ShelfMotion.morph(false)) { shelf.model.stage = .flight(frames) }
+            await wait(110); shot("5-バーへ戻る途中")
+            exit(0)
         }
         app.run()
     }

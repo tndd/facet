@@ -58,6 +58,7 @@ final class AppState: ObservableObject {
     private let monitoring: TelemetryCoordinator
     private let antiSleep: AntiSleepCoordinator
     private let menuDrawer: DrawerCoordinator
+    let shelf: ShelfCoordinator
     private let launcher: LauncherCoordinator
     private let notes: NotesCoordinator
     let sound: SoundCoordinator
@@ -107,6 +108,7 @@ final class AppState: ObservableObject {
         self.antiSleep = AntiSleepCoordinator(isStaging: staging)
         self.sound = SoundCoordinator(processingAllowed: !staging)
         self.menuDrawer = DrawerCoordinator(engine: StorageEngine(defaults: environment.defaults))
+        self.shelf = ShelfCoordinator(engine: ShelfEngine(defaults: environment.defaults))
         self.launcher = LauncherCoordinator(environment: environment, config: loaded, inputEngine: inputEngine, actions: actions)
         weak var weakSelf: AppState?
         self.notes = NotesCoordinator(
@@ -165,6 +167,16 @@ final class AppState: ObservableObject {
         }
         menuDrawer.onStatusVisualsChanged = visualsChanged
 
+        shelf.engine.onMovingChanged = { [weak self] moving in
+            self?.inputEngine.setBypassForDrawer(moving)
+        }
+        shelf.canReconcile = { [weak self] in
+            guard let self else { return false }
+            return servicesRunning && !servicePolicy.paused && !usesLegacyDrawer
+                && !conflictingApps.contains(ConflictingApps.menuDrawer)
+        }
+        shelf.onCountChanged = visualsChanged
+
         launcher.config = { [weak self] in self?.config.launcher ?? LauncherConfig() }
         launcher.isPaused = { [weak self] in self?.servicePolicy.paused ?? true }
         launcher.onOpenSettings = { [weak self] in self?.onRequestOpenSettings?(.launcher) }
@@ -211,12 +223,15 @@ final class AppState: ObservableObject {
         // when no drawer icons are stored/saved and the Menu Bar settings pane is not open.
         systemEvents.observeAppLaunchAndQuit { [weak self] in
             self?.menuDrawer.scheduleReconcile(delayNanoseconds: 1_000_000_000)
+            self?.shelf.scheduleReconcile(delayNanoseconds: 1_500_000_000)
         }
         systemEvents.observeScreenChange { [weak self] in
             self?.menuDrawer.scheduleReconcile(delayNanoseconds: 300_000_000)
+            self?.shelf.scheduleReconcile(delayNanoseconds: 800_000_000)
         }
 
         refreshConflicts()
+        shelf.scheduleReconcile(delayNanoseconds: 1_200_000_000)
         if menuDrawer.engine.hasStoredOrSavedItems {
             menuDrawer.scheduleReconcile(delayNanoseconds: 800_000_000)
         }
@@ -271,6 +286,7 @@ final class AppState: ObservableObject {
             return
         }
         inputEngine.stop()
+        await shelf.shutdown()
         try? await menuDrawer.engine.restoreAll(keepSelection: true)
         await antiSleep.shutdown()
     }
@@ -402,11 +418,18 @@ final class AppState: ObservableObject {
 
     // MARK: - MenuDrawer
 
+    /// 以前の方式で収納したアイコンが残っている間は、二段目と混ぜない。
+    var usesLegacyDrawer: Bool { menuDrawer.engine.hasStoredOrSavedItems }
+
     func refreshDrawerList() {
         menuDrawer.refreshList()
     }
 
     func toggleDrawerIcon(_ icon: MenuIcon) {
+        guard !shelf.engine.isActive else {
+            drawer.statusMessage = "二段目を使用中です。メニューバーの「収納」から「整理」を開いてください"
+            return
+        }
         menuDrawer.toggle(icon)
     }
 

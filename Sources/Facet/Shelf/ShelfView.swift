@@ -1,0 +1,229 @@
+import AppKit
+import SwiftUI
+
+/// 1枚の面が、二段目・整理画面・メニューバーの並びへ形を変える。
+struct ShelfView: View {
+    @ObservedObject var model: ShelfModel
+    let onPress: (ShelfItem) -> Void
+    let onEdit: () -> Void
+    let onDone: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var inEdit: Bool { model.stage == .edit }
+    private var inShelf: Bool { model.stage == .shelf }
+    private var radius: CGFloat { inEdit ? 14 : 12 }
+
+    var body: some View {
+        let area = model.surface
+        ZStack(alignment: .topLeading) {
+            ShelfMaterial()
+            if let snapshot = model.snapshot {
+                Image(nsImage: snapshot).resizable()
+                    .opacity(model.visible ? 0 : 1)
+                    .allowsHitTesting(false)
+            }
+            lanes.opacity(inEdit ? 1 : 0).allowsHitTesting(inEdit)
+            shelfControls(area).opacity(inShelf ? 1 : 0).allowsHitTesting(inShelf)
+            ForEach(model.items) { item in icon(item) }
+            footer(area).opacity(inEdit ? 1 : 0).allowsHitTesting(inEdit)
+        }
+        .frame(width: area.width, height: area.height, alignment: .topLeading)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.22), radius: 9, y: 4)
+        .opacity(surfaceOpacity)
+        .offset(x: area.minX, y: area.minY)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(!model.isBusy)
+    }
+
+    private var surfaceOpacity: Double {
+        switch model.stage {
+        case .origin: return model.visible ? 0 : (model.snapshot == nil ? 0 : 1)
+        case .flight: return 0
+        default: return 1
+        }
+    }
+
+    // MARK: - アイコン
+
+    private func icon(_ item: ShelfItem) -> some View {
+        let held = model.dragging?.id == item.id ? model.dragging?.offset : nil
+        let center = model.center(of: item.id)
+        return VStack(spacing: 3) {
+            ShelfIconImage(icon: item.icon)
+                .frame(width: inEdit ? 24 : 20, height: inEdit ? 24 : 20)
+            if inEdit {
+                Text(item.icon.shelfLabel)
+                    .font(.system(size: 10))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: ShelfModel.chip.width - 6)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: inEdit ? ShelfModel.chip.width : 36, height: inEdit ? ShelfModel.chip.height : 36)
+        .modifier(HoverHighlight(enabled: !model.isBusy, lifted: held != nil))
+        .contentShape(Rectangle())
+        .scaleEffect(held == nil ? 1 : 1.1)
+        .help(item.icon.title)
+        .onTapGesture { if inShelf { onPress(item) } }
+        .gesture(drag(item), including: inEdit ? .all : .none)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.icon.title)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if inShelf { onPress(item) } }
+        .accessibilityActions {
+            if inEdit {
+                ForEach(ShelfTier.allCases, id: \.self) { tier in
+                    Button("「\(tier.title)」へ移す") { model.move(item.id, to: tier) }
+                }
+            }
+        }
+        .accessibilityHidden(!model.isShown(item.id))
+        .opacity(model.isShown(item.id) ? (model.isBusy && inShelf ? 0.45 : 1) : 0)
+        .allowsHitTesting(model.isShown(item.id))
+        .position(x: center.x + (held?.width ?? 0), y: center.y + (held?.height ?? 0))
+        .zIndex(held == nil ? 0 : 1)
+    }
+
+    private func drag(_ item: ShelfItem) -> some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            .onChanged { model.dragging = (item.id, $0.translation) }
+            .onEnded { value in
+                let from = model.center(of: item.id)
+                let point = CGPoint(x: from.x + value.translation.width, y: from.y + value.translation.height)
+                withAnimation(ShelfMotion.morph(reduceMotion)) {
+                    model.dragging = nil
+                    if let tier = model.lane(at: point) { model.move(item.id, to: tier) }
+                }
+            }
+    }
+
+    // MARK: - 二段目
+
+    private func shelfControls(_ area: CGRect) -> some View {
+        ZStack(alignment: .topLeading) {
+            if model.ids(in: .shelf).isEmpty {
+                Text("二段目は空です").font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize().position(x: 70, y: 23)
+            }
+            Group {
+                if model.isBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button(action: onEdit) {
+                        Text("整理").font(.system(size: 12, weight: .semibold))
+                            .frame(width: 54, height: 34).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .position(x: area.width - 36, y: 23)
+            if let message = model.message {
+                Text(message).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: max(0, area.width - 24), alignment: .leading)
+                    .position(x: area.width / 2, y: 56)
+            }
+        }
+    }
+
+    // MARK: - 整理
+
+    private var lanes: some View {
+        let target = model.dragging.flatMap { held -> ShelfTier? in
+            let center = model.center(of: held.id)
+            return model.lane(at: CGPoint(x: center.x + held.offset.width, y: center.y + held.offset.height))
+        }
+        return ZStack(alignment: .topLeading) {
+            ForEach(model.lanes, id: \.tier) { lane in
+                Text(lane.tier.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 10).padding(.top, 7)
+                    .frame(width: lane.rect.width, height: lane.rect.height, alignment: .topLeading)
+                    .background(.primary.opacity(lane.tier == .hidden ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: target == lane.tier ? 2 : 0))
+                    .offset(x: lane.rect.minX, y: lane.rect.minY)
+            }
+        }
+    }
+
+    private func footer(_ area: CGRect) -> some View {
+        HStack {
+            Button("元に戻す") { withAnimation(ShelfMotion.morph(reduceMotion)) { model.undo() } }
+                .disabled(!model.canUndo)
+            Spacer()
+            Button("完了", action: onDone).buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 12)
+        .frame(width: area.width, height: 46)
+        .offset(y: area.height - 48)
+    }
+}
+
+enum ShelfMotion {
+    static func morph(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)
+    }
+}
+
+private struct HoverHighlight: ViewModifier {
+    let enabled: Bool
+    let lifted: Bool
+    @State private var hovered = false
+    func body(content: Content) -> some View {
+        content
+            .background(.primary.opacity(lifted ? 0.16 : (enabled && hovered ? 0.1 : 0)), in: RoundedRectangle(cornerRadius: 8))
+            .onHover { hovered = $0 }
+    }
+}
+
+private struct ShelfMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .popover
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+private struct ShelfIconImage: View {
+    let icon: MenuIcon
+    var body: some View {
+        if let symbol = icon.systemSymbol {
+            Image(systemName: symbol).resizable().scaledToFit().padding(2)
+        } else if let image = DashboardIconCache.shared.icon(forAppPath: icon.appPath) {
+            Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+        } else {
+            Image(systemName: "app.dashed").resizable().scaledToFit().padding(2)
+        }
+    }
+}
+
+extension MenuIcon {
+    /// macOS 標準の項目は同じアプリに属し、アプリのアイコンでは見分けられない。
+    var systemSymbol: String? {
+        guard isMacStandard else { return nil }
+        let key = (identifier + " " + detail).lowercased()
+        let symbols: [(String, String)] = [
+            ("wifi", "wifi"), ("wi-fi", "wifi"), ("battery", "battery.75percent"), ("バッテリー", "battery.75percent"),
+            ("bluetooth", "wave.3.right"), ("sound", "speaker.wave.2.fill"), ("サウンド", "speaker.wave.2.fill"),
+            ("focus", "moon.fill"), ("集中", "moon.fill"), ("nowplaying", "play.circle"), ("再生中", "play.circle"),
+            ("display", "sun.max.fill"), ("screenmirroring", "rectangle.on.rectangle"), ("airdrop", "dot.radiowaves.left.and.right"),
+            ("keyboard", "keyboard"), ("user", "person.crop.circle")
+        ]
+        if let match = symbols.first(where: { key.contains($0.0) }) { return match.1 }
+        if bundleID.lowercased().contains("textinput") { return "character.cursor.ibeam" }
+        if bundleID.lowercased().contains("spotlight") { return "magnifyingglass" }
+        return nil
+    }
+
+    var shelfLabel: String {
+        isMacStandard && !detail.isEmpty ? String(detail.prefix { $0 != "、" && $0 != "," }) : name
+    }
+}

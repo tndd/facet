@@ -126,10 +126,32 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         dashboardView.onToggleAntiSleep = { [weak self] in
             self?.state.toggleAntiSleep()
         }
-        dashboardView.onOpenDrawerSettings = { [weak self] in
-            self?.popover.performClose(nil)
-            self?.onOpenSettings(.menuBar)
+        dashboardView.onOpenDrawer = { [weak self] in self?.openShelf() }
+    }
+
+    private func openShelf() {
+        guard !state.isStaging, !state.usesLegacyDrawer,
+              let button = statusItem?.button, let window = button.window, let screen = window.screen else {
+            popover.performClose(nil)
+            onOpenSettings(.menuBar)
+            return
         }
+        var source: (frame: NSRect, image: NSImage?)?
+        if let popoverWindow = dashboardView.window {
+            let bounds = dashboardView.bounds
+            let image = dashboardView.bitmapImageRepForCachingDisplay(in: bounds).map { rep -> NSImage in
+                dashboardView.cacheDisplay(in: bounds, to: rep)
+                let image = NSImage(size: bounds.size)
+                image.addRepresentation(rep)
+                return image
+            }
+            source = (popoverWindow.convertToScreen(dashboardView.convert(bounds, to: nil)), image)
+        }
+        // 同じ場所から二段目へ変形させるため、ポップオーバー自体の閉じる動きは付けない。
+        popover.animates = false
+        popover.performClose(nil)
+        popover.animates = true
+        state.shelf.open(under: window.frame, on: screen, from: source)
     }
 
     private func updatePopoverData() {
@@ -141,11 +163,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         )
         dashboardView.updateControls(
             antiSleepOn: state.antiSleepState.isActive,
-            storedIconCount: state.drawer.hiddenIDs.count
+            storedIconCount: state.usesLegacyDrawer ? state.drawer.hiddenIDs.count : state.shelf.storedCount
         )
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        if state.shelf.isOpen {
+            state.shelf.close()
+            return
+        }
         guard let event = NSApp.currentEvent else {
             togglePopover(relativeTo: sender)
             return

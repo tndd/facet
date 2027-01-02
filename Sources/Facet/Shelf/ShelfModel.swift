@@ -1,0 +1,134 @@
+import AppKit
+import SwiftUI
+
+/// 二段目の表示状態と、状態ごとの配置。座標はすべてパネル左上が原点。
+@MainActor final class ShelfModel: ObservableObject {
+    enum Stage: Equatable {
+        /// 元の場所（ポップオーバーや Facet のアイコン）に重なった形。
+        case origin(CGRect)
+        case shelf
+        case edit
+        /// 二段目のアイコンが本来の位置へ飛んでいく形。
+        case flight([CGWindowID: CGRect])
+    }
+
+    @Published var stage: Stage = .origin(.zero)
+    @Published var visible = false
+    @Published private(set) var items: [ShelfItem] = []
+    @Published private(set) var plan: [CGWindowID: ShelfTier] = [:]
+    @Published private(set) var order: [CGWindowID] = []
+    @Published var isBusy = false
+    @Published var message: String?
+    @Published var snapshot: NSImage?
+    @Published var dragging: (id: CGWindowID, offset: CGSize)?
+
+    private var history: [(plan: [CGWindowID: ShelfTier], order: [CGWindowID])] = []
+    var canUndo: Bool { !history.isEmpty }
+
+    /// 右端をそろえる位置、使える幅、メニューバーの下端。
+    var anchorX: CGFloat = 0
+    var panelWidth: CGFloat = 0
+    var barBottom: CGFloat = 0
+
+    static let chip = CGSize(width: 66, height: 54)
+    private static let slot: CGFloat = 38
+    private static let laneHeader: CGFloat = 24
+    private static let margin: CGFloat = 10
+
+    func load(_ items: [ShelfItem]) {
+        self.items = items.filter { $0.icon.protectedReason == nil }
+        plan = Dictionary(uniqueKeysWithValues: self.items.map { ($0.id, $0.tier) })
+        order = self.items.map(\.id)
+        history = []
+    }
+
+    func ids(in tier: ShelfTier) -> [CGWindowID] { order.filter { plan[$0] == tier } }
+
+    func move(_ id: CGWindowID, to tier: ShelfTier) {
+        guard plan[id] != tier else { return }
+        history.append((plan, order))
+        plan[id] = tier
+        order.removeAll { $0 == id }
+        order.append(id)
+    }
+
+    func undo() {
+        guard let last = history.popLast() else { return }
+        plan = last.plan
+        order = last.order
+    }
+
+    // MARK: - 配置
+
+    private func rightAligned(width: CGFloat, height: CGFloat) -> CGRect {
+        let width = min(width, panelWidth - 16)
+        let x = min(max(8, anchorX - width), panelWidth - 8 - width)
+        return CGRect(x: x, y: barBottom + 6, width: width, height: height)
+    }
+
+    var surface: CGRect {
+        switch stage {
+        case .origin(let rect): return rect
+        case .shelf:
+            let count = ids(in: .shelf).count
+            let icons = count == 0 ? 130 : CGFloat(count) * Self.slot
+            return rightAligned(width: max(icons + 76, message == nil ? 0 : 330), height: message == nil ? 46 : 72)
+        case .edit:
+            return rightAligned(width: 520, height: lanes.last!.rect.maxY + 50)
+        case .flight(let frames):
+            return frames.values.reduce(CGRect.null) { $0.union($1) }
+        }
+    }
+
+    private var columns: Int { max(1, Int((min(520, panelWidth - 16) - Self.margin * 2 - 12) / Self.chip.width)) }
+
+    /// 整理画面の3つの段。座標は面の左上が原点。
+    var lanes: [(tier: ShelfTier, rect: CGRect)] {
+        var y = Self.margin
+        let width = min(520, panelWidth - 16) - Self.margin * 2
+        return ShelfTier.allCases.map { tier in
+            let rows = max(1, (ids(in: tier).count + columns - 1) / columns)
+            let rect = CGRect(x: Self.margin, y: y, width: width, height: Self.laneHeader + CGFloat(rows) * Self.chip.height + 6)
+            y = rect.maxY + 8
+            return (tier, rect)
+        }
+    }
+
+    /// 面の左上を原点とした、アイコンの中心。
+    func center(of id: CGWindowID) -> CGPoint {
+        let tier = plan[id] ?? .bar
+        switch stage {
+        case .origin(let rect):
+            return CGPoint(x: rect.width / 2, y: rect.height / 2)
+        case .shelf:
+            guard tier == .shelf, let index = ids(in: .shelf).firstIndex(of: id) else {
+                return CGPoint(x: surface.width - 36, y: 23)
+            }
+            return CGPoint(x: 6 + Self.slot * (CGFloat(index) + 0.5), y: 23)
+        case .edit:
+            let lane = lanes.first { $0.tier == tier }!.rect
+            let index = ids(in: tier).firstIndex(of: id) ?? 0
+            return CGPoint(
+                x: lane.minX + 6 + Self.chip.width * (CGFloat(index % columns) + 0.5),
+                y: lane.minY + Self.laneHeader + Self.chip.height * (CGFloat(index / columns) + 0.5)
+            )
+        case .flight(let frames):
+            let area = surface
+            guard let frame = frames[id] else { return CGPoint(x: area.width / 2, y: area.height / 2) }
+            return CGPoint(x: frame.midX - area.minX, y: frame.midY - area.minY)
+        }
+    }
+
+    func isShown(_ id: CGWindowID) -> Bool {
+        switch stage {
+        case .origin: return false
+        case .shelf: return plan[id] == .shelf
+        case .edit: return true
+        case .flight(let frames): return frames[id] != nil
+        }
+    }
+
+    func lane(at point: CGPoint) -> ShelfTier? {
+        lanes.first { $0.rect.insetBy(dx: -8, dy: -4).contains(point) }?.tier
+    }
+}

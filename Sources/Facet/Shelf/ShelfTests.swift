@@ -1,0 +1,155 @@
+#if DEBUG
+import AppKit
+
+/// 左から並べた項目の幅だけで位置を決める、模擬のメニューバー。右端は 1470。
+@MainActor private final class FakeBar {
+    final class Spacer: ShelfSpacer {
+        let id: CGWindowID
+        weak var bar: FakeBar?
+        var length: CGFloat = 1
+        init(id: CGWindowID, bar: FakeBar) { self.id = id; self.bar = bar }
+        var windowID: CGWindowID? { id }
+        func remove() { bar?.order.removeAll { $0 == id }; bar?.spacers[id] = nil }
+    }
+
+    nonisolated(unsafe) var order: [CGWindowID] = [1, 2, 3, 4]
+    nonisolated(unsafe) var spacers: [CGWindowID: Spacer] = [:]
+    var moves = 0
+    var failMoves = false
+    var onPress: (() -> Void)?
+    private var nextID: CGWindowID = 100
+
+    func frame(_ id: CGWindowID) -> CGRect? {
+        var x: CGFloat = 1_470
+        for other in order.reversed() {
+            let width = spacers[other].map { $0.length + 16 } ?? 30
+            x -= width
+            if other == id { return CGRect(x: x, y: 0, width: width, height: 37) }
+        }
+        return nil
+    }
+
+    private func icons() -> [MenuIcon] {
+        order.filter { spacers[$0] == nil }.map {
+            MenuIcon(id: $0, pid: 1, bundleID: "test.\($0)", name: "\($0)", detail: "", frame: frame($0)!, stableKey: "test.\($0)")
+        }
+    }
+
+    func system() -> ShelfSystem {
+        ShelfSystem(
+            makeSpacer: { _ in
+                let spacer = Spacer(id: self.nextID, bar: self)
+                self.nextID += 1
+                self.spacers[spacer.id] = spacer
+                self.order.insert(spacer.id, at: 0)
+                return spacer
+            },
+            list: { DispatchQueue.main.sync { MainActor.assumeIsolated { self.icons() } } },
+            frame: { self.frame($0) },
+            move: { icon, spacer, left in
+                if self.failMoves { throw ShelfFailure(message: "失敗") }
+                self.moves += 1
+                self.order.removeAll { $0 == icon }
+                let index = self.order.firstIndex(of: spacer)!
+                self.order.insert(icon, at: left ? index : index + 1)
+            },
+            press: { _ in self.onPress?() },
+            usableAreas: { [CGRect(x: 825, y: 0, width: 645, height: 60)] }
+        )
+    }
+
+    func isOnScreen(_ id: CGWindowID) -> Bool { frame(id).map { $0.maxX > 0 } ?? false }
+}
+
+@MainActor func testShelf() {
+    var finished = false
+    Task { @MainActor in
+        await checkShelf()
+        finished = true
+    }
+    let deadline = Date().addingTimeInterval(20)
+    while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    precondition(finished, "二段収納の検証が終わらない")
+}
+
+@MainActor private func checkShelf() async {
+    let suite = "dev.tndd.Facet.regression.shelf"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let bar = FakeBar()
+    let engine = ShelfEngine(defaults: defaults, system: bar.system())
+    func tiers(_ engine: ShelfEngine) async -> [CGWindowID: ShelfTier] {
+        Dictionary(uniqueKeysWithValues: await engine.items().map { ($0.id, $0.tier) })
+    }
+
+    // 置き場所どおりに分かれ、バーに残すものだけが画面内にある。
+    try! await engine.apply([1: .bar, 2: .shelf, 3: .hidden, 4: .bar])
+    var now = await tiers(engine)
+    precondition(now == [1: .bar, 2: .shelf, 3: .hidden, 4: .bar])
+    precondition(bar.isOnScreen(1) && bar.isOnScreen(4) && !bar.isOnScreen(2) && !bar.isOnScreen(3))
+
+    // 押している間は二段目だけが戻り、完全に隠したものは出ない。終われば元どおり隠れる。
+    var shown: [Bool] = []
+    bar.onPress = { shown = [bar.isOnScreen(2), bar.isOnScreen(3)] }
+    let item = await engine.items().first { $0.id == 2 }!
+    var revealed: [CGWindowID] = []
+    try! await engine.press(item) { revealed = Array($0.keys) }
+    precondition(shown == [true, false] && revealed == [2] && !bar.isOnScreen(2))
+
+    // 新しく増えたアイコンは左端（隠れる側）に出るので、二段目へ置き直す。
+    bar.order.insert(5, at: 0)
+    try! await engine.reconcile()
+    now = await tiers(engine)
+    precondition(now[5] == .shelf && now[3] == .hidden)
+
+    // 移動に失敗しても、すでに隠しているものは隠れたままで、記録は実際の並びに合う。
+    bar.failMoves = true
+    do { try await engine.apply([1: .shelf, 2: .shelf, 3: .hidden, 4: .bar, 5: .shelf]); preconditionFailure("失敗が伝わらない") } catch {}
+    bar.failMoves = false
+    now = await tiers(engine)
+    precondition(now[1] == .bar && !bar.isOnScreen(2) && !bar.isOnScreen(3) && !engine.isBusy)
+
+    // 再起動後は、覚えている置き場所へ戻す。並びが残っていれば動かさない。
+    let next = FakeBar()
+    let restarted = ShelfEngine(defaults: defaults, system: next.system())
+    try! await restarted.reconcile()
+    now = await tiers(restarted)
+    precondition(now == [1: .bar, 2: .shelf, 3: .hidden, 4: .bar])
+    let moves = next.moves
+    try! await restarted.reconcile()
+    precondition(next.moves == moves)
+
+    // すべてバーへ戻せば仕切りも消える。起動していないアプリ（5）の置き場所は覚えておく。
+    try! await restarted.apply([1: .bar, 2: .bar, 3: .bar, 4: .bar])
+    precondition(next.spacers.isEmpty && !restarted.isActive && restarted.hasSavedItems)
+
+    checkShelfLayout()
+}
+
+@MainActor private func checkShelfLayout() {
+    let model = ShelfModel()
+    model.panelWidth = 1_470
+    model.anchorX = 1_200
+    model.barBottom = 37
+    let tiers: [ShelfTier] = [.bar, .shelf, .shelf, .hidden] + Array(repeating: .bar, count: 8)
+    model.load(tiers.enumerated().map { index, tier in
+        ShelfItem(icon: MenuIcon(id: CGWindowID(index + 1), pid: 1, bundleID: "b\(index)", name: "", detail: "", frame: .zero, stableKey: nil), tier: tier)
+    })
+    // 二段目も整理画面も、見えるアイコンはすべて面の中に収まり、重ならない。
+    for stage in [ShelfModel.Stage.shelf, .edit] {
+        model.stage = stage
+        let size = model.surface.size
+        let centers = model.items.filter { model.isShown($0.id) }.map { model.center(of: $0.id) }
+        precondition(centers.allSatisfy { CGRect(origin: .zero, size: size).insetBy(dx: 10, dy: 10).contains($0) })
+        precondition(Set(centers.map { "\($0)" }).count == centers.count)
+        precondition(model.surface.maxX <= 1_200)
+    }
+    for item in model.items { precondition(model.lane(at: model.center(of: item.id)) == model.plan[item.id]) }
+    model.move(1, to: .hidden)
+    precondition(model.ids(in: .hidden) == [4, 1] && model.canUndo)
+    model.undo()
+    precondition(model.plan[1] == .bar && !model.canUndo)
+}
+#endif

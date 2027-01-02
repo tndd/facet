@@ -15,6 +15,7 @@ func runRegressionTests() throws {
         ("notes", { try testNotes(root: $0); try testNoteConflict(root: $0) }),
         ("board", testNotesBoard),
         ("drawer", testDrawer),
+        ("shelf", { _ in testShelf() }),
         ("telemetry", testTelemetry),
         ("antiSleepDisplay", { _ in testAntiSleepDisplay() })
     ]

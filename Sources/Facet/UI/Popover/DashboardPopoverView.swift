@@ -35,7 +35,7 @@ final class DashboardPopoverView: FlippedNSView {
     var onOpenPerformance: (() -> Void)?
     var onOpenBattery: (() -> Void)?
     var onToggleAntiSleep: (() -> Void)?
-    var onOpenDrawerSettings: (() -> Void)?
+    var onOpenDrawer: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -77,7 +77,7 @@ final class DashboardPopoverView: FlippedNSView {
         addSubview(antiSleepPill)
 
         drawerPill.symbol = .system("menubar.rectangle")
-        drawerPill.onClick = { [weak self] in self?.onOpenDrawerSettings?() }
+        drawerPill.onClick = { [weak self] in self?.onOpenDrawer?() }
         addSubview(drawerPill)
 
         updateControls(antiSleepOn: false, storedIconCount: 0)
