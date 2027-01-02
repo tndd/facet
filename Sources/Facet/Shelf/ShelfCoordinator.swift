@@ -41,7 +41,7 @@ private final class ShelfPanel: NSPanel {
     }
 
     private func animate(_ change: () -> Void) {
-        withAnimation(ShelfMotion.morph(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), change)
+        withAnimation(ShelfMotion.morph(reducesMotion), change)
     }
 
     // MARK: - 開閉
@@ -67,10 +67,29 @@ private final class ShelfPanel: NSPanel {
         guard !isOpen else { return }
         let panel = place(under: icon, on: screen)
         if preparesShelf { prepare() }
+        model.folded = reducesMotion ? nil : origin
         model.stage = .dashboard
         show(panel)
         onDashboardVisible?(true)
-        withAnimation(.easeOut(duration: 0.12)) { model.visible = true }
+        opening = Task { @MainActor in
+            // 小さい形を1度描いてから広げる。
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard !Task.isCancelled else { return }
+            unfoldDashboard()
+            opening = nil
+        }
+    }
+
+    /// 二段目と同じばねで、アイコンから広げる・アイコンへたたむ。動きを減らす設定では、濃さだけを変える。
+    private var dashboardMotion: Animation { ShelfMotion.morph(reducesMotion) ?? .easeOut(duration: 0.12) }
+
+    private var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private func unfoldDashboard() {
+        withAnimation(dashboardMotion) {
+            model.folded = nil
+            model.visible = true
+        }
     }
 
     /// いつもの画面を、同じ面のまま二段目へ変える。
@@ -121,6 +140,7 @@ private final class ShelfPanel: NSPanel {
         panel.setFrame(NSRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height), display: false)
         origin = CGRect(x: icon.minX - panel.frame.minX, y: panel.frame.maxY - icon.maxY, width: icon.width, height: icon.height)
         model.panelWidth = screen.frame.width
+        model.folded = nil
         model.anchorX = origin.maxX
         model.iconX = origin.midX
         model.barBottom = origin.maxY
@@ -171,7 +191,10 @@ private final class ShelfPanel: NSPanel {
         model.endIncoming(keep: false)
         panel?.ignoresMouseEvents = true
         if model.stage == .dashboard {
-            withAnimation(.easeOut(duration: 0.12)) { model.visible = false }
+            withAnimation(dashboardMotion) {
+                model.folded = reducesMotion ? nil : origin
+                model.visible = false
+            }
             onDashboardVisible?(false)
         } else {
             animate { model.stage = .origin(origin) }
